@@ -1,37 +1,41 @@
 {
-  "name": "esphome-kiln-controller",
-  "private": true,
-  "workspaces": [
-    "apps/*",
-    "packages/*"
-  ],
-  "type": "module",
-  "scripts": {
-    "dev": "pnpm -r dev",
-    "build": "pnpm -r --if-present build",
-    "check-types": "pnpm -r check-types",
-    "dev:server": "pnpm --filter server dev",
-    "env:generate": "varlock codegen --path ./apps/server/",
-    "postinstall": "varlock codegen --path ./apps/server/",
-    "check": "biome check --write .",
-    "prepare": "husky"
-  },
-  "dependencies": {
-    "zod": "catalog:"
-  },
-  "devDependencies": {
-    "@biomejs/biome": "^2.6.11",
-    "@esphome-kiln-controller/config": "workspace:*",
-    "@types/node": "catalog:",
-    "husky": "^9.1.7",
-    "lint-staged": "^17.7.0",
-    "typescript": "catalog:",
-    "varlock": "catalog:"
-  },
-  "lint-staged": {
-    "*.{js,ts,cjs,mjs,d.cts,d.mts,jsx,tsx,json,jsonc}": [
-      "biome check --write ."
-    ]
-  },
-  "packageManager": "pnpm@10.32.1"
+	"name": "esphome-kiln-controller",
+	"private": true,
+	"workspaces": [
+		"apps/*",
+		"packages/*"
+	],
+	"type": "module",
+	"scripts": {
+		"dev": "pnpm --filter web dev",
+		"dev:simulator": "pnpm --filter simulator dev",
+		"build": "pnpm -r --if-present build",
+		"check-types": "pnpm -r --if-present check-types",
+		"check": "biome check --write .",
+		"env:generate": "varlock codegen --path ./apps/simulator/",
+		"postinstall": "varlock codegen --path ./apps/simulator/",
+		"firmware:compile": "pnpm --filter firmware compile",
+		"prepare": "husky"
+	},
+	"dependencies": {
+		"zod": "catalog:"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.11",
+		"@esphome-kiln-controller/config": "workspace:*",
+		"@types/node": "catalog:",
+		"husky": "^9.1.7",
+		"lint-staged": "^17.7.0",
+		"typescript": "catalog:",
+		"varlock": "catalog:"
+	},
+	"lint-staged": {
+		"*.{js,ts,cjs,mjs,d.cts,d.mts,jsx,tsx,json,jsonc,svelte,css}": [
+			"biome check --write --no-errors-on-unmatched --files-ignore-unknown=true"
+		]
+	},
+	"packageManager": "pnpm@11.17.0",
+	"engines": {
+		"node": ">=24"
+	}
 }

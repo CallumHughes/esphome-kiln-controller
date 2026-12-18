@@ -1,0 +1,8 @@
+{
+	"name": "firmware",
+	"private": true,
+	"description": "ESPHome kiln_api external component (C++). Not a JS package: scripts wrap the ESPHome CLI.",
+	"scripts": {
+		"compile": "esphome compile example_kiln_api.yml"
+	}
+}
