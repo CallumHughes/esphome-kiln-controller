@@ -5,8 +5,10 @@ The UI lives in this monorepo at [`apps/web`](../apps/web).
 
 ## Quickstart
 
-Start with the `example_kiln_api.yml` and update the D1/D2/D3/D4/D5 pins if needed
-on how you connected your heating element and the max6675.
+Start with `example_kiln_api.yml`. It targets an M5Stack AtomS3 (ESP32-S3) with a
+KMeter-ISO thermocouple amplifier on I2C and an SSR on G38: change the pins and
+sensor to match how you connected yours, and autotune the PID gains. The
+component needs ESP-IDF (`esp32: framework: type: esp-idf`) and ESPHome ≥ 2026.7.
 
 The most important piece is the climate component with the `kiln` id, that is where
 this module interacts with. How you then implement the `sensor` and `heat_output`
