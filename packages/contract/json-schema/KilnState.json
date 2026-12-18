@@ -1,0 +1,83 @@
+{
+	"title": "KilnState",
+	"$schema": "http://json-schema.org/draft-07/schema#",
+	"type": "object",
+	"properties": {
+		"running": {
+			"type": "boolean"
+		},
+		"step": {
+			"type": "integer",
+			"minimum": 0,
+			"maximum": 9007199254740991
+		},
+		"started_at": {
+			"type": "integer",
+			"minimum": 0,
+			"maximum": 9007199254740991
+		},
+		"start_temperature": {
+			"type": "integer",
+			"minimum": -9007199254740991,
+			"maximum": 9007199254740991
+		},
+		"temperature": {
+			"type": [
+				"number",
+				"null"
+			]
+		},
+		"target_temperature": {
+			"type": "number"
+		},
+		"schedule": {
+			"type": "object",
+			"properties": {
+				"name": {
+					"type": "string"
+				},
+				"steps": {
+					"type": "array",
+					"items": {
+						"type": "array",
+						"items": [
+							{
+								"type": "integer",
+								"minimum": 1,
+								"maximum": 9999
+							},
+							{
+								"type": "integer",
+								"minimum": 1,
+								"maximum": 1400
+							},
+							{
+								"type": "integer",
+								"minimum": 0,
+								"maximum": 43200
+							}
+						],
+						"additionalItems": false,
+						"minItems": 3,
+						"maxItems": 3
+					}
+				}
+			},
+			"required": [
+				"name",
+				"steps"
+			],
+			"additionalProperties": false
+		}
+	},
+	"required": [
+		"running",
+		"step",
+		"started_at",
+		"start_temperature",
+		"temperature",
+		"target_temperature",
+		"schedule"
+	],
+	"additionalProperties": false
+}

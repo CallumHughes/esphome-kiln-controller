@@ -1,0 +1,15 @@
+{
+	"title": "OkResponse",
+	"$schema": "http://json-schema.org/draft-07/schema#",
+	"type": "object",
+	"properties": {
+		"status": {
+			"type": "string",
+			"const": "ok"
+		}
+	},
+	"required": [
+		"status"
+	],
+	"additionalProperties": false
+}

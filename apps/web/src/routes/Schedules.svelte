@@ -1,4 +1,5 @@
 <script lang="ts">
+import type { ScheduleRequest } from "@esphome-kiln-controller/contract";
 import {
 	Button,
 	Col,
@@ -87,7 +88,7 @@ async function uploadSchedule() {
 			body: JSON.stringify({
 				name: selected_schedule,
 				schedule: $stored_schedules[selected_schedule],
-			}),
+			} satisfies ScheduleRequest),
 			headers: { "Content-Type": "application/json" },
 		},
 	);
@@ -114,10 +115,9 @@ let total_time_label: string = $state("");
 // TODO: almost the same as redraw in Status, refactor
 function redraw() {
 	if (selected_schedule) {
-		const start_temp =
-			$current_state.temperature > 0
-				? Math.round($current_state.temperature)
-				: 0;
+		// null until the sensor has a reading
+		const temperature = $current_state.temperature ?? 0;
+		const start_temp = temperature > 0 ? Math.round(temperature) : 0;
 		let x: Array<number> = [Date.now() / 1000];
 		let y: Array<number> = [start_temp];
 		for (let step of $stored_schedules[selected_schedule]) {
@@ -139,9 +139,7 @@ function redraw() {
 		const minutes = Math.round((total_seconds % 3600) / 60);
 		const time = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 		total_time_label =
-			$current_state.temperature > 0
-				? `${time} (from current temperature)`
-				: time;
+			start_temp > 0 ? `${time} (from current temperature)` : time;
 	}
 }
 // Redraw graph when dependencies change

@@ -154,7 +154,7 @@ tbody {
         <p class="text-muted">Graph unavailable — NTP had not synced when this schedule started.</p>
       {/if}
 
-      Current temperature: {Math.round($current_state.temperature)}<br>
+      Current temperature: {$current_state.temperature === null ? 'sensor not ready' : Math.round($current_state.temperature)}<br>
 
       <Table class="mt-4">
         <thead>
@@ -182,7 +182,7 @@ tbody {
         Upload firmware
       </Tooltip>
       <span class="h2">{$connection_status.status === 'error' ? 'Connection error' : 'No schedule running'}</span><br>
-      Current temperature: {Math.round($current_state.temperature)}<br>
+      Current temperature: {$current_state.temperature === null ? 'sensor not ready' : Math.round($current_state.temperature)}<br>
     {/if}
   </div>
   </Col>
