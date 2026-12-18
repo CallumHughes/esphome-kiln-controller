@@ -8,9 +8,11 @@
 		"compile": "bun build --compile --no-compile-autoload-dotenv --minify --sourcemap --bytecode ./src/index.ts --outfile server",
 		"dev": "tsx watch src/index.ts",
 		"start": "node dist/index.mjs",
-		"env:generate": "varlock codegen"
+		"env:generate": "varlock codegen",
+		"test": "vitest run"
 	},
 	"dependencies": {
+		"@esphome-kiln-controller/contract": "workspace:*",
 		"@hono/node-server": "^2.1.13",
 		"hono": "^5.0.3",
 		"varlock": "catalog:",
@@ -21,6 +23,7 @@
 		"@types/node": "catalog:",
 		"tsdown": "^0.23.10",
 		"tsx": "^4.23.16",
-		"typescript": "catalog:"
+		"typescript": "catalog:",
+		"vitest": "^5.1.2"
 	}
 }

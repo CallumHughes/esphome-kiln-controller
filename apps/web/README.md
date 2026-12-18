@@ -5,19 +5,32 @@ UI for the ESPHome based kiln controller. The firmware lives in this monorepo at
 
 ## Local development
 
-To connect to your device during local development, create `apps/web/.env.local` with:
+No kiln is needed. From the repo root:
+
+```
+pnpm install
+pnpm dev
+```
+
+This starts the UI on http://localhost:5173/ and the kiln simulator
+([`apps/simulator`](../simulator)) on port 3000. The UI talks to the simulator
+through the Vite proxy (the defaults are in `vite.config.ts`). By default a
+simulated firing runs 60× faster than a real one; `SIM_SPEED=3600 pnpm dev`
+runs an hour every second.
+
+To connect to your device instead, create `apps/web/.env.local` with:
 
 ```
 KILN_DEVICE_URL=http://<device-ip>/
-VITE_KILN_URL=/api/
 ```
 
-`KILN_DEVICE_URL` sets the Vite proxy target so requests are forwarded server-side (avoiding CORS). `VITE_KILN_URL` tells the app to route through the proxy instead of hitting the device directly.
+`KILN_DEVICE_URL` sets the Vite proxy target. In dev the app always calls `/api/` and the proxy forwards it server-side (avoiding CORS), so `VITE_KILN_URL` doesn't need setting.
 
-Then start the dev server from the repo root:
+Then start the dev server from the repo root. `pnpm dev:web` starts the UI
+without the simulator (`pnpm dev` works too; the simulator just sits unused):
 
 ```
-pnpm dev
+pnpm dev:web
 ```
 
 ## How the build is served

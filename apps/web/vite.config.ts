@@ -2,8 +2,19 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { defineConfig, loadEnv } from "vite";
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
 	const env = loadEnv(mode, process.cwd(), "");
+	// In dev the UI always calls /api/, which the proxy below forwards to
+	// KILN_DEVICE_URL: the kiln simulator (apps/simulator, port 3000) unless
+	// .env.local names a real kiln. These defaults live here, not in
+	// .env.development, because Vite ranks .env.[mode] above .env.local and
+	// would silently override the user's device address.
+	if (command === "serve") {
+		env.KILN_DEVICE_URL ||= "http://localhost:3000/";
+		// Vite reads the env files after this runs, and process.env outranks
+		// them, so this beats the "/" in the committed .env (meant for builds).
+		process.env.VITE_KILN_URL ||= "/api/";
+	}
 	return {
 		plugins: [svelte()],
 		server: {
