@@ -5,7 +5,17 @@ The UI lives in this monorepo at [`apps/web`](../apps/web).
 
 ## Quickstart
 
-Start with `example_kiln_api.yml`. It targets an M5Stack AtomS3 (ESP32-S3) with a
+From the `firmware/` directory, make a private copy of the [example](devices/example_kiln_api.yml).
+
+```sh
+mkdir -p devices/local
+cp -n devices/example_kiln_api.yml devices/local/kiln.yaml
+```
+
+Git ignores `devices/local/`. Orca copies it from the primary checkout when creating
+a workspace. Keep the latest configs there so new workspaces get your changes.
+
+The example targets an M5Stack AtomS3 (ESP32-S3) with a
 KMeter-ISO thermocouple amplifier on I2C and an SSR on G38: change the pins and
 sensor to match how you connected yours, and autotune the PID gains. The
 component needs ESP-IDF (`esp32: framework: type: esp-idf`) and ESPHome ≥ 2026.7.
@@ -19,7 +29,7 @@ if interested [#1](https://github.com/kiln-controller/esphome-kiln-api/issues/1)
 
 Upload this using [esphome cli](https://esphome.io/guides/getting_started_command_line/):
 ```
-esphome run example_kiln_api.yml
+esphome run devices/local/kiln.yaml
 ```
 
 When this upload completes you will find a new Wifi access point, connect to this

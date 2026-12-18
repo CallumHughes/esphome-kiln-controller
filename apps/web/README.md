@@ -36,9 +36,13 @@ pnpm dev:web
 ## How the build is served
 
 The device serves the page itself and loads the UI from the `css_url` / `js_url`
-in its ESPHome config. `.github/workflows/pages.yml` (at the repo root) builds the UI on every push
-and pull request, but only deploys `apps/web/dist/` to GitHub Pages when you run it by hand
-(Actions → Deploy to GitHub Pages → Run workflow, on `main`). Point the device there:
+in its ESPHome config. `.github/workflows/pages.yml` builds the UI for changes to
+`apps/web/`, `packages/`, the pnpm lockfile or workspace file, and the workflow itself.
+Pull requests only build. Matching pushes to `main` automatically publish
+`apps/web/dist/` to GitHub Pages after the build succeeds. To redeploy manually,
+choose Actions → Deploy to GitHub Pages → Run workflow on `main`.
+
+Point the device at the published files with these settings.
 
 ```yaml
 web_server:
@@ -50,8 +54,9 @@ web_server:
 No self-hosting is needed. Things to know:
 
 - Whatever is deployed runs on the device's own page, with full access to its
-  API: it can start firings and upload firmware. That's why deploys are manual.
-  Merging to `main` doesn't change what the kiln runs until you deploy.
+  API. It can start firings and upload firmware. Devices using these URLs pick
+  up the new UI on page load once caches refresh. Deploying the UI does not
+  flash the device.
 - To keep a known build fixed instead, run `pnpm --filter web build` and serve `dist/`
   yourself (any static host on your network works), then point `css_url` /
   `js_url` at that.
