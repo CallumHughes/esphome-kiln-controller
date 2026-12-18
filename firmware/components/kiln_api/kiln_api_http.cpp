@@ -28,11 +28,10 @@ void KilnApi::handle_state_request(AsyncWebServerRequest *request) {
     return;
   }
   // No 304 short-circuit, even when If-None-Match matches. web_server_idf maps
-  // only a fixed set of status codes and sends 500 for anything else: 200/404/409
-  // on 2026.5, plus 204/400/401/422 from 2026.7. 304 is unmapped in every release
-  // to date, including dev, so a conditional GET would answer 500 and the client
-  // would read it as a dead API. The ETag header stays so the short-circuit can
-  // be restored if 304 is ever mapped.
+  // only a fixed set of status codes and sends 500 for anything else, and 304 is
+  // unmapped in every release to date, so a conditional GET would answer 500 and
+  // the client would read it as a dead API. The ETag header stays so the
+  // short-circuit can be restored if 304 is ever mapped.
   char etag[16];
   snprintf(etag, sizeof(etag), "\"%u\"", this->state_etag_);
   std::string state_json = this->get_state();
@@ -43,7 +42,7 @@ void KilnApi::handle_state_request(AsyncWebServerRequest *request) {
 
 void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
   if (request->method() == HTTP_OPTIONS) {
-    AsyncWebServerResponse *response = request->beginResponse(200, "text/plain");
+    AsyncWebServerResponse *response = request->beginResponse(204, "text/plain");
     response->addHeader("Access-Control-Allow-Methods", "OPTIONS, POST");
     response->addHeader("Access-Control-Allow-Headers", "*");
     response->addHeader("Access-Control-Max-Age", "86400");
@@ -62,9 +61,8 @@ void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
 
 void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
   if (request->method() == HTTP_OPTIONS) {
-    // basic CORS response. 200 rather than 204 for back-compat: 204 is only
-    // representable from ESPHome 2026.7 onwards (see handle_state_request).
-    AsyncWebServerResponse *response = request->beginResponse(200, "text/plain");
+    // basic CORS response
+    AsyncWebServerResponse *response = request->beginResponse(204, "text/plain");
     response->addHeader("Access-Control-Allow-Methods", "OPTIONS, POST");
     response->addHeader("Access-Control-Allow-Headers", "*");
     response->addHeader("Access-Control-Max-Age", "86400");
@@ -74,7 +72,7 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     // reject if temperature sensor is not reporting valid data
     if (std::isnan(kiln_->current_temperature)) {
       AsyncWebServerResponse *err =
-          request->beginResponse(500, "application/json", error_response(SENSOR_NOT_READY_REASON));
+          request->beginResponse(409, "application/json", error_response(SENSOR_NOT_READY_REASON));
       request->send(err);
       return;
     }
@@ -88,7 +86,7 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
                          request->contentLength() == this->body_total_;
     if (this->body_too_large_ || !body_complete) {
       AsyncWebServerResponse *err =
-          request->beginResponse(500, "application/json", error_response(INVALID_BODY_REASON));
+          request->beginResponse(400, "application/json", error_response(INVALID_BODY_REASON));
       request->send(err);
       return;
     }
@@ -104,7 +102,7 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
       return true;
     });
     if (parse_error) {
-      AsyncWebServerResponse *err = request->beginResponse(500, "application/json", error_response(*parse_error));
+      AsyncWebServerResponse *err = request->beginResponse(422, "application/json", error_response(*parse_error));
       request->send(err);
       return;
     }

@@ -125,9 +125,9 @@ export type KilnState = z.infer<typeof KilnState>;
 export const OkResponse = z.strictObject({ status: z.literal("ok") });
 export type OkResponse = z.infer<typeof OkResponse>;
 
-// Sent with HTTP 500 (web_server_idf can't send 400/422 on every supported
-// ESPHome release). `reason` is one of ERROR_REASONS today, but clients should
-// show any string they get.
+// Sent with HTTP 409 (sensor not ready), 400 (body not delivered whole) or 422
+// (not a valid schedule). `reason` is one of ERROR_REASONS today, but clients
+// should show any string they get, whatever the status.
 export const ErrorResponse = z.strictObject({
 	status: z.literal("error"),
 	reason: z.string(),

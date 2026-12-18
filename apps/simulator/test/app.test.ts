@@ -115,7 +115,7 @@ describe("POST /kiln/schedule", () => {
 		async (_, { request, response }) => {
 			const { post } = setup();
 			const res = await post("/kiln/schedule", request);
-			expect(res.status).toBe(500);
+			expect(res.status).toBe(422);
 			expect(ErrorResponse.parse(await res.json())).toEqual(response);
 		}
 	);
@@ -128,7 +128,7 @@ describe("POST /kiln/schedule", () => {
 			name: "bad",
 			schedule: [[0, 100, 0]],
 		});
-		expect(res.status).toBe(500);
+		expect(res.status).toBe(422);
 		expect(await getState()).toEqual(before);
 	});
 
@@ -138,7 +138,7 @@ describe("POST /kiln/schedule", () => {
 			"/kiln/schedule",
 			fixture("schedule-request/bisque.json")
 		);
-		expect(res.status).toBe(500);
+		expect(res.status).toBe(409);
 		expect(await res.json()).toEqual(fixture("response/sensor-not-ready.json"));
 	});
 
@@ -148,7 +148,7 @@ describe("POST /kiln/schedule", () => {
 		it("no body", async () => {
 			const { post } = setup();
 			const res = await post("/kiln/schedule");
-			expect(res.status).toBe(500);
+			expect(res.status).toBe(400);
 			expect(await res.json()).toEqual(invalid);
 		});
 
@@ -158,7 +158,7 @@ describe("POST /kiln/schedule", () => {
 				name: "x".repeat(4096),
 				schedule: [[100, 600, 0]],
 			});
-			expect(res.status).toBe(500);
+			expect(res.status).toBe(400);
 			expect(await res.json()).toEqual(invalid);
 		});
 
@@ -169,7 +169,7 @@ describe("POST /kiln/schedule", () => {
 				fixture("schedule-request/bisque.json"),
 				{ headers: { "Content-Type": "application/x-www-form-urlencoded" } }
 			);
-			expect(res.status).toBe(500);
+			expect(res.status).toBe(400);
 			expect(await res.json()).toEqual(invalid);
 		});
 	});
@@ -181,7 +181,7 @@ describe("POST /kiln/schedule", () => {
 			headers: { "Content-Type": "application/json" },
 			body: "{not json",
 		});
-		expect(res.status).toBe(500);
+		expect(res.status).toBe(422);
 		expect(await res.json()).toEqual({
 			status: "error",
 			reason: "missing name or schedule key in JSON",
@@ -217,11 +217,11 @@ describe("POST /kiln/schedule/cancel", () => {
 
 describe("routing and CORS", () => {
 	it.each(["/kiln/schedule", "/kiln/schedule/cancel"])(
-		"answers the preflight for %s with 200",
+		"answers the preflight for %s with 204",
 		async (path) => {
 			const { app } = setup();
 			const res = await app.request(path, { method: "OPTIONS" });
-			expect(res.status).toBe(200);
+			expect(res.status).toBe(204);
 			expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
 			expect(res.headers.get("Access-Control-Allow-Methods")).toBe(
 				"OPTIONS, POST"

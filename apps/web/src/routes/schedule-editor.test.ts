@@ -105,7 +105,7 @@ test("keeps a pending upload in its own dialog until the kiln responds", async (
 	expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
 	expect(button("Upload schedule").hasAttribute("disabled")).toBe(true);
 
-	pending.resolve(Response.json(rampZero.response, { status: 500 }));
+	pending.resolve(Response.json(rampZero.response, { status: 422 }));
 	expect((await screen.findByRole("alert")).textContent).toBe(
 		rampZero.response.reason
 	);
@@ -166,7 +166,7 @@ test("times out a stalled upload without retrying the start command", async () =
 test.each([rampZero, targetTooHigh, holdNegative, empty])(
 	"shows the kiln's validation message: $response.reason",
 	async ({ request, response }) => {
-		upload.mockResolvedValueOnce(Response.json(response, { status: 500 }));
+		upload.mockResolvedValueOnce(Response.json(response, { status: 422 }));
 		const user = await openUpload(request);
 		await user.click(button("Confirm"));
 		expect((await screen.findByRole("alert")).textContent).toBe(
