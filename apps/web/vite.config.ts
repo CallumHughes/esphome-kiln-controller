@@ -20,6 +20,10 @@ export default defineConfig(({ mode }) => {
       }
     } : undefined
   },
+  // Relative, so dist/index.html finds index.js/index.css wherever it is
+  // served: the GitHub Pages demo lives under /kiln-ui/, not the domain root.
+  // The device loads the two files by full URL, so this doesn't affect it.
+  base: './',
   build: {
     sourcemap: true,
     // Emit at the output root, not assets/, so the files line up with the
