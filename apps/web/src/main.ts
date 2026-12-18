@@ -1,8 +1,8 @@
-import { mount } from 'svelte';
-import App from './App.svelte'
+import { mount } from "svelte";
+import App from "./App.svelte";
 
 const app = mount(App, {
-  target: document.getElementsByTagName('esp-app').item(0),
+	target: document.getElementsByTagName("esp-app").item(0),
 });
 
-export default app
+export default app;

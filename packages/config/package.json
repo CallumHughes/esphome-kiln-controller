@@ -1,5 +1,5 @@
 {
-  "name": "@esphome-kiln-controller/config",
-  "version": "0.0.0",
-  "private": true
+	"name": "@esphome-kiln-controller/config",
+	"version": "0.0.0",
+	"private": true
 }

@@ -1,53 +1,59 @@
 <script lang="ts">
-  import { stored_logs, current_state, connection_status } from "../lib/stores";
-	import uPlot from "../lib/uPlot.svelte";
-  import {
-      Icon,
-      Button,
-      Row,
-      Col,
-      Modal,
-      Table,
-      Input,
-      Tooltip
-  } from '@sveltestrap/sveltestrap';
+import {
+	Button,
+	Col,
+	Icon,
+	Input,
+	Modal,
+	Row,
+	Table,
+	Tooltip,
+} from "@sveltestrap/sveltestrap";
+import { connection_status, current_state, stored_logs } from "../lib/stores";
+import uPlot from "../lib/uPlot.svelte";
 
-  let upload_modal_open = $state(false);
-  const toggleUploadModalOpen = () => (upload_modal_open = !upload_modal_open);
+let upload_modal_open = $state(false);
+const toggleUploadModalOpen = () => (upload_modal_open = !upload_modal_open);
 
-  // Stop current schedule
-  let stop_modal_open = $state(false);
-  const toggleStopModalOpen = () => (stop_modal_open = !stop_modal_open);
-  async function stopSchedule() {
-    const response = await fetch(import.meta.env.VITE_KILN_URL + "kiln/schedule/cancel", {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'}
-    });
-    toggleStopModalOpen();
-    if (!response.ok) { console.log(response) };
-  }
+// Stop current schedule
+let stop_modal_open = $state(false);
+const toggleStopModalOpen = () => (stop_modal_open = !stop_modal_open);
+async function stopSchedule() {
+	const response = await fetch(
+		import.meta.env.VITE_KILN_URL + "kiln/schedule/cancel",
+		{
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+		},
+	);
+	toggleStopModalOpen();
+	if (!response.ok) {
+		console.log(response);
+	}
+}
 
-  // uplot
-  let data: [number[], number[]] = $state();
+// uplot
+let data: [number[], number[]] = $state();
 
-  // TODO: almost the same as redraw in Schedules, refactor
-  function redraw() {
-    if($current_state.running && $current_state.started_at > 0) {
-      let x: Array<number> = [$current_state.started_at];  // timestamps
-      let y: Array<number> = [$current_state.start_temperature];  // temperature
-      for (let step of $current_state.schedule.steps) {
-        // previous timestamp plus time to reach target in seconds (also don't break when dividing by zero)
-        const ramp_duration_seconds = step[0] === 0 ? 0 : (Math.abs(step[1] - y.at(-1)) / step[0]) * 3600;
-        let ramptime: number = x.at(-1) + ramp_duration_seconds;
-        y.push(step[1], step[1]);
-        // add ramptime plus hold to array
-        x.push(ramptime, ramptime + step[2]*60);
-      }
-      data = [x, y];
-    }
-  }
-  // Redraw graph when dependencies change
-  $effect(redraw);
+// TODO: almost the same as redraw in Schedules, refactor
+function redraw() {
+	if ($current_state.running && $current_state.started_at > 0) {
+		let x: Array<number> = [$current_state.started_at]; // timestamps
+		let y: Array<number> = [$current_state.start_temperature]; // temperature
+		for (let step of $current_state.schedule.steps) {
+			// previous timestamp plus time to reach target in seconds (also don't break when dividing by zero)
+			const ramp_duration_seconds =
+				step[0] === 0 ? 0 : (Math.abs(step[1] - y.at(-1)) / step[0]) * 3600;
+			let ramptime: number = x.at(-1) + ramp_duration_seconds;
+			y.push(step[1], step[1]);
+			// add ramptime plus hold to array
+			x.push(ramptime, ramptime + step[2] * 60);
+		}
+		data = [x, y];
+	}
+}
+// Redraw graph when dependencies change
+$effect(redraw);
 </script>
 
 <style lang=css>

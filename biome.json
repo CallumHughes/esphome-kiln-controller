@@ -29,7 +29,8 @@
 			"!**/.source",
 			"!**/convex/_generated",
 			"!firmware",
-			"!**/src/env.ts"
+			"!**/src/env.ts",
+			"!apps/web/index.html"
 		]
 	},
 	"formatter": {
@@ -79,5 +80,24 @@
 		"parser": {
 			"tailwindDirectives": true
 		}
-	}
+	},
+	"overrides": [
+		{
+			"includes": ["**/*.svelte"],
+			"linter": {
+				"rules": {
+					"style": {
+						"useConst": "off",
+						"useImportType": "off",
+						"useTemplate": "off"
+					},
+					"correctness": {
+						"noUnusedVariables": "off",
+						"noUnusedImports": "off",
+						"noSelfAssign": "off"
+					}
+				}
+			}
+		}
+	]
 }

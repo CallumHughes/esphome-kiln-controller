@@ -1,135 +1,151 @@
 <script lang="ts">
-  import { stored_schedules, current_state } from "../lib/stores";
-	import uPlot from "../lib/uPlot.svelte";
-  import { Input, Table, Button, Icon, Modal, Row, Col, Tooltip } from '@sveltestrap/sveltestrap';
+import {
+	Button,
+	Col,
+	Icon,
+	Input,
+	Modal,
+	Row,
+	Table,
+	Tooltip,
+} from "@sveltestrap/sveltestrap";
+import { current_state, stored_schedules } from "../lib/stores";
+import uPlot from "../lib/uPlot.svelte";
 
-  let selected_schedule: string = $state("");
+let selected_schedule: string = $state("");
 
-  // schedule modal
-  let new_schedule_name: string = $state("");
-  let schedule_name_modal_open: boolean = $state(false);
-  let schedule_name_model_action: string = "";
-  let schedule_name_input: HTMLInputElement = $state();
+// schedule modal
+let new_schedule_name: string = $state("");
+let schedule_name_modal_open: boolean = $state(false);
+let schedule_name_model_action = "";
+let schedule_name_input: HTMLInputElement = $state();
 
-  $effect(() => {
-    if (schedule_name_modal_open) {
-      setTimeout(() => {
-        schedule_name_input?.focus();
-      }, 0);
-    }
-  });
+$effect(() => {
+	if (schedule_name_modal_open) {
+		setTimeout(() => {
+			schedule_name_input?.focus();
+		}, 0);
+	}
+});
 
-  function toggleScheduleNameModalOpen(action: string) {
-    schedule_name_modal_open = !schedule_name_modal_open;
-    schedule_name_model_action = action;
-  }
-  function scheduleNameModal(e: Event) {
-    if (e instanceof KeyboardEvent && e.key !== "Enter") return;
-    switch (schedule_name_model_action) {
-      case "add": {
-        addSchedule(new_schedule_name);
-        break;
-      }
-      case "copy": {
-        copySchedule(selected_schedule, new_schedule_name);
-        break;
-      }
-      case "move": {
-        moveSchedule(selected_schedule, new_schedule_name);
-        break;
-      }
-    }
-    toggleScheduleNameModalOpen("");
-  }
+function toggleScheduleNameModalOpen(action: string) {
+	schedule_name_modal_open = !schedule_name_modal_open;
+	schedule_name_model_action = action;
+}
+function scheduleNameModal(e: Event) {
+	if (e instanceof KeyboardEvent && e.key !== "Enter") return;
+	switch (schedule_name_model_action) {
+		case "add": {
+			addSchedule(new_schedule_name);
+			break;
+		}
+		case "copy": {
+			copySchedule(selected_schedule, new_schedule_name);
+			break;
+		}
+		case "move": {
+			moveSchedule(selected_schedule, new_schedule_name);
+			break;
+		}
+	}
+	toggleScheduleNameModalOpen("");
+}
 
-  // Schedule CRUD
-  function addSchedule(schedule: string) {
-    $stored_schedules[schedule] = [[0, 0, 0]];
-    selected_schedule = schedule;
-    new_schedule_name = "";
-  }
-  function deleteSchedule(schedule: string) {
-    delete $stored_schedules[schedule];
-    $stored_schedules = $stored_schedules;
-    selected_schedule = "";
-  }
-  function copySchedule(schedule: string, new_name: string) {
-    // https://stackoverflow.com/a/61498717
-    $stored_schedules[new_name] = JSON.parse(
-      JSON.stringify($stored_schedules[schedule])
-    );
-    selected_schedule = new_name;
-    new_schedule_name = "";
-  }
-  function moveSchedule(schedule: string, new_name: string) {
-    copySchedule(schedule, new_name);
-    deleteSchedule(schedule);
-    selected_schedule = new_name;
-  }
+// Schedule CRUD
+function addSchedule(schedule: string) {
+	$stored_schedules[schedule] = [[0, 0, 0]];
+	selected_schedule = schedule;
+	new_schedule_name = "";
+}
+function deleteSchedule(schedule: string) {
+	delete $stored_schedules[schedule];
+	$stored_schedules = $stored_schedules;
+	selected_schedule = "";
+}
+function copySchedule(schedule: string, new_name: string) {
+	// https://stackoverflow.com/a/61498717
+	$stored_schedules[new_name] = JSON.parse(
+		JSON.stringify($stored_schedules[schedule]),
+	);
+	selected_schedule = new_name;
+	new_schedule_name = "";
+}
+function moveSchedule(schedule: string, new_name: string) {
+	copySchedule(schedule, new_name);
+	deleteSchedule(schedule);
+	selected_schedule = new_name;
+}
 
-  // upload selected schedule to the Kiln
-  let upload_modal_open = $state(false);
-  const toggleUploadModalOpen = () => (upload_modal_open = !upload_modal_open);
-  async function uploadSchedule() {
-    const response = await fetch(
-      import.meta.env.VITE_KILN_URL + "kiln/schedule",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          name: selected_schedule,
-          schedule: $stored_schedules[selected_schedule],
-        }),
-        headers: { "Content-Type": "application/json" },
-      }
-    );
-    toggleUploadModalOpen();
-    if (!response.ok) {
-      console.log(response);
-    }
-  }
+// upload selected schedule to the Kiln
+let upload_modal_open = $state(false);
+const toggleUploadModalOpen = () => (upload_modal_open = !upload_modal_open);
+async function uploadSchedule() {
+	const response = await fetch(
+		import.meta.env.VITE_KILN_URL + "kiln/schedule",
+		{
+			method: "POST",
+			body: JSON.stringify({
+				name: selected_schedule,
+				schedule: $stored_schedules[selected_schedule],
+			}),
+			headers: { "Content-Type": "application/json" },
+		},
+	);
+	toggleUploadModalOpen();
+	if (!response.ok) {
+		console.log(response);
+	}
+}
 
-  // Step CRUD
-  function addStep() {
-    $stored_schedules[selected_schedule].push([0, 0, 0]);
-    $stored_schedules = $stored_schedules;
-  }
-  function deleteStep(index: number) {
-    $stored_schedules[selected_schedule].splice(index, 1);
-    $stored_schedules = $stored_schedules;
-  }
+// Step CRUD
+function addStep() {
+	$stored_schedules[selected_schedule].push([0, 0, 0]);
+	$stored_schedules = $stored_schedules;
+}
+function deleteStep(index: number) {
+	$stored_schedules[selected_schedule].splice(index, 1);
+	$stored_schedules = $stored_schedules;
+}
 
-  // uplot
-  let data: [number[], number[]] = $state();
-  let total_time_label: string = $state("");
+// uplot
+let data: [number[], number[]] = $state();
+let total_time_label: string = $state("");
 
-  // TODO: almost the same as redraw in Status, refactor
-  function redraw() {
-    if(selected_schedule) {
-      const start_temp = $current_state.temperature > 0 ? Math.round($current_state.temperature) : 0;
-      let x: Array<number> = [Date.now()/1000];
-      let y: Array<number> = [start_temp];
-      for (let step of $stored_schedules[selected_schedule]) {
-        // ramp, target, hold
-        if(step[0] || step[1] || step[2]) {
-          // previous timestamp plus time to reach target in seconds (also don't break when dividing by zero)
-          const ramp_duration_seconds = step[0] === 0 ? 0 : (Math.abs(step[1] - y.at(-1)) / step[0]) * 3600;
-          let ramptime: number = x.at(-1) + ramp_duration_seconds;
-          y.push(step[1], step[1]);
-          // add ramptime plus hold to array
-          x.push(ramptime, ramptime + step[2]*60);
-        }
-      }
-      data = [x, y];
+// TODO: almost the same as redraw in Status, refactor
+function redraw() {
+	if (selected_schedule) {
+		const start_temp =
+			$current_state.temperature > 0
+				? Math.round($current_state.temperature)
+				: 0;
+		let x: Array<number> = [Date.now() / 1000];
+		let y: Array<number> = [start_temp];
+		for (let step of $stored_schedules[selected_schedule]) {
+			// ramp, target, hold
+			if (step[0] || step[1] || step[2]) {
+				// previous timestamp plus time to reach target in seconds (also don't break when dividing by zero)
+				const ramp_duration_seconds =
+					step[0] === 0 ? 0 : (Math.abs(step[1] - y.at(-1)) / step[0]) * 3600;
+				let ramptime: number = x.at(-1) + ramp_duration_seconds;
+				y.push(step[1], step[1]);
+				// add ramptime plus hold to array
+				x.push(ramptime, ramptime + step[2] * 60);
+			}
+		}
+		data = [x, y];
 
-      const total_seconds = x.at(-1) - x[0];
-      const hours = Math.floor(total_seconds / 3600);
-      const minutes = Math.round((total_seconds % 3600) / 60);
-      const time = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
-      total_time_label = $current_state.temperature > 0 ? `${time} (from current temperature)` : time;
-    }
-  }
-  // Redraw graph when dependencies change
-  $effect(redraw);
+		const total_seconds = x.at(-1) - x[0];
+		const hours = Math.floor(total_seconds / 3600);
+		const minutes = Math.round((total_seconds % 3600) / 60);
+		const time = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
+		total_time_label =
+			$current_state.temperature > 0
+				? `${time} (from current temperature)`
+				: time;
+	}
+}
+// Redraw graph when dependencies change
+$effect(redraw);
 </script>
 
 <div class="input-group mb-4 px-2">
