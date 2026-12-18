@@ -45,11 +45,10 @@ void ScheduleRunner::reset() {
   this->remaining_hold_ = -1;
 }
 
-// Moved verbatim from KilnApi::update(). Note what it does, as the tests pin it:
+// Note what it does, as the tests pin it:
 // - The tick that reaches a target (starting a hold or, with no hold, moving
-//   on) and every tick of a hold return before the target is written. So the
-//   controller holds at whatever target it had, which can sit up to one tick's
-//   ramp short of the step target.
+//   on) writes the step target, so a hold runs at exactly the step target and
+//   the next step ramps on from it. Hold ticks leave the target alone.
 // - A hold of N minutes lasts exactly N * 60 ticks, counting the tick it starts.
 ScheduleRunner::Event ScheduleRunner::tick(float current_temp, float &target_temp) {
   if (this->steps_.empty()) {
@@ -93,6 +92,9 @@ ScheduleRunner::Event ScheduleRunner::tick(float current_temp, float &target_tem
           (heating_step && current_temp >= target && target == new_target) ||
           // cooling step
           (!heating_step && current_temp <= target && target == new_target))) {
+    // new_target is clamped to the step target here. Write it before returning,
+    // or a fast ramp would hold (or carry on) up to one tick's ramp short.
+    target_temp = new_target;
     if (hold > 0) {
       // set seconds to hold (hold is validated <= 43200 minutes, so hold * 60 <= 2592000, safe for int)
       this->remaining_hold_ = hold * 60;

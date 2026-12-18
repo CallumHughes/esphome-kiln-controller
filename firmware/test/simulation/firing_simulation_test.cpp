@@ -26,6 +26,8 @@ struct Firing {
   int finished_at = -1;
   // most the kiln lagged behind the target while ramping
   float max_ramp_lag = 0.0f;
+  // ticks spent holding, each checked to be at the step target
+  int hold_ticks = 0;
 };
 
 Firing fire(const std::vector<ScheduleStep> &schedule, float start_temperature, const ThermalModel &model,
@@ -66,6 +68,15 @@ Firing fire(const std::vector<ScheduleStep> &schedule, float start_temperature, 
     } else {
       CHECK(after <= before);
       CHECK(after >= target);
+    }
+
+    // from the tick a step reaches its target (hold or not) to the end of its
+    // hold, the controller's target is exactly the step target
+    if (kiln.runner.remaining_hold() >= 0 || event == Event::STEP_ADVANCED) {
+      CHECK(after == target);
+    }
+    if (kiln.runner.remaining_hold() >= 0) {
+      firing.hold_ticks++;
     }
 
     if (event == Event::HOLD_STARTED || (event == Event::STEP_ADVANCED && firing.steps[step].hold_started_at < 0)) {
@@ -144,6 +155,21 @@ TEST_CASE("a ramp faster than the kiln can heat waits for the kiln") {
   // the target got there long before the kiln did
   CHECK(firing.steps[0].ended_at > ramp_seconds * 3);
   CHECK(firing.steps[0].temperature_at_target >= 800.0f);
+}
+
+TEST_CASE("holds after ramps the kiln keeps up with soak at the step target") {
+  // Per-tick ramps that don't land on the targets exactly (600 °C/h is
+  // 0.1667 °C a tick), slow enough that the kiln reaches the target on the
+  // tick the ramp does: the case where the old code held a tick's ramp short.
+  // A ramp faster than the kiln has its target clamped long before.
+  const std::vector<ScheduleStep> schedule = {{600, 300, 5}, {700, 500, 3}, {300, 450, 2}};
+  ThermalModel model;
+  Firing firing = fire(schedule, 20.0f, model, 24 * 3600);
+
+  REQUIRE(firing.finished_at > 0);
+  // fire() checks the target on each of these ticks; the last tick of each
+  // hold has already moved remaining_hold back to -1
+  CHECK(firing.hold_ticks == (5 + 3 + 2) * 60 - 3);
 }
 
 TEST_CASE("starting a firing in a hot kiln cools to the first target") {

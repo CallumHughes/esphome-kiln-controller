@@ -102,8 +102,9 @@ export class ScheduleRunner {
 
 	// Advance one second. The C++ updates target_temp in place; here the new
 	// target comes back with the event and equals targetTemp when unchanged.
-	// See schedule_runner.cpp for what this pins: a reaching tick and every
-	// hold tick leave the target alone, and an N-minute hold lasts N * 60 ticks.
+	// See schedule_runner.cpp for what this pins: a reaching tick writes the
+	// step target, hold ticks leave it alone, and an N-minute hold lasts N * 60
+	// ticks.
 	tick(
 		currentTemp: number,
 		targetTemp: number
@@ -146,28 +147,33 @@ export class ScheduleRunner {
 
 		// check if target from step reached; the ramp must have got there too,
 		// so a kiln that's already hot doesn't cut the step short
+		let written = targetTemp;
 		if (
 			this.#remainingHold < 0 &&
 			((heatingStep && currentTemp >= target && target === newTarget) ||
 				(!heatingStep && currentTemp <= target && target === newTarget))
 		) {
+			// newTarget is clamped to the step target here. Write it before
+			// returning, or a fast ramp would hold (or carry on) up to one tick's
+			// ramp short.
+			written = newTarget;
 			if (hold > 0) {
 				this.#remainingHold = hold * 60;
 				event = Event.HOLD_STARTED;
 			} else {
 				this.#currentStep += 1;
-				return unchanged(Event.STEP_ADVANCED);
+				return { event: Event.STEP_ADVANCED, target: written };
 			}
 		}
 
 		if (this.#remainingHold === 1) {
 			this.#remainingHold = -1;
 			this.#currentStep += 1;
-			return unchanged(Event.STEP_ADVANCED);
+			return { event: Event.STEP_ADVANCED, target: written };
 		}
 		if (this.#remainingHold > 1) {
 			this.#remainingHold -= 1;
-			return unchanged(event);
+			return { event, target: written };
 		}
 
 		return { event, target: newTarget };

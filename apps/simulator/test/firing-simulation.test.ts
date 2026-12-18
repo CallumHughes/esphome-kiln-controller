@@ -15,6 +15,8 @@ interface StepRecord {
 
 interface Firing {
 	finishedAt: number;
+	// ticks spent holding, each checked to be at the step target
+	holdTicks: number;
 	// most the kiln lagged behind the target while ramping
 	maxRampLag: number;
 	steps: StepRecord[];
@@ -38,6 +40,7 @@ function fire(
 			temperatureAtTarget: Number.NaN,
 		})),
 		finishedAt: -1,
+		holdTicks: 0,
 		maxRampLag: 0,
 	};
 	(firing.steps[0] as StepRecord).startedAt = 0;
@@ -82,6 +85,15 @@ function fire(
 			check(after >= before && after <= target, "heating direction", t);
 		} else {
 			check(after <= before && after >= target, "cooling direction", t);
+		}
+
+		// from the tick a step reaches its target (hold or not) to the end of
+		// its hold, the controller's target is exactly the step target
+		if (kiln.runner.remainingHold >= 0 || event === Event.STEP_ADVANCED) {
+			check(after === target, `target ${after} is not ${target}`, t);
+		}
+		if (kiln.runner.remainingHold >= 0) {
+			firing.holdTicks += 1;
 		}
 
 		if (
@@ -173,6 +185,24 @@ test("a ramp faster than the kiln can heat waits for the kiln", () => {
 	// the target got there long before the kiln did
 	expect(step.endedAt).toBeGreaterThan(rampSeconds * 3);
 	expect(step.temperatureAtTarget).toBeGreaterThanOrEqual(800);
+});
+
+test("holds after ramps the kiln keeps up with soak at the step target", () => {
+	// Per-tick ramps that don't land on the targets exactly (600 °C/h is
+	// 0.1667 °C a tick), slow enough that the kiln reaches the target on the
+	// tick the ramp does: the case where the old code held a tick's ramp short.
+	// A ramp faster than the kiln has its target clamped long before.
+	const schedule: Step[] = [
+		[600, 300, 5],
+		[700, 500, 3],
+		[300, 450, 2],
+	];
+	const firing = fire(schedule, 20, new ThermalModel(), 24 * 3600);
+
+	expect(firing.finishedAt).toBeGreaterThan(0);
+	// fire() checks the target on each of these ticks; the last tick of each
+	// hold has already moved remainingHold back to -1
+	expect(firing.holdTicks).toBe((5 + 3 + 2) * 60 - 3);
 });
 
 test("starting a firing in a hot kiln cools to the first target", () => {

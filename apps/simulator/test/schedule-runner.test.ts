@@ -73,8 +73,8 @@ describe("heating ramp", () => {
 		}
 		// the ramp reaches the target on this tick, so the step is done
 		expect(kiln.update()).toBe(Event.STEP_ADVANCED);
-		// and that tick doesn't write the target
-		expect(kiln.targetTemperature).toBe(29);
+		// and that tick writes the step target
+		expect(kiln.targetTemperature).toBe(30);
 	});
 });
 
@@ -208,24 +208,41 @@ test("hold counts down, then the next step starts", () => {
 	expect(kiln.targetTemperature).toBe(26);
 });
 
-test("a hold keeps the target it had when the step target was reached", () => {
-	// Pins existing behaviour. The tick that reaches the target returns before
-	// writing it, so a fast ramp holds a little short of the step target. Here
-	// 9999 °C/h is ~2.78 °C per tick: the ramp is at 28.33 when the next step
-	// would clamp to 30, so the hold runs at 28.33.
+test("a hold runs at the step target, even after a fast ramp", () => {
+	// 9999 °C/h is ~2.78 °C per tick: the ramp is at 28.33 when the next tick
+	// clamps to 30 and starts the hold. That tick writes 30, and the whole hold
+	// runs there (issue #19: it used to stay at 28.33).
 	const kiln = new Kiln();
 	kiln.currentTemperature = 20;
 	kiln.start([[9999, 30, 1]]);
 	kiln.currentTemperature = 30;
-	let event: Event = Event.NONE;
-	let ticks = 0;
-	while (event === Event.NONE && ticks < 10) {
-		event = kiln.update();
-		ticks += 1;
-	}
-	expect(event).toBe(Event.HOLD_STARTED);
-	expect(kiln.targetTemperature).toBeLessThan(30);
+	tickQuietly(kiln, 3);
 	expect(kiln.targetTemperature).toBeCloseTo(20 + (3 * 9999) / 3600, 4);
+	expect(kiln.update()).toBe(Event.HOLD_STARTED);
+	expect(kiln.targetTemperature).toBe(30);
+	for (let i = 0; i < 60 - 2; i += 1) {
+		expect(kiln.update()).toBe(Event.NONE);
+		expect(kiln.targetTemperature).toBe(30);
+	}
+	expect(kiln.update()).toBe(Event.STEP_ADVANCED);
+	expect(kiln.targetTemperature).toBe(30);
+});
+
+test("a zero-hold step snaps to its target before the next step ramps on", () => {
+	const kiln = new Kiln();
+	kiln.currentTemperature = 20;
+	kiln.start([
+		[9999, 30, 0],
+		[3600, 40, 0],
+	]);
+	kiln.currentTemperature = 30;
+	tickQuietly(kiln, 3);
+	expect(kiln.targetTemperature).toBeLessThan(30);
+	expect(kiln.update()).toBe(Event.STEP_ADVANCED);
+	expect(kiln.targetTemperature).toBe(30);
+	// step 1 ramps on from step 0's target, not from the last ramp value
+	expect(kiln.update()).toBe(Event.NONE);
+	expect(kiln.targetTemperature).toBe(31);
 });
 
 test("zero-hold steps advance straight away", () => {
@@ -288,9 +305,13 @@ describe("finishing the last step", () => {
 test("the runner keeps returning FINISHED until reset", () => {
 	const runner = new ScheduleRunner();
 	runner.start([[3600, 21, 0]], 20);
-	expect(runner.tick(21, 20).event).toBe(Event.STEP_ADVANCED);
-	expect(runner.tick(21, 20)).toEqual({ event: Event.FINISHED, target: 20 });
-	expect(runner.tick(21, 20)).toEqual({ event: Event.FINISHED, target: 20 });
+	// the reaching tick writes the step target; FINISHED leaves it alone
+	expect(runner.tick(21, 20)).toEqual({
+		event: Event.STEP_ADVANCED,
+		target: 21,
+	});
+	expect(runner.tick(21, 21)).toEqual({ event: Event.FINISHED, target: 21 });
+	expect(runner.tick(21, 21)).toEqual({ event: Event.FINISHED, target: 21 });
 	runner.reset();
 	expect(runner.tick(21, 20).event).toBe(Event.NONE);
 });

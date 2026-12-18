@@ -35,7 +35,6 @@ add_executable(kiln_api_tests
   main.cpp
   unit/schedule_runner_test.cpp
   simulation/firing_simulation_test.cpp
-  regression/equivalence_test.cpp
   contract/contract_test.cpp
   ${COMPONENT_DIR}/schedule_runner.cpp
   ${COMPONENT_DIR}/json_contract.cpp
