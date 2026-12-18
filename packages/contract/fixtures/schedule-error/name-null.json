@@ -1,0 +1,10 @@
+{
+	"request": {
+		"name": null,
+		"schedule": [[100, 600, 0]]
+	},
+	"response": {
+		"status": "error",
+		"reason": "name must be a string"
+	}
+}

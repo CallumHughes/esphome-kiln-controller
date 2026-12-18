@@ -21,6 +21,7 @@ namespace kiln_api {
 extern const char *const SENSOR_NOT_READY_REASON;
 extern const char *const INVALID_BODY_REASON;
 extern const char *const MISSING_KEY_REASON;
+extern const char *const NAME_REASON;
 extern const char *const STEP_LENGTH_REASON;
 
 // Body of a 200 from POST /kiln/schedule and POST /kiln/schedule/cancel.
@@ -50,8 +51,12 @@ struct ScheduleRequest {
 };
 
 // Read and validate a POST /kiln/schedule body. Returns the reason it's
-// rejected, or nullopt with `out` filled in. Checks run in request order, so the
-// first bad value is the one reported. `body` is null when the JSON isn't an
+// rejected, or nullopt with `out` filled in. Checks run in the order the
+// contract's ScheduleRequest reports them: `name` (missing, then not a string),
+// `schedule` (missing, then empty), then each step and value in request order,
+// so the first bad value is the one reported. A schedule value must be a whole
+// number in range: a fraction, string, bool or null gets that value's range
+// reason rather than being truncated or read as 0. `body` is null when the JSON isn't an
 // object, as json::parse_json() passes it.
 std::optional<std::string> parse_schedule_request(JsonObject body, ScheduleRequest &out);
 

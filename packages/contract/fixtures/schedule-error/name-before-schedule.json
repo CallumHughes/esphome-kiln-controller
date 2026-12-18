@@ -1,0 +1,9 @@
+{
+	"request": {
+		"name": ["x"]
+	},
+	"response": {
+		"status": "error",
+		"reason": "name must be a string"
+	}
+}

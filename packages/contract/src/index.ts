@@ -20,6 +20,7 @@ export const ERROR_REASONS = {
 	sensorNotReady: "temperature sensor not ready",
 	invalidBody: "invalid or missing JSON body",
 	missingKey: "missing name or schedule key in JSON",
+	name: "name must be a string",
 	emptySchedule: "schedule must not be empty",
 	stepLength: "each step must have exactly 3 values [ramp, target, hold]",
 	ramp: "ramp must be between 1 and 9999 (deg/h)",
@@ -31,8 +32,9 @@ export type ErrorReason = (typeof ERROR_REASONS)[keyof typeof ERROR_REASONS];
 
 // An integer in [min, max]. Every failure (wrong type, fraction, out of range)
 // reports `reason`, so the first issue's message is what the firmware would
-// answer. The firmware itself truncates fractions with as<int>(); the contract
-// asks clients to send integers.
+// answer: it rejects anything but a whole number in range with the same reason
+// (schedule_value() in json_contract.cpp). A whole number written as a float,
+// such as 100.0, is accepted on both sides.
 function boundedInt(min: number, max: number, reason: string) {
 	return z
 		.number({ error: reason })
@@ -52,15 +54,18 @@ export const ScheduleStep = z.tuple(
 );
 export type ScheduleStep = z.infer<typeof ScheduleStep>;
 
-const missingKey = (iss: { input: unknown }) =>
-	iss.input === undefined ? ERROR_REASONS.missingKey : undefined;
+// A missing `name` is a missing key; one that's there but not a string
+// (null included) has a reason of its own.
+const nameError = (iss: { input: unknown }) =>
+	iss.input === undefined ? ERROR_REASONS.missingKey : ERROR_REASONS.name;
 
 // Body of POST /kiln/schedule. Not strict: the firmware ignores other keys.
-// Issues come out in the order the firmware checks
-// them, so scheduleRequestError() returns the reason the device would send.
+// Issues come out in the order the firmware checks them (`name`, then
+// `schedule`, then each value in request order), so scheduleRequestError()
+// returns the reason the device would send.
 export const ScheduleRequest = z.object(
 	{
-		name: z.string({ error: missingKey }),
+		name: z.string({ error: nameError }),
 		schedule: z
 			.array(ScheduleStep, {
 				// the firmware reads a non-array `schedule` as an empty one
@@ -96,7 +101,10 @@ export const KilnState = z
 		// sensor reading in °C. ArduinoJson writes NaN as null, which is what the
 		// device sends before the thermocouple has a reading.
 		temperature: z.number().nullable(),
-		// PID setpoint in °C; 0 after a reset
+		// PID setpoint in °C; 0 after a reset. Not nullable: the firmware only
+		// sets it to 0 or to a non-NaN reading, and at boot ESPHome's PID climate
+		// restores a saved value through a call that drops NaN, or uses
+		// default_target_temperature (see packages/contract/AGENTS.md).
 		target_temperature: z.number(),
 		schedule: z.strictObject({
 			// "" when idle
