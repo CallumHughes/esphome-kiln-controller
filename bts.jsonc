@@ -1,0 +1,45 @@
+// Better-T-Stack project metadata
+//
+// Keep this file to use the `add` command.
+// Add addons: pnpm dlx create-better-t-stack@latest add
+//
+// Docs: https://better-t-stack.dev/docs
+// Stack Builder: https://better-t-stack.dev/new
+
+{
+  "$schema": "https://r2.better-t-stack.dev/schema.json",
+  "version": "3.49.7",
+  "createdAt": "2026-12-18T16:33:15.795Z",
+  "reproducibleCommand": "pnpm create better-t-stack@latest esphome-kiln-controller --frontend none --backend hono --runtime node --database none --orm none --api none --auth none --payments none --addons biome husky skills mcp --examples none --db-setup none --web-deploy none --server-deploy none --no-git --package-manager pnpm --no-install",
+  "addonOptions": {
+    "mcp": {
+      "scope": "project",
+      "servers": ["context7", "svelte-docs", "better-t-stack"],
+      "agents": ["claude-code"],
+    },
+    "skills": {
+      "scope": "project",
+      "agents": ["claude-code"],
+      "selections": [
+        {
+          "source": "honojs/skills",
+          "skills": [],
+        },
+      ],
+    },
+  },
+  "database": "none",
+  "orm": "none",
+  "backend": "hono",
+  "runtime": "node",
+  "frontend": [],
+  "addons": ["biome", "husky", "skills", "mcp"],
+  "examples": [],
+  "auth": "none",
+  "payments": "none",
+  "packageManager": "pnpm",
+  "dbSetup": "none",
+  "api": "none",
+  "webDeploy": "none",
+  "serverDeploy": "none",
+}
