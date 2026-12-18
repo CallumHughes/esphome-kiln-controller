@@ -1,0 +1,10 @@
+# Esphome builddirs
+.esphome/
+.vscode/
+.idea/
+__pycache__/
+.DS_Store
+
+secrets.yaml
+mirna.yml
+*.local
