@@ -11,7 +11,7 @@ import { z } from "zod";
 export const LIMITS = {
 	ramp: { min: 1, max: 9999 }, // °C per hour
 	target: { min: 1, max: 1400 }, // °C
-	hold: { min: 0, max: 43200 }, // minutes (30 days)
+	hold: { min: 0, max: 43_200 }, // minutes (30 days)
 } as const;
 
 // The `reason` strings the firmware sends back, byte for byte (json_contract.cpp
@@ -48,7 +48,7 @@ export const ScheduleStep = z.tuple(
 		boundedInt(LIMITS.target.min, LIMITS.target.max, ERROR_REASONS.target),
 		boundedInt(LIMITS.hold.min, LIMITS.hold.max, ERROR_REASONS.hold),
 	],
-	{ error: ERROR_REASONS.stepLength },
+	{ error: ERROR_REASONS.stepLength }
 );
 export type ScheduleStep = z.infer<typeof ScheduleStep>;
 
@@ -71,7 +71,7 @@ export const ScheduleRequest = z.object(
 			})
 			.min(1, { error: ERROR_REASONS.emptySchedule }),
 	},
-	{ error: ERROR_REASONS.missingKey },
+	{ error: ERROR_REASONS.missingKey }
 );
 export type ScheduleRequest = z.infer<typeof ScheduleRequest>;
 

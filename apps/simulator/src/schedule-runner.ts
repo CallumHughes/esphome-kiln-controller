@@ -39,7 +39,7 @@ export class ScheduleRunner {
 	static validateStep(
 		ramp: number,
 		target: number,
-		hold: number,
+		hold: number
 	): string | undefined {
 		if (ramp < LIMITS.ramp.min || ramp > LIMITS.ramp.max) {
 			return ERROR_REASONS.ramp;
@@ -106,9 +106,12 @@ export class ScheduleRunner {
 	// hold tick leave the target alone, and an N-minute hold lasts N * 60 ticks.
 	tick(
 		currentTemp: number,
-		targetTemp: number,
+		targetTemp: number
 	): { event: Event; target: number } {
-		const unchanged = (event: Event) => ({ event, target: targetTemp });
+		const unchanged = (result: Event) => ({
+			event: result,
+			target: targetTemp,
+		});
 		if (this.#steps.length === 0) {
 			return unchanged(Event.NONE);
 		}
@@ -152,18 +155,18 @@ export class ScheduleRunner {
 				this.#remainingHold = hold * 60;
 				event = Event.HOLD_STARTED;
 			} else {
-				this.#currentStep++;
+				this.#currentStep += 1;
 				return unchanged(Event.STEP_ADVANCED);
 			}
 		}
 
 		if (this.#remainingHold === 1) {
 			this.#remainingHold = -1;
-			this.#currentStep++;
+			this.#currentStep += 1;
 			return unchanged(Event.STEP_ADVANCED);
 		}
 		if (this.#remainingHold > 1) {
-			this.#remainingHold--;
+			this.#remainingHold -= 1;
 			return unchanged(event);
 		}
 

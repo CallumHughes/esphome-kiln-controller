@@ -13,7 +13,7 @@ import { Event } from "../src/schedule-runner";
 
 const fixtureDir = new URL(
 	"../../../packages/contract/fixtures/",
-	import.meta.url,
+	import.meta.url
 );
 function fixtures(dir: string): [string, unknown][] {
 	const url = new URL(`${dir}/`, fixtureDir);
@@ -26,6 +26,7 @@ function fixture(path: string): unknown {
 	return JSON.parse(readFileSync(new URL(path, fixtureDir), "utf8"));
 }
 
+const ETAG = /^"\d+"$/u;
 const NOW = 1_766_000_000;
 
 function setup(options: { temperature?: number } = {}) {
@@ -33,7 +34,9 @@ function setup(options: { temperature?: number } = {}) {
 	const app = createApp(kiln);
 	const getState = async () => {
 		const res = await app.request("/kiln/state");
-		expect(res.status).toBe(200);
+		if (res.status !== 200) {
+			throw new Error(`GET /kiln/state returned ${res.status}`);
+		}
 		return KilnState.parse(await res.json());
 	};
 	const post = (path: string, body?: unknown, init: RequestInit = {}) =>
@@ -52,7 +55,7 @@ describe("GET /kiln/state", () => {
 		const res = await app.request("/kiln/state");
 		expect(res.status).toBe(200);
 		expect(res.headers.get("Content-Type")).toBe("application/json");
-		expect(res.headers.get("ETag")).toMatch(/^"\d+"$/);
+		expect(res.headers.get("ETag")).toMatch(ETAG);
 		expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
 		expect(await res.json()).toEqual(fixture("state/idle.json"));
 	});
@@ -86,7 +89,7 @@ describe("POST /kiln/schedule", () => {
 		const res = await post("/kiln/schedule", request);
 		expect(res.status).toBe(200);
 		expect(OkResponse.parse(await res.json())).toEqual(
-			fixture("response/ok.json"),
+			fixture("response/ok.json")
 		);
 		const r = request as { name: string; schedule: unknown };
 		expect(await getState()).toEqual({
@@ -106,7 +109,7 @@ describe("POST /kiln/schedule", () => {
 		fixtures("schedule-error") as [
 			string,
 			{ request: unknown; response: unknown },
-		][],
+		][]
 	)(
 		"rejects %s with the firmware's reason",
 		async (_, { request, response }) => {
@@ -114,7 +117,7 @@ describe("POST /kiln/schedule", () => {
 			const res = await post("/kiln/schedule", request);
 			expect(res.status).toBe(500);
 			expect(ErrorResponse.parse(await res.json())).toEqual(response);
-		},
+		}
 	);
 
 	it("a rejected request leaves the running schedule alone", async () => {
@@ -133,7 +136,7 @@ describe("POST /kiln/schedule", () => {
 		const { post } = setup({ temperature: Number.NaN });
 		const res = await post(
 			"/kiln/schedule",
-			fixture("schedule-request/bisque.json"),
+			fixture("schedule-request/bisque.json")
 		);
 		expect(res.status).toBe(500);
 		expect(await res.json()).toEqual(fixture("response/sensor-not-ready.json"));
@@ -164,7 +167,7 @@ describe("POST /kiln/schedule", () => {
 			const res = await post(
 				"/kiln/schedule",
 				fixture("schedule-request/bisque.json"),
-				{ headers: { "Content-Type": "application/x-www-form-urlencoded" } },
+				{ headers: { "Content-Type": "application/x-www-form-urlencoded" } }
 			);
 			expect(res.status).toBe(500);
 			expect(await res.json()).toEqual(invalid);
@@ -190,7 +193,7 @@ describe("POST /kiln/schedule/cancel", () => {
 	it("resets the state and switches the heater off on the next tick", async () => {
 		const { post, getState, kiln } = setup();
 		await post("/kiln/schedule", fixture("schedule-request/bisque.json"));
-		for (let i = 0; i < 10; i++) {
+		for (let i = 0; i < 10; i += 1) {
 			kiln.tick();
 		}
 		expect(kiln.mode).toBe("HEAT");
@@ -221,11 +224,11 @@ describe("routing and CORS", () => {
 			expect(res.status).toBe(200);
 			expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
 			expect(res.headers.get("Access-Control-Allow-Methods")).toBe(
-				"OPTIONS, POST",
+				"OPTIONS, POST"
 			);
 			expect(res.headers.get("Access-Control-Allow-Headers")).toBe("*");
 			expect(res.headers.get("Access-Control-Max-Age")).toBe("86400");
-		},
+		}
 	);
 
 	it("an unknown /kiln/ path is a 404", async () => {
@@ -254,17 +257,24 @@ describe("a firing through the simulator", () => {
 		expect(kiln.mode).toBe("HEAT");
 
 		const events: Event[] = [];
-		let ticks = 0;
-		while (kiln.runner.running && ticks < 4 * 3600) {
-			const event = kiln.tick();
-			if (event !== Event.NONE) {
-				events.push(event);
+		// Stop each simulated minute to validate the HTTP state before ticking again.
+		function* states() {
+			for (
+				let ticks = 1;
+				kiln.runner.running && ticks <= 4 * 3600;
+				ticks += 1
+			) {
+				const event = kiln.tick();
+				if (event !== Event.NONE) {
+					events.push(event);
+				}
+				if (ticks % 60 === 0) {
+					yield getState();
+				}
 			}
-			ticks++;
-			if (ticks % 60 === 0) {
-				// every state on the way matches the contract
-				await getState();
-			}
+		}
+		for await (const sample of states()) {
+			expect(sample.running).toBe(kiln.runner.running);
 		}
 		expect(events).toEqual([
 			Event.HOLD_STARTED,
@@ -278,7 +288,7 @@ describe("a firing through the simulator", () => {
 		expect(state.start_temperature).toBe(20);
 		// cools back towards the room with the heater off
 		const hot = kiln.currentTemperature;
-		for (let i = 0; i < 600; i++) {
+		for (let i = 0; i < 600; i += 1) {
 			kiln.tick();
 		}
 		expect(kiln.currentTemperature).toBeLessThan(hot);
@@ -290,30 +300,30 @@ describe("GET /events", () => {
 		const { app, kiln } = setup();
 		const res = await app.request("/events");
 		expect(res.headers.get("Content-Type")).toContain("text/event-stream");
-		const reader = (res.body as ReadableStream<Uint8Array>).getReader();
 		const decoder = new TextDecoder();
-		let text = "";
-		const readUntil = async (needle: string) => {
-			while (!text.includes(needle)) {
-				const { value, done } = await reader.read();
-				if (done) {
-					throw new Error(`stream ended before ${needle}`);
-				}
-				text += decoder.decode(value);
-			}
-		};
-		await readUntil("event: ping");
-		kiln.log("I", "Starting schedule quick, heating kiln");
-		await readUntil("event: log");
-		await readUntil("\n\n");
-		await reader.cancel();
-
 		const line = formatLogLine("I", "Starting schedule quick, heating kiln");
-		expect(text).toContain(`event: log\ndata: ${line}\n`);
+		const next = formatLogLine("D", "next message");
+		let text = "";
+		let sent = false;
+		for await (const chunk of res.body as ReadableStream<Uint8Array>) {
+			text += decoder.decode(chunk, { stream: true });
+			if (!sent && text.includes("event: ping")) {
+				sent = true;
+				kiln.log("I", "Starting schedule quick, heating kiln");
+				kiln.log("D", "next message");
+			}
+			if (text.includes(`${next}\n\n`)) {
+				break;
+			}
+		}
+		expect(text).toContain("event: ping");
+		expect(text).toContain(
+			`event: log\ndata: ${line}\n\nevent: log\ndata: ${next}\n\n`
+		);
 	});
 
-	it("formats lines the way App.svelte splits them", () => {
-		// App.svelte's parsing, from apps/web/src/App.svelte
+	it("formats lines the way kiln-app.svelte splits them", () => {
+		// kiln-app.svelte's parsing, from apps/web/src/kiln-app.svelte
 		const d = formatLogLine("W", "Hold time remaining: 0h 1m 0s");
 		const parts = d.slice(10, d.length - 4).split(":");
 		const tag = parts.slice(0, 2).join(":");
@@ -321,7 +331,7 @@ describe("GET /events", () => {
 		expect(d.slice(7, 10)).toBe("[W]");
 		expect(tag).toBe("[kiln_api_0.2.2:0]");
 		expect(d.slice(12 + tag.length, d.length - 4)).toBe(
-			"Hold time remaining: 0h 1m 0s",
+			"Hold time remaining: 0h 1m 0s"
 		);
 	});
 });

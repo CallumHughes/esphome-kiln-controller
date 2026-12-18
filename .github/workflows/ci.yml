@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [ main ]
   pull_request:
 
 permissions:
@@ -23,8 +23,8 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Biome
-        run: pnpm biome ci .
+      - name: Ultracite
+        run: pnpm check
       - name: Type check
         run: pnpm -r --if-present check-types
       - name: Test

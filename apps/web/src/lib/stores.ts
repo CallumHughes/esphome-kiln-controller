@@ -16,24 +16,24 @@ export type Schedule = Step[];
 export type Schedules = Record<string, Schedule>;
 
 export const stored_schedules = writable<Schedules>(
-	JSON.parse(localStorage.getItem("schedules") || "{}"),
+	JSON.parse(localStorage.getItem("schedules") || "{}")
 );
-stored_schedules.subscribe(
-	(value) => (localStorage.schedules = JSON.stringify(value)),
-);
+stored_schedules.subscribe((value) => {
+	localStorage.setItem("schedules", JSON.stringify(value));
+});
 
 // logs
 export interface RecordConfig {
-	type: string;
+	detail: string;
 	level: string;
 	tag: string;
-	detail: string;
+	type: string;
 	when: string;
 }
-export const stored_logs = writable<Array<RecordConfig>>([]);
+export const stored_logs = writable<RecordConfig[]>([]);
 
 // current kiln state, from GET kiln/state
-export type { KilnState };
+export type { KilnState } from "@esphome-kiln-controller/contract";
 export const current_state = writable<KilnState>(JSON.parse("{}"));
 
 export type ConnectionStatus = "pending" | "connected" | "error";

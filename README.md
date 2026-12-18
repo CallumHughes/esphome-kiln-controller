@@ -22,7 +22,8 @@ pnpm install
 pnpm dev                # UI dev server; set apps/web/.env.local to proxy to your kiln
 pnpm build              # build every package
 pnpm check-types        # type-check every package
-pnpm check              # Biome format + lint (fixes in place)
+pnpm check              # check formatting and lint with Ultracite (Biome)
+pnpm fix                # apply automatic fixes
 pnpm firmware:compile   # esphome compile firmware/example_kiln_api.yml (needs ESPHome >= 2026.7)
 ```
 

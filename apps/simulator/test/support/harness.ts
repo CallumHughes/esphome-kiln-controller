@@ -1,10 +1,11 @@
 // Port of firmware/test/support/harness.h: the parts of KilnApi that wrap the
 // ScheduleRunner, with the climate reduced to two floats. The tests that use
 // it are ports of the C++ ones, so keep this in step with harness.h.
-import { Event, ScheduleRunner, type Step } from "../../src/schedule-runner";
+import type { Step } from "../../src/schedule-runner";
+import { Event, ScheduleRunner } from "../../src/schedule-runner";
 
+export { Event, ScheduleRunner, type Step } from "../../src/schedule-runner";
 export { ThermalModel } from "../../src/thermal-model";
-export { Event, ScheduleRunner, type Step };
 
 export class Kiln {
 	runner = new ScheduleRunner();
@@ -44,7 +45,7 @@ export class Kiln {
 		}
 		const { event, target } = this.runner.tick(
 			this.currentTemperature,
-			this.targetTemperature,
+			this.targetTemperature
 		);
 		if (event === Event.FINISHED) {
 			this.resetProgress();

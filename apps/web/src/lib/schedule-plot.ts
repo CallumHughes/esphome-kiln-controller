@@ -5,7 +5,7 @@ export type PlotData = [number[], number[]];
 export function schedulePlot(
 	steps: ScheduleStep[],
 	startTime: number,
-	startTemperature: number,
+	startTemperature: number
 ) {
 	let time = startTime;
 	let temperature = startTemperature;

@@ -1,6 +1,8 @@
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { defineConfig, loadEnv } from "vite";
 
+const API_PREFIX = /^\/api/u;
+
 // https://vitejs.dev/config/
 export default defineConfig(({ command, mode }) => {
 	const env = loadEnv(mode, process.cwd(), "");
@@ -23,7 +25,7 @@ export default defineConfig(({ command, mode }) => {
 						"/api": {
 							target: env.KILN_DEVICE_URL,
 							changeOrigin: true,
-							rewrite: (path) => path.replace(/^\/api/, ""),
+							rewrite: (path) => path.replace(API_PREFIX, ""),
 							configure: (proxy) => {
 								proxy.on("proxyReq", (proxyReq) => {
 									proxyReq.removeHeader("if-none-match");
