@@ -7,7 +7,7 @@ updates:
     schedule:
       interval: "weekly"
 
-  # Maintain dependencies for npm
+  # Maintain dependencies for the pnpm workspace
   - package-ecosystem: "npm"
     directory: "/"
     schedule:

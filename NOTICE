@@ -1,0 +1,11 @@
+esphome-kiln-controller
+
+This project is a fork of the kiln-controller project:
+  https://github.com/kiln-controller/esphome-kiln-api
+  https://github.com/kiln-controller/ui
+
+Original work by Wilmar den Ouden (https://github.com/wilmardo).
+Modifications and the combined repository by Callum Hughes.
+
+The complete commit history of both original repositories is preserved here,
+under firmware/ and apps/web/ respectively.

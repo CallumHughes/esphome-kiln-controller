@@ -1,59 +1,47 @@
-# esphome-kiln-controller
+# 🔥 esphome-kiln-controller
 
-This project was created with [Better-T-Stack](https://github.com/AmanVarshney01/create-better-t-stack), a modern TypeScript stack that combines Hono, and more.
+Control a kiln and run firing schedules from an ESP board running ESPHome, with
+a web UI served from the device's own page.
 
-## Features
+| Path                                 | What                                                                                            |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| [`firmware`](firmware)               | ESPHome `kiln_api` external component (C++): the `/kiln/*` HTTP API and the firing control loop |
+| [`apps/web`](apps/web)               | Svelte 5 + Vite UI, loaded by the device from GitHub Pages (`index.js` / `index.css`)           |
+| [`apps/simulator`](apps/simulator)   | Hono app, to become a kiln simulator for hardware-free development (placeholder for now)        |
+| [`packages/config`](packages/config) | Shared TypeScript config                                                                        |
 
-- **TypeScript** - For type safety and improved developer experience
-- **Hono** - Lightweight, performant server framework
-- **Node.js** - Runtime environment
-- **Biome** - Linting and formatting
-- **Husky** - Git hooks for code quality
+Start with the [firmware README](firmware/README.md) to flash a device, and the
+[UI README](apps/web/README.md) for local UI development and how the UI is deployed.
 
-## Getting Started
+## Development
 
-First, install the dependencies:
+Requires Node 24 (`.nvmrc`) and pnpm 11.
 
 ```bash
 pnpm install
+pnpm dev                # UI dev server; set apps/web/.env.local to proxy to your kiln
+pnpm build              # build every package
+pnpm check-types        # type-check every package
+pnpm check              # Biome format + lint (fixes in place)
+pnpm firmware:compile   # esphome compile firmware/example_kiln_api.yml (needs ESPHome >= 2026.7)
 ```
 
-Then, run the development server:
+Firmware changes are ESPHome C++ and are not covered by Biome or the TypeScript checks.
 
-```bash
-pnpm run dev
-```
+## Credits
 
-The API is running at [http://localhost:3000](http://localhost:3000).
+This is a hard fork of the [kiln-controller](https://github.com/kiln-controller)
+project by [Wilmar den Ouden (@wilmardo)](https://github.com/wilmardo), which was
+split across [kiln-controller/esphome-kiln-api](https://github.com/kiln-controller/esphome-kiln-api)
+and [kiln-controller/ui](https://github.com/kiln-controller/ui). The original
+history of both is kept in this repository (`git log -- firmware`, `git log -- apps/web`).
+See [NOTICE](NOTICE).
 
-## Environment Configuration
+Also inspired by:
 
-Each app owns its environment schema in `.env.schema`. Varlock generates `src/env.ts` during installation. Run `pnpm run env:generate` after changing a schema. Commit schemas, and keep secrets in ignored env files or your deployment platform.
+- [esphome/esphome](https://www.esphome.io/)
+- [jbruce12000/kiln-controller](https://github.com/jbruce12000/kiln-controller)
+- [libretiny-eu/esphome-kickstart](https://github.com/libretiny-eu/esphome-kickstart)
+- [ssieb/custom_components](https://github.com/ssieb/custom_components)
 
-Import the generated `ENV` accessor in application code. Shared database and auth packages receive configuration or initialized clients from the application. See [Varlock's monorepo guide](https://varlock.dev/guides/monorepos/).
-
-Bun's automatic env loading is disabled in `bunfig.toml`. The framework integration or server bootstrap loads Varlock. Node deployments must include Varlock and its dependencies alongside the app schema.
-
-Run standalone Node/Bun tools that use Varlock from the owning app directory so they load that app's schema and env files. `env:generate` only generates TypeScript files; it does not initialize environment values in a subsequent command.
-
-## Git Hooks and Formatting
-
-- Initialize hooks: `pnpm run prepare`
-- Run checks: `pnpm run check`
-
-## Project Structure
-
-```
-esphome-kiln-controller/
-├── apps/
-│   └── server/      # Backend API (Hono)
-├── packages/
-```
-
-## Available Scripts
-
-- `pnpm run dev`: Start all applications in development mode
-- `pnpm run build`: Build all applications
-- `pnpm run dev:server`: Start only the server
-- `pnpm run check-types`: Check TypeScript types across all apps
-- `pnpm run check`: Run Biome formatting and linting
+Scaffolded with [Better-T-Stack](https://better-t-stack.dev) (`bts.jsonc`).
