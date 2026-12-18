@@ -5,9 +5,13 @@
 #include "esphome/components/web_server_base/web_server_base.h"
 #include "esphome/components/pid/pid_climate.h"
 #include "esphome/components/time/real_time_clock.h"
+#include "schedule_runner.h"
 
 namespace esphome {
 namespace kiln_api {
+
+// log tag, shared by kiln_api.cpp and kiln_api_http.cpp
+static const char *const TAG = "kiln_api_0.2.2";
 
 class RequestHandler;
 
@@ -41,6 +45,10 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   // reset kiln to ready state
   void reset_progress();
 
+  // safety stop from the main loop (e.g. a YAML failsafe lambda): end any
+  // running schedule and switch the heater off now, not through pending_mode_
+  void fault_shutdown(const char *reason);
+
   // set PID climate mode
   void set_kiln_mode(climate::ClimateMode mode);
 
@@ -62,16 +70,10 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
 
   // unix epoch timestamp of schedule start (0 = not running or NTP not synced)
   time_t started_at_ = 0;
-  // starting temperature
-  int schedule_start_temperature = 0;
   // schedule name
   std::string schedule_name = "";
-  // array by three (ramp in celsius p/h, target temp in celsius, hold in minutes)
-  std::vector<std::array<int, 3>> schedule;
-  // index of the current_step in the schedule
-  int current_step = 0;
-  // remaining hold in seconds, negative means no hold
-  int remaining_hold = -1;
+  // the schedule's steps, current step, hold and start temperature
+  ScheduleRunner runner_;
   // monotonic counter incremented on every state change, used for ETag generation
   uint32_t state_etag_ = 0;
   // pending mode change to be applied on the main loop task

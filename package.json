@@ -16,6 +16,7 @@
 		"env:generate": "varlock codegen --path ./apps/simulator/",
 		"postinstall": "varlock codegen --path ./apps/simulator/",
 		"firmware:compile": "pnpm --filter firmware compile",
+		"firmware:compile:local": "pnpm --filter firmware compile:local",
 		"prepare": "husky"
 	},
 	"dependencies": {

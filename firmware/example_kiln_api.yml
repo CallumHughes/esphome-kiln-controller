@@ -1,52 +1,30 @@
----
-# Enable captive portal:
-captive_portal:
+# Example kiln controller: M5Stack AtomS3 (ESP32-S3) with a KMeter-ISO
+# thermocouple amplifier on the Grove port and an SSR on G38.
+#
+# Copy this file, then change the pins, PID gains and anything marked "yours".
+# Keep device-specific copies out of git: *.local and secrets.yaml are ignored.
 
-# Enable webserver
-web_server:
-  port: 80
-  css_url: https://callumhughes.github.io/esphome-kiln-controller/index.css
-  js_url: https://callumhughes.github.io/esphome-kiln-controller/index.js
-
-# Enable ota
-ota:
-  platform: esphome
-
-# Enable logging
-logger:
-  level: INFO
-
-# Enable status led on onboard led
-status_led:
-  pin:
-    number: D2
-    inverted: True
-
-# Enable wifi
-wifi:
-  ap: {}
-  fast_connect: true
-  reboot_timeout: 0s
-
-# Esphome setup
 esphome:
   name: kiln
+  friendly_name: Kiln
+  # Startup delay for the KMeter-ISO.
+  # The KMeter has its own microcontroller that takes a moment to boot. If the
+  # Atom scans the I2C bus before it's ready, the sensor isn't found and the
+  # kmeteriso component marks itself FAILED (it never retries).
+  # Priority 1100 runs this before the I2C bus is set up (priority 1000).
+  # A blocking delay() is used on purpose: a normal "- delay:" action would
+  # not hold up the other components' setup.
+  on_boot:
+    priority: 1100
+    then:
+      - lambda: 'delay(2000);'
 
-esp8266:
-  board: d1_mini
+# kiln_api needs ESP-IDF: it relies on web_server_idf's request API.
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
 
-# Modules setup
-spi:
-  miso_pin: D3
-  clk_pin: D4
-
-time:
-  - platform: sntp
-    id: sntp_time
-
-# Setup API
-kiln_api:
-  time_id: sntp_time
 external_components:
   - source:
       type: git
@@ -54,42 +32,140 @@ external_components:
       ref: main
       path: firmware/components
     components: [kiln_api]
+    refresh: 0s
 
-# Kiln
-output:
-  - platform: slow_pwm
-    id: heater
-    period: 15s
-    pin: D1
+logger:
+  level: DEBUG
+  logs:
+    sensor: INFO
+    climate: INFO
+    pid.climate: INFO
+    slow_pwm: INFO
+    kmeteriso: INFO
+    i2c: INFO
+    wifi: INFO
+
+# Optional: ship every log line to a syslog server, so there's a record of a
+# firing after the fact. UDP, fire-and-forget: nothing is buffered here, so a
+# receiver that is down costs the kiln nothing (those lines are just lost).
+# udp:
+#   addresses:
+#     - 192.0.2.10  # yours
+# syslog:
+#   port: 514
+
+# The UI is loaded from GitHub Pages. To try a local build, point these at
+# your dev machine instead.
+web_server:
+  port: 80
+  css_url: https://callumhughes.github.io/esphome-kiln-controller/index.css
+  js_url: https://callumhughes.github.io/esphome-kiln-controller/index.js
+
+# Home Assistant API.
+# reboot_timeout defaults to 15min: with no API client connected the device
+# reboots itself, which mid-firing loses the PID state and the schedule.
+# web_server traffic does not count as a client.
+api:
+  reboot_timeout: 0s
+
+# Add `password: !secret ota_password` once the device is on your network.
+ota:
+  - platform: esphome
+
+# With no network set, the device starts an access point and the captive
+# portal asks for your WiFi. Or set ssid/password from !secret here.
+# reboot_timeout defaults to 15min: without WiFi the device reboots itself,
+# which mid-firing loses the PID state and the schedule. Keep it at 0s.
+wifi:
+  ap: {}
+  reboot_timeout: 0s
+captive_portal:
+
+# I2C bus for the KMeter-ISO on the AtomS3 Grove port (G2 = SDA, G1 = SCL)
+i2c:
+  sda: GPIO2
+  scl: GPIO1
 
 sensor:
-  - platform: max6675
-    name: Kiln Temperature
-    id: kiln_temperature
-    cs_pin: D5
+  # M5Stack KMeter-ISO thermocouple amplifier, Grove/I2C address 0x66
+  - platform: kmeteriso
+    temperature:
+      name: "Kiln Temperature"
+      id: kiln_temp
+    internal_temperature:
+      name: "KMeter Internal Temp"
     update_interval: 1s
+  - platform: debug
+    free:
+      name: "Heap Free"
+
+# Diagnostics: the reset reason is published on every boot, so an unexplained
+# restart names its own cause (brownout, task watchdog, panic, software reset)
+# in the logs next to the temperature at the time.
+debug:
+  update_interval: 60s
+
+text_sensor:
+  - platform: debug
+    reset_reason:
+      name: "Reset Reason"
+
+# Restart button: handy if the sensor ever fails to initialise
+button:
+  - platform: restart
+    name: "Kiln Restart"
+
+# SSR driven by slow PWM on G38
+output:
+  - platform: slow_pwm
+    id: kiln_heat
+    pin: GPIO38
+    period: 5s
 
 climate:
   - platform: pid
-    id: kiln  # DO NOT CHANGE: hardcoded referenced in kiln_api
-    name: Kiln
-    sensor: kiln_temperature
+    id: kiln  # DO NOT CHANGE: kiln_api looks up the climate with this id
+    name: "Kiln"
+    sensor: kiln_temp
     default_target_temperature: "0"
+    heat_output: kiln_heat
     visual:
       min_temperature: 0
-      max_temperature: 1500
-      temperature_step: 0.1
-    heat_output: heater
-    deadband_parameters:
-      threshold_high: 0.5°C
-      threshold_low: -1.0°C
-      kp_multiplier: 0.0   # proportional gain turned off inside deadband
-      ki_multiplier: 0.05  # integral accumulates at only 5% of normal ki
-      kd_multiplier: 0.0   # derviative is turned off inside deadband
-      deadband_output_averaging_samples: 15   # average the output over 15 samples within the deadband
-
-    # NOTE: update these after autotuning
+      max_temperature: 1300
+      temperature_step: 1
+    # Yours: zero gains never turn the heater on. Run climate.pid.autotune
+    # and copy the result here.
     control_parameters:
       kp: 0.0
       ki: 0.0
       kd: 0.0
+    deadband_parameters:
+      threshold_high: 0.5°C
+      threshold_low: -1.0°C
+      kp_multiplier: 0.0   # proportional gain off inside the deadband
+      ki_multiplier: 0.05  # integral accumulates at 5% of normal ki
+      kd_multiplier: 0.0   # derivative off inside the deadband
+      deadband_output_averaging_samples: 15
+
+# Failsafe: if the thermocouple reading is lost, cancel the running schedule
+# and switch the PID off so the SSR can't be left heating with no temperature
+# feedback. The firing ends: /kiln/state shows it stopped, and it has to be
+# started again once the reading is back. Leaving the schedule loaded with the
+# heater off would stall it silently at the current step.
+interval:
+  - interval: 5s
+    then:
+      - if:
+          condition:
+            lambda: 'return isnan(id(kiln_temp).state);'
+          then:
+            - lambda: 'id(kiln_controller).fault_shutdown("thermocouple reading lost");'
+
+time:
+  - platform: sntp
+    id: sntp_time
+
+# Kiln scheduling API: drives climate id "kiln", uses sntp time for timestamps
+kiln_api:
+  id: kiln_controller  # the thermocouple failsafe calls it by this id
+  time_id: sntp_time
