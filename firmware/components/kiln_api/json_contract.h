@@ -1,0 +1,59 @@
+#pragma once
+
+// The /kiln/* JSON as packages/contract defines it: the /kiln/state body, the
+// POST /kiln/schedule request parsing and the {status} response bodies.
+// Needs ArduinoJson but no other part of ESPHome, so firmware/test/contract
+// can build it and check it against the contract's fixtures and JSON Schema.
+
+#include <ctime>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "json_converters.h"
+#include "schedule_runner.h"
+
+namespace esphome {
+namespace kiln_api {
+
+// `reason` strings sent with {status: "error"}. Keep them, and the ones in
+// schedule_runner.cpp, in step with ERROR_REASONS in packages/contract.
+extern const char *const SENSOR_NOT_READY_REASON;
+extern const char *const INVALID_BODY_REASON;
+extern const char *const MISSING_KEY_REASON;
+extern const char *const STEP_LENGTH_REASON;
+
+// Body of a 200 from POST /kiln/schedule and POST /kiln/schedule/cancel.
+extern const char *const OK_RESPONSE;
+// Body of a rejected POST /kiln/schedule.
+std::string error_response(const std::string &reason);
+
+// What GET /kiln/state reports. Field for field, the KilnState schema.
+struct KilnStateView {
+  bool running;
+  int step;
+  time_t started_at;
+  int start_temperature;
+  // NaN until the sensor has a reading; written as null
+  float temperature;
+  float target_temperature;
+  const std::string &schedule_name;
+  const std::vector<ScheduleStep> &steps;
+};
+
+void write_state(JsonObject root, const KilnStateView &state);
+
+// A POST /kiln/schedule body that passed validation.
+struct ScheduleRequest {
+  std::string name;
+  std::vector<ScheduleStep> steps;
+};
+
+// Read and validate a POST /kiln/schedule body. Returns the reason it's
+// rejected, or nullopt with `out` filled in. Checks run in request order, so the
+// first bad value is the one reported. `body` is null when the JSON isn't an
+// object, as json::parse_json() passes it.
+std::optional<std::string> parse_schedule_request(JsonObject body, ScheduleRequest &out);
+
+}  // namespace kiln_api
+}  // namespace esphome

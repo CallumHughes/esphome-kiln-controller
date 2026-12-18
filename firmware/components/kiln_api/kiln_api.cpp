@@ -1,10 +1,11 @@
 // KilnApi's control side: component setup, the 1 s update() loop that runs
-// the ScheduleRunner, climate mode changes and the /kiln/state JSON.
+// the ScheduleRunner, climate mode changes and get_state(). The JSON itself
+// is built in json_contract.cpp.
 // The HTTP handlers are in kiln_api_http.cpp.
 
 #include "kiln_api.h"
 #include "esphome.h"
-#include "json_converters.h"
+#include "json_contract.h"
 
 namespace esphome {
 namespace kiln_api {
@@ -55,14 +56,16 @@ void KilnApi::fault_shutdown(const char *reason) {
 
 std::string KilnApi::get_state() {
   return json::build_json([this](JsonObject root) {
-    root["step"] = this->runner_.current_step();
-    root["running"] = this->runner_.running();
-    root["started_at"] = this->started_at_;
-    root["start_temperature"] = this->runner_.start_temperature();
-    root["temperature"] = this->kiln_->current_temperature;
-    root["target_temperature"] = this->kiln_->target_temperature;
-    root["schedule"]["name"] = this->schedule_name;
-    root["schedule"]["steps"] = this->runner_.steps();
+    write_state(root, {
+                          .running = this->runner_.running(),
+                          .step = this->runner_.current_step(),
+                          .started_at = this->started_at_,
+                          .start_temperature = this->runner_.start_temperature(),
+                          .temperature = this->kiln_->current_temperature,
+                          .target_temperature = this->kiln_->target_temperature,
+                          .schedule_name = this->schedule_name,
+                          .steps = this->runner_.steps(),
+                      });
   });
 }
 

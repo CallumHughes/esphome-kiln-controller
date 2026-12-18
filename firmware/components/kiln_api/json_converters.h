@@ -1,12 +1,20 @@
 #pragma once
 
-// ArduinoJson converters for std::vector and std::array, so get_state() can
+// ArduinoJson converters for std::vector and std::array, so write_state() can
 // write the schedule steps straight into the /kiln/state JSON.
 
 #include <array>
 #include <vector>
 
+#if __has_include("esphome/components/json/json_util.h")
+// on the device, ArduinoJson comes through ESPHome's json component, which
+// sets its options before including it
 #include "esphome/components/json/json_util.h"
+#else
+// host tests: firmware/test/CMakeLists.txt fetches the same ArduinoJson release
+// and sets the same options
+#include <ArduinoJson.h>
+#endif
 
 // https://arduinojson.org/v6/how-to/create-converters-for-stl-containers/
 namespace ArduinoJson {

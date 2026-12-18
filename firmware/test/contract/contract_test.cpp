@@ -1,0 +1,475 @@
+// json_contract.cpp against packages/contract: its fixtures and the
+// generated JSON Schema. A field renamed, retyped, added or dropped on only one
+// side, or a reason string changed on only one side, fails here.
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "json_contract.h"
+#include "support/harness.h"
+
+namespace {
+
+using namespace esphome::kiln_api;
+namespace fs = std::filesystem;
+
+const fs::path CONTRACT_DIR = KILN_CONTRACT_DIR;
+
+std::string read_file(const fs::path &path) {
+  std::ifstream in(path, std::ios::binary);
+  REQUIRE_MESSAGE(in.good(), "can't read " << path.string());
+  std::stringstream text;
+  text << in.rdbuf();
+  return text.str();
+}
+
+JsonDocument parse(const std::string &text, const std::string &what) {
+  JsonDocument doc;
+  DeserializationError error = deserializeJson(doc, text);
+  REQUIRE_MESSAGE(!error, what << ": " << error.c_str());
+  return doc;
+}
+
+JsonDocument load(const fs::path &path) { return parse(read_file(path), path.string()); }
+
+// The .json files in fixtures/<dir>, sorted. Never empty, so a wrong path
+// can't pass by checking nothing.
+std::vector<fs::path> fixtures(const std::string &dir) {
+  std::vector<fs::path> paths;
+  for (const auto &entry : fs::directory_iterator(CONTRACT_DIR / "fixtures" / dir)) {
+    if (entry.path().extension() == ".json")
+      paths.push_back(entry.path());
+  }
+  std::sort(paths.begin(), paths.end());
+  REQUIRE_MESSAGE(!paths.empty(), "no fixtures in " << (CONTRACT_DIR / "fixtures" / dir).string());
+  return paths;
+}
+
+// ---- comparing JSON values, types included ----
+
+enum class Kind { NUL, BOOLEAN, INTEGER, NUMBER, STRING, ARRAY, OBJECT, OTHER };
+
+Kind kind_of(JsonVariantConst v) {
+  if (v.isNull())
+    return Kind::NUL;
+  if (v.is<bool>())
+    return Kind::BOOLEAN;
+  if (v.is<long long>())
+    return Kind::INTEGER;
+  if (v.is<double>())
+    return Kind::NUMBER;
+  if (v.is<const char *>())
+    return Kind::STRING;
+  if (v.is<JsonArrayConst>())
+    return Kind::ARRAY;
+  if (v.is<JsonObjectConst>())
+    return Kind::OBJECT;
+  return Kind::OTHER;
+}
+
+const char *kind_name(Kind kind) {
+  switch (kind) {
+    case Kind::NUL:
+      return "null";
+    case Kind::BOOLEAN:
+      return "boolean";
+    case Kind::INTEGER:
+      return "integer";
+    case Kind::NUMBER:
+      return "number";
+    case Kind::STRING:
+      return "string";
+    case Kind::ARRAY:
+      return "array";
+    case Kind::OBJECT:
+      return "object";
+    default:
+      return "?";
+  }
+}
+
+std::string to_json(JsonVariantConst v) {
+  std::string text;
+  serializeJson(v, text);
+  return text;
+}
+
+// Where `actual` differs from `expected`, or "" if they're the same JSON: the
+// same keys, the same kinds (an integer is not a number with a fraction) and
+// the same values.
+std::string json_diff(JsonVariantConst actual, JsonVariantConst expected, const std::string &path = "$") {
+  Kind kind = kind_of(actual);
+  if (kind != kind_of(expected)) {
+    return path + ": " + kind_name(kind) + " " + to_json(actual) + ", expected " + kind_name(kind_of(expected)) + " " +
+           to_json(expected);
+  }
+  switch (kind) {
+    case Kind::OBJECT: {
+      JsonObjectConst a = actual, e = expected;
+      for (JsonPairConst pair : a) {
+        if (!e[pair.key()].is<JsonVariantConst>())
+          return path + "." + pair.key().c_str() + ": not in the contract";
+      }
+      for (JsonPairConst pair : e) {
+        if (!a[pair.key()].is<JsonVariantConst>())
+          return path + "." + pair.key().c_str() + ": missing";
+        std::string diff = json_diff(a[pair.key()], pair.value(), path + "." + pair.key().c_str());
+        if (!diff.empty())
+          return diff;
+      }
+      return "";
+    }
+    case Kind::ARRAY: {
+      JsonArrayConst a = actual, e = expected;
+      if (a.size() != e.size())
+        return path + ": " + std::to_string(a.size()) + " items, expected " + std::to_string(e.size());
+      for (size_t i = 0; i < a.size(); i++) {
+        std::string diff = json_diff(a[i], e[i], path + "[" + std::to_string(i) + "]");
+        if (!diff.empty())
+          return diff;
+      }
+      return "";
+    }
+    case Kind::INTEGER:
+      return actual.as<long long>() == expected.as<long long>() ? "" : path + ": " + to_json(actual) + ", expected " + to_json(expected);
+    case Kind::NUMBER:
+      return actual.as<double>() == expected.as<double>() ? "" : path + ": " + to_json(actual) + ", expected " + to_json(expected);
+    case Kind::BOOLEAN:
+    case Kind::STRING:
+      return to_json(actual) == to_json(expected) ? "" : path + ": " + to_json(actual) + ", expected " + to_json(expected);
+    default:
+      return "";
+  }
+}
+
+// ---- a draft-07 JSON Schema check, for the keywords the contract's schemas use ----
+
+bool has_type(JsonVariantConst value, const std::string &type) {
+  Kind kind = kind_of(value);
+  if (type == "integer")
+    return kind == Kind::INTEGER || (kind == Kind::NUMBER && std::trunc(value.as<double>()) == value.as<double>());
+  if (type == "number")
+    return kind == Kind::INTEGER || kind == Kind::NUMBER;
+  return type == kind_name(kind);
+}
+
+// Adds to `errors` every way `value` breaks `schema`. A keyword this doesn't
+// know is an error too: a schema change has to come with a check for it here.
+void check_schema(JsonVariantConst schema, JsonVariantConst value, const std::string &path,
+                  std::vector<std::string> &errors) {
+  for (JsonPairConst keyword : schema.as<JsonObjectConst>()) {
+    std::string key = keyword.key().c_str();
+    JsonVariantConst arg = keyword.value();
+    if (key == "title" || key == "$schema") {
+      continue;
+    } else if (key == "type") {
+      bool ok = false;
+      if (arg.is<JsonArrayConst>()) {
+        for (JsonVariantConst type : arg.as<JsonArrayConst>())
+          ok = ok || has_type(value, type.as<std::string>());
+      } else {
+        ok = has_type(value, arg.as<std::string>());
+      }
+      if (!ok)
+        errors.push_back(path + ": " + to_json(value) + " is not of type " + to_json(arg));
+    } else if (key == "minimum" || key == "maximum") {
+      if (has_type(value, "number") && (key == "minimum" ? value.as<double>() < arg.as<double>()
+                                                         : value.as<double>() > arg.as<double>()))
+        errors.push_back(path + ": " + to_json(value) + " breaks " + key + " " + to_json(arg));
+    } else if (key == "required") {
+      if (value.is<JsonObjectConst>()) {
+        for (JsonVariantConst name : arg.as<JsonArrayConst>()) {
+          if (!value[name.as<std::string>()].is<JsonVariantConst>())
+            errors.push_back(path + ": missing required " + name.as<std::string>());
+        }
+      }
+    } else if (key == "properties") {
+      if (value.is<JsonObjectConst>()) {
+        for (JsonPairConst property : arg.as<JsonObjectConst>()) {
+          JsonVariantConst member = value[property.key()];
+          if (member.is<JsonVariantConst>())
+            check_schema(property.value(), member, path + "." + property.key().c_str(), errors);
+        }
+      }
+    } else if (key == "additionalProperties") {
+      REQUIRE_MESSAGE(arg.is<bool>(), "additionalProperties as a schema is not supported");
+      if (!arg.as<bool>() && value.is<JsonObjectConst>()) {
+        JsonObjectConst properties = schema["properties"];
+        for (JsonPairConst member : value.as<JsonObjectConst>()) {
+          if (!properties[member.key()].is<JsonVariantConst>())
+            errors.push_back(path + "." + member.key().c_str() + ": not allowed by the schema");
+        }
+      }
+    } else if (key == "items") {
+      if (value.is<JsonArrayConst>()) {
+        JsonArrayConst items = value;
+        for (size_t i = 0; i < items.size(); i++) {
+          // an array of schemas is a tuple: one per position, the rest unchecked here
+          JsonVariantConst item_schema = arg.is<JsonArrayConst>() ? arg[i] : arg;
+          if (!item_schema.isNull())
+            check_schema(item_schema, items[i], path + "[" + std::to_string(i) + "]", errors);
+        }
+      }
+    } else if (key == "additionalItems") {
+      REQUIRE_MESSAGE(arg.is<bool>(), "additionalItems as a schema is not supported");
+      JsonArrayConst tuple = schema["items"];
+      if (!arg.as<bool>() && tuple && value.is<JsonArrayConst>() && value.size() > tuple.size())
+        errors.push_back(path + ": more items than the schema allows");
+    } else if (key == "minItems" || key == "maxItems") {
+      if (value.is<JsonArrayConst>() &&
+          (key == "minItems" ? value.size() < arg.as<size_t>() : value.size() > arg.as<size_t>()))
+        errors.push_back(path + ": " + std::to_string(value.size()) + " items breaks " + key + " " + to_json(arg));
+    } else {
+      FAIL("json-schema uses \"" << key << "\" at " << path
+                                  << ", which firmware/test/contract/contract_test.cpp doesn't check yet");
+    }
+  }
+}
+
+std::vector<std::string> schema_errors(const char *name, JsonVariantConst value) {
+  static std::map<std::string, JsonDocument> schemas;
+  auto found = schemas.find(name);
+  if (found == schemas.end())
+    found = schemas.emplace(name, load(CONTRACT_DIR / "json-schema" / (std::string(name) + ".json"))).first;
+  std::vector<std::string> errors;
+  check_schema(found->second.as<JsonVariantConst>(), value, "$", errors);
+  return errors;
+}
+
+std::string join(const std::vector<std::string> &lines) {
+  std::string text;
+  for (const auto &line : lines)
+    text += "\n  " + line;
+  return text;
+}
+
+// ---- the firmware side ----
+
+// What the device would send for `state`: write_state(), serialized and read
+// back, so NaN arrives as the null a client sees.
+JsonDocument state_json(const KilnStateView &state) {
+  JsonDocument doc;
+  write_state(doc.to<JsonObject>(), state);
+  std::string wire;
+  serializeJson(doc, wire);
+  return parse(wire, "write_state() output");
+}
+
+std::vector<ScheduleStep> steps_of(JsonArrayConst array) {
+  std::vector<ScheduleStep> steps;
+  for (JsonArrayConst step : array)
+    steps.push_back({step[0].as<int>(), step[1].as<int>(), step[2].as<int>()});
+  return steps;
+}
+
+// The steps of a schedule request whose steps are all [int, int, int], which
+// is what ScheduleRunner::validate() can be handed; false for any other.
+bool plain_steps(JsonVariantConst request, std::vector<ScheduleStep> &steps) {
+  JsonArrayConst schedule = request["schedule"];
+  if (!request.is<JsonObjectConst>() || !request["name"].is<const char *>() || !schedule)
+    return false;
+  for (JsonVariantConst step : schedule) {
+    if (!step.is<JsonArrayConst>() || step.size() != 3)
+      return false;
+    for (JsonVariantConst value : step.as<JsonArrayConst>()) {
+      if (!value.is<int>())
+        return false;
+    }
+  }
+  steps = steps_of(schedule);
+  return true;
+}
+
+}  // namespace
+
+TEST_CASE("the schema check catches what it should") {
+  // guards the hand-written check_schema() above: each of these must fail
+  JsonDocument idle = load(CONTRACT_DIR / "fixtures" / "state" / "idle.json");
+  REQUIRE(schema_errors("KilnState", idle.as<JsonVariantConst>()).empty());
+
+  auto broken = [&](auto change) {
+    JsonDocument doc = idle;
+    change(doc);
+    return !schema_errors("KilnState", doc.as<JsonVariantConst>()).empty();
+  };
+  CHECK(broken([](JsonDocument &d) { d["running"] = 1; }));
+  CHECK(broken([](JsonDocument &d) { d["step"] = 1.5; }));
+  CHECK(broken([](JsonDocument &d) { d["step"] = -1; }));
+  CHECK(broken([](JsonDocument &d) { d["started_at"] = "0"; }));
+  CHECK(broken([](JsonDocument &d) { d["target_temperature"] = nullptr; }));
+  CHECK(broken([](JsonDocument &d) { d["extra"] = 0; }));
+  CHECK(broken([](JsonDocument &d) { d.remove("temperature"); }));
+  CHECK(broken([](JsonDocument &d) { d["schedule"]["steps"][0] = parse("[100, 600]", "step").as<JsonArrayConst>(); }));
+  CHECK(broken([](JsonDocument &d) { d["schedule"]["steps"][0] = parse("[100, 1401, 0]", "step").as<JsonArrayConst>(); }));
+  CHECK(broken([](JsonDocument &d) { d["schedule"]["steps"][0] = parse("[1, 1, 0, 0]", "step").as<JsonArrayConst>(); }));
+  CHECK(broken([](JsonDocument &d) { d["schedule"].remove("name"); }));
+  CHECK(broken([](JsonDocument &d) { d["schedule"]["extra"] = 0; }));
+}
+
+TEST_CASE("write_state writes every state fixture back as it is") {
+  for (const fs::path &path : fixtures("state")) {
+    CAPTURE(path.filename().string());
+    JsonDocument fixture = load(path);
+    JsonObjectConst f = fixture.as<JsonObjectConst>();
+    std::string name = f["schedule"]["name"].as<std::string>();
+    std::vector<ScheduleStep> steps = steps_of(f["schedule"]["steps"]);
+    KilnStateView view{
+        f["running"].as<bool>(),
+        f["step"].as<int>(),
+        static_cast<time_t>(f["started_at"].as<long long>()),
+        f["start_temperature"].as<int>(),
+        f["temperature"].isNull() ? NAN : f["temperature"].as<float>(),
+        f["target_temperature"].as<float>(),
+        name,
+        steps,
+    };
+    JsonDocument out = state_json(view);
+    CHECK_MESSAGE(json_diff(out.as<JsonVariantConst>(), fixture.as<JsonVariantConst>()) == "",
+                  "firmware sends " << to_json(out.as<JsonVariantConst>()));
+    std::vector<std::string> errors = schema_errors("KilnState", out.as<JsonVariantConst>());
+    CHECK_MESSAGE(errors.empty(), "KilnState.json:" << join(errors));
+  }
+}
+
+TEST_CASE("every state of a firing matches the KilnState schema") {
+  // KilnApi's state through a short firing, from idle with no sensor reading
+  // to the tick between the last step and the reset
+  test::Kiln kiln;
+  test::ThermalModel model;
+  std::string name;
+  time_t started_at = 0;
+  auto check = [&](const char *when) {
+    CAPTURE(when);
+    KilnStateView view{kiln.runner.running(),    kiln.runner.current_step(), started_at,
+                       kiln.runner.start_temperature(), kiln.current_temperature, kiln.target_temperature,
+                       name,                     kiln.runner.steps()};
+    JsonDocument out = state_json(view);
+    JsonVariantConst state = out.as<JsonVariantConst>();
+    std::vector<std::string> errors = schema_errors("KilnState", state);
+    REQUIRE_MESSAGE(errors.empty(), to_json(state) << "\nKilnState.json:" << join(errors));
+    // the refinements the JSON Schema can't express
+    CHECK(state["running"].as<bool>() == (state["schedule"]["steps"].size() > 0));
+    CHECK(state["step"].as<size_t>() <= state["schedule"]["steps"].size());
+  };
+
+  kiln.current_temperature = NAN;
+  check("idle, sensor not ready");
+  CHECK(state_json({false, 0, 0, 0, NAN, 0, name, kiln.runner.steps()})["temperature"].isNull());
+
+  kiln.current_temperature = 20.4f;
+  name = "test";
+  started_at = 1797600000;
+  kiln.start({{9999, 25, 1}, {9999, 22, 0}});
+  check("started");
+  bool saw_hold = false, saw_last_tick = false;
+  for (int tick = 0; tick < 100000 && !kiln.shut_down; tick++) {
+    kiln.current_temperature = model.step(kiln.current_temperature, kiln.target_temperature);
+    test::Event event = kiln.update();
+    if (kiln.shut_down) {
+      name = "";
+      started_at = 0;
+      check("after the reset");
+      break;
+    }
+    saw_hold = saw_hold || event == test::Event::HOLD_STARTED;
+    saw_last_tick = saw_last_tick || kiln.runner.current_step() == (int) kiln.runner.steps().size();
+    check("firing");
+  }
+  CHECK(kiln.shut_down);
+  CHECK(saw_hold);
+  CHECK(saw_last_tick);
+}
+
+TEST_CASE("every valid request fixture is accepted") {
+  for (const fs::path &path : fixtures("schedule-request")) {
+    CAPTURE(path.filename().string());
+    JsonDocument doc = load(path);
+    ScheduleRequest request;
+    std::optional<std::string> error = parse_schedule_request(doc.as<JsonObject>(), request);
+    CHECK(error.value_or("accepted") == "accepted");
+    CHECK(request.name == doc["name"].as<std::string>());
+    CHECK(request.steps == steps_of(doc["schedule"]));
+    CHECK(ScheduleRunner::validate(request.steps).value_or("accepted") == "accepted");
+  }
+}
+
+TEST_CASE("every invalid request fixture is rejected with its reason") {
+  for (const fs::path &path : fixtures("schedule-error")) {
+    CAPTURE(path.filename().string());
+    JsonDocument fixture = load(path);
+    std::string reason = fixture["response"]["reason"].as<std::string>();
+    // the request alone, as the device parses it
+    JsonDocument body = parse(to_json(fixture["request"]), "request");
+
+    ScheduleRequest request{"untouched", {}};
+    std::optional<std::string> error = parse_schedule_request(body.as<JsonObject>(), request);
+    CHECK(error.value_or("accepted") == reason);
+    CHECK(request.name == "untouched");
+    CHECK(request.steps.empty());
+
+    // and the response body the device sends
+    JsonDocument response = parse(error_response(error.value_or("")), "error_response()");
+    CHECK(json_diff(response.as<JsonVariantConst>(), fixture["response"]) == "");
+
+    // ScheduleRunner::validate() alone gives the same reason, where it can be asked
+    std::vector<ScheduleStep> steps;
+    if (plain_steps(body.as<JsonVariantConst>(), steps))
+      CHECK(ScheduleRunner::validate(steps).value_or("accepted") == reason);
+  }
+}
+
+TEST_CASE("every reason the firmware sends has a contract fixture") {
+  std::set<std::string> covered;
+  for (const fs::path &path : fixtures("schedule-error"))
+    covered.insert(load(path)["response"]["reason"].as<std::string>());
+  for (const fs::path &path : fixtures("response")) {
+    JsonDocument response = load(path);
+    if (response["reason"].is<const char *>())
+      covered.insert(response["reason"].as<std::string>());
+  }
+  const std::string reasons[] = {
+      SENSOR_NOT_READY_REASON,
+      INVALID_BODY_REASON,
+      MISSING_KEY_REASON,
+      ScheduleRunner::EMPTY_SCHEDULE_REASON,
+      STEP_LENGTH_REASON,
+      ScheduleRunner::validate_step(MIN_RAMP - 1, MIN_TARGET, MIN_HOLD).value_or("accepted"),
+      ScheduleRunner::validate_step(MIN_RAMP, MIN_TARGET - 1, MIN_HOLD).value_or("accepted"),
+      ScheduleRunner::validate_step(MIN_RAMP, MIN_TARGET, MIN_HOLD - 1).value_or("accepted"),
+  };
+  for (const std::string &reason : reasons) {
+    CAPTURE(reason);
+    CHECK(covered.count(reason) == 1);
+  }
+}
+
+TEST_CASE("the response bodies match the response fixtures") {
+  const fs::path dir = CONTRACT_DIR / "fixtures" / "response";
+  const std::pair<const char *, std::string> bodies[] = {
+      {"ok.json", OK_RESPONSE},
+      {"sensor-not-ready.json", error_response(SENSOR_NOT_READY_REASON)},
+      {"invalid-body.json", error_response(INVALID_BODY_REASON)},
+  };
+  std::vector<fs::path> expected;
+  for (const auto &entry : bodies) {
+    const char *file = entry.first;
+    const std::string &body = entry.second;
+    CAPTURE(file);
+    expected.push_back(dir / file);
+    JsonDocument sent = parse(body, file);
+    CHECK(json_diff(sent.as<JsonVariantConst>(), load(dir / file).as<JsonVariantConst>()) == "");
+  }
+  std::sort(expected.begin(), expected.end());
+  // a new response fixture needs a firmware body to check against
+  CHECK(fixtures("response") == expected);
+}

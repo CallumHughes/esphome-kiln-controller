@@ -3,6 +3,7 @@
 
 #include "kiln_api.h"
 #include "esphome.h"
+#include "json_contract.h"
 #include <cmath>
 
 namespace esphome {
@@ -52,7 +53,7 @@ void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
     this->reset_progress();
     this->pending_mode_ = climate::CLIMATE_MODE_OFF;
     this->pending_mode_change_ = true;
-    AsyncWebServerResponse *response = request->beginResponse(200, "application/json", "{\"status\": \"ok\"}");
+    AsyncWebServerResponse *response = request->beginResponse(200, "application/json", OK_RESPONSE);
     request->send(response);
   } else {
     request->send(405, "text/plain", "Method Not Allowed");
@@ -72,8 +73,8 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
   } else if (request->method() == HTTP_POST) {
     // reject if temperature sensor is not reporting valid data
     if (std::isnan(kiln_->current_temperature)) {
-      AsyncWebServerResponse *err = request->beginResponse(500, "application/json",
-        "{\"status\": \"error\", \"reason\": \"temperature sensor not ready\"}");
+      AsyncWebServerResponse *err =
+          request->beginResponse(500, "application/json", error_response(SENSOR_NOT_READY_REASON));
       request->send(err);
       return;
     }
@@ -86,51 +87,24 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     bool body_complete = !this->body_.empty() && this->body_.size() == this->body_total_ &&
                          request->contentLength() == this->body_total_;
     if (this->body_too_large_ || !body_complete) {
-      AsyncWebServerResponse *err = request->beginResponse(500, "application/json",
-        "{\"status\": \"error\", \"reason\": \"invalid or missing JSON body\"}");
+      AsyncWebServerResponse *err =
+          request->beginResponse(500, "application/json", error_response(INVALID_BODY_REASON));
       request->send(err);
       return;
     }
     ESP_LOGD(TAG, "Received body: %s", this->body_.c_str());
 
     // parse and validate into locals first, so a rejected request leaves any
-    // running schedule untouched
-    bool parse_ok = false;
-    std::string parse_error;
-    std::string name;
-    std::vector<ScheduleStep> steps;
+    // running schedule untouched. Body that isn't JSON at all gets the
+    // missing-key reason, as it always has.
+    ScheduleRequest parsed;
+    std::optional<std::string> parse_error = MISSING_KEY_REASON;
     json::parse_json(this->body_, [&](JsonObject x) -> bool {
-      if (x["name"].is<JsonVariant>() && x["schedule"].is<JsonVariant>()) {
-        JsonArrayConst parsed = x["schedule"].as<JsonArrayConst>();
-        if (parsed.size() == 0) {
-          parse_error = ScheduleRunner::EMPTY_SCHEDULE_REASON;
-          return true;
-        }
-        for (JsonVariantConst step : parsed) {
-          JsonArrayConst arr = step.as<JsonArrayConst>();
-          if (arr.size() != 3) {
-            parse_error = "each step must have exactly 3 values [ramp, target, hold]";
-            return true;
-          }
-          int ramp_val = arr[0].as<int>();
-          int target_val = arr[1].as<int>();
-          int hold_val = arr[2].as<int>();
-          // checked step by step, so the first bad value in the request is the one reported
-          if (auto reason = ScheduleRunner::validate_step(ramp_val, target_val, hold_val)) {
-            parse_error = std::move(*reason);
-            return true;
-          }
-          steps.push_back({ramp_val, target_val, hold_val});
-        }
-        name = x["name"].as<std::string>();
-        parse_ok = true;
-      }
+      parse_error = parse_schedule_request(x, parsed);
       return true;
     });
-    if (!parse_ok) {
-      std::string reason = parse_error.empty() ? "missing name or schedule key in JSON" : parse_error;
-      std::string body = "{\"status\": \"error\", \"reason\": \"" + reason + "\"}";
-      AsyncWebServerResponse *err = request->beginResponse(500, "application/json", body);
+    if (parse_error) {
+      AsyncWebServerResponse *err = request->beginResponse(500, "application/json", error_response(*parse_error));
       request->send(err);
       return;
     }
@@ -140,8 +114,8 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     // set the target temperature to the current temperature for the update loop to start at the right temp
     kiln_->target_temperature = kiln_->current_temperature;
     // the first step ramps from the current temperature (rounded to nearest degree)
-    this->runner_.start(std::move(steps), kiln_->target_temperature);
-    this->schedule_name = std::move(name);
+    this->runner_.start(std::move(parsed.steps), kiln_->target_temperature);
+    this->schedule_name = std::move(parsed.name);
 
     ESP_LOGI(TAG, "Starting schedule %s, heating kiln", this->schedule_name.c_str());
     auto now = this->time_->now();
@@ -149,7 +123,7 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     this->pending_mode_ = climate::CLIMATE_MODE_HEAT;
     this->pending_mode_countdown_ = 2;
     this->pending_mode_change_ = true;
-    AsyncWebServerResponse *response = request->beginResponse(200, "application/json", "{\"status\": \"ok\"}");
+    AsyncWebServerResponse *response = request->beginResponse(200, "application/json", OK_RESPONSE);
     request->send(response);
   } else {  // unsupported method
     request->send(405, "text/plain", "Method Not Allowed");
