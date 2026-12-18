@@ -12,12 +12,14 @@ Only the essentials are kept here.
 | `firmware/`         | ESPHome `kiln_api` component: the `/kiln/*` HTTP API and the ramp/hold control loop (C++) | `firmware/AGENTS.md`          |
 | `apps/web/`         | Svelte 5 + Vite SPA (not SvelteKit), package `web`                                        | `apps/web/AGENTS.md`          |
 | `apps/simulator/`   | Hono app, package `simulator`: a simulated kiln (API, logs, thermal model) for dev        | `apps/simulator/AGENTS.md`    |
+| `apps/e2e/`         | Playwright tests of the production UI build against the simulator                         | `apps/e2e/AGENTS.md`          |
 | `packages/contract` | zod schemas, fixtures and JSON Schema for the `/kiln/*` JSON API                          | `packages/contract/AGENTS.md` |
 | `packages/config`   | Shared tsconfig                                                                           | none                          |
 
 ## Commands
 
 - `pnpm dev`: UI dev server plus the kiln simulator, which the UI talks to by default. Set `KILN_DEVICE_URL` in `apps/web/.env.local` to proxy to a real kiln instead. `SIM_SPEED=3600 pnpm dev` runs firings faster.
+- `pnpm e2e`: builds the UI and runs the Playwright suite against the simulator (`apps/e2e/AGENTS.md`).
 - `pnpm build`, `pnpm check-types`, `pnpm test`. Run `pnpm check` for the same Ultracite checks as CI and `pnpm fix` to apply fixes.
 - `pnpm firmware:compile`: ESPHome compile. See `firmware/AGENTS.md` first.
 

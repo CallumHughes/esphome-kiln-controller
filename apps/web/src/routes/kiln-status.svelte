@@ -161,6 +161,7 @@
 				{@const finished =
 					$current_state.step === $current_state.schedule.steps.length}
 				<Button
+					aria-label="Stop schedule"
 					class="float-end me-1"
 					color="danger"
 					id="btn-stop-schedule"

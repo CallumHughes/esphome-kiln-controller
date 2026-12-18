@@ -1,0 +1,7 @@
+{
+	"extends": "@esphome-kiln-controller/config/tsconfig.base.json",
+	"compilerOptions": {
+		"noEmit": true
+	},
+	"include": ["*.ts", "tests/**/*.ts"]
+}
