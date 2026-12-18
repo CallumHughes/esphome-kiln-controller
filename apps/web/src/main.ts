@@ -1,8 +1,11 @@
 import { mount } from "svelte";
 import App from "./App.svelte";
 
-const app = mount(App, {
-	target: document.getElementsByTagName("esp-app").item(0),
-});
+const target = document.querySelector("esp-app");
+if (!target) {
+	throw new Error("Cannot mount the kiln UI without an <esp-app> element");
+}
+
+const app = mount(App, { target });
 
 export default app;

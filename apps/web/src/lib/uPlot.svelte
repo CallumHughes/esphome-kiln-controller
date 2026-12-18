@@ -18,7 +18,7 @@ interface Props {
 
 let { data, progressMarker }: Props = $props();
 
-let targ: HTMLElement = $state();
+let targ = $state<HTMLDivElement>();
 let plot: uPlot | undefined;
 
 $effect(() => {
