@@ -1,0 +1,362 @@
+// Port of firmware/test/unit/schedule_runner_test.cpp, case for case and with
+// the same names (test/parity.test.ts checks the names). Each doctest SUBCASE
+// is an `it` that redoes its TEST_CASE's setup, as doctest does.
+// ramp 3600 °C/h is 1 °C per tick, which keeps the float maths exact.
+import { describe, expect, it } from "vitest";
+import { Event, Kiln, ScheduleRunner, type Step } from "./support/harness";
+
+// tick n times at a fixed kiln temperature, checking nothing happens
+function tickQuietly(kiln: Kiln, n: number) {
+	for (let i = 0; i < n; i++) {
+		expect(kiln.update()).toBe(Event.NONE);
+	}
+}
+
+it("an idle runner does nothing", () => {
+	const kiln = new Kiln();
+	kiln.targetTemperature = 55;
+	expect(kiln.runner.running).toBe(false);
+	expect(kiln.update()).toBe(Event.NONE);
+	expect(kiln.runner.tick(20, 55)).toEqual({ event: Event.NONE, target: 55 });
+});
+
+it("start rounds the start temperature and begins at step 0", () => {
+	const kiln = new Kiln();
+	kiln.currentTemperature = 20.5;
+	kiln.start([[3600, 100, 0]]);
+	expect(kiln.runner.running).toBe(true);
+	expect(kiln.runner.startTemperature).toBe(21);
+	expect(kiln.runner.currentStep).toBe(0);
+	expect(kiln.runner.remainingHold).toBe(-1);
+	// the ramp starts from the unrounded temperature
+	expect(kiln.targetTemperature).toBe(20.5);
+
+	kiln.currentTemperature = 20.4;
+	kiln.start([[3600, 100, 0]]);
+	expect(kiln.runner.startTemperature).toBe(20);
+});
+
+describe("heating ramp", () => {
+	function setup() {
+		const kiln = new Kiln();
+		kiln.currentTemperature = 20;
+		kiln.start([[3600, 30, 0]]);
+		return kiln;
+	}
+
+	it("target climbs by ramp/3600 per tick up to the step target", () => {
+		const kiln = setup();
+		for (let expected = 21; expected <= 30; expected++) {
+			expect(kiln.update()).toBe(Event.NONE);
+			expect(kiln.targetTemperature).toBe(expected);
+		}
+		// the kiln hasn't caught up yet: wait at the target
+		tickQuietly(kiln, 100);
+		expect(kiln.targetTemperature).toBe(30);
+		expect(kiln.runner.currentStep).toBe(0);
+
+		kiln.currentTemperature = 30;
+		expect(kiln.update()).toBe(Event.STEP_ADVANCED);
+		expect(kiln.runner.currentStep).toBe(1);
+	});
+
+	it("a kiln already past the target doesn't cut the ramp short", () => {
+		const kiln = setup();
+		kiln.currentTemperature = 500;
+		for (let expected = 21; expected <= 29; expected++) {
+			expect(kiln.update()).toBe(Event.NONE);
+			expect(kiln.targetTemperature).toBe(expected);
+		}
+		// the ramp reaches the target on this tick, so the step is done
+		expect(kiln.update()).toBe(Event.STEP_ADVANCED);
+		// and that tick doesn't write the target
+		expect(kiln.targetTemperature).toBe(29);
+	});
+});
+
+it("cooling ramp", () => {
+	const kiln = new Kiln();
+	kiln.currentTemperature = 500;
+	kiln.start([
+		[3600, 600, 0],
+		[3600, 590, 0],
+	]);
+	// step 0 heats, then step 1 cools from step 0's target
+	for (let i = 0; i < 100; i++) {
+		kiln.update();
+	}
+	kiln.currentTemperature = 600;
+	expect(kiln.update()).toBe(Event.STEP_ADVANCED);
+	expect(kiln.targetTemperature).toBe(600);
+
+	for (let expected = 599; expected >= 590; expected--) {
+		expect(kiln.update()).toBe(Event.NONE);
+		expect(kiln.targetTemperature).toBe(expected);
+	}
+	// still too hot to finish the step
+	tickQuietly(kiln, 50);
+	expect(kiln.targetTemperature).toBe(590);
+	kiln.currentTemperature = 590;
+	expect(kiln.update()).toBe(Event.STEP_ADVANCED);
+});
+
+describe("first step ramp direction follows the start temperature", () => {
+	it("starting below the first target heats", () => {
+		const kiln = new Kiln();
+		kiln.currentTemperature = 100;
+		kiln.start([[3600, 200, 0]]);
+		kiln.update();
+		expect(kiln.targetTemperature).toBe(101);
+	});
+
+	it("starting above the first target cools", () => {
+		const kiln = new Kiln();
+		kiln.currentTemperature = 300;
+		kiln.start([[3600, 200, 0]]);
+		kiln.update();
+		expect(kiln.targetTemperature).toBe(299);
+		// reaching the target from above ends the step
+		for (let i = 0; i < 99; i++) {
+			kiln.update();
+		}
+		expect(kiln.targetTemperature).toBe(200);
+		kiln.currentTemperature = 200;
+		expect(kiln.update()).toBe(Event.STEP_ADVANCED);
+	});
+
+	it("starting at the first target counts as heating and finishes at once", () => {
+		const kiln = new Kiln();
+		kiln.currentTemperature = 200;
+		kiln.start([[3600, 200, 0]]);
+		expect(kiln.update()).toBe(Event.STEP_ADVANCED);
+	});
+
+	it("the rounded start temperature decides, not the raw one", () => {
+		// 199.6 rounds to 200, which is >= the target, so this is a heating step
+		// even though the kiln is below it; the target is clamped straight to 200
+		const kiln = new Kiln();
+		kiln.currentTemperature = 199.6;
+		kiln.start([[3600, 200, 0]]);
+		expect(kiln.update()).toBe(Event.NONE);
+		expect(kiln.targetTemperature).toBe(200);
+	});
+});
+
+describe("overshoot clamps the target to the step target", () => {
+	it("heating", () => {
+		const kiln = new Kiln();
+		kiln.currentTemperature = 20;
+		kiln.start([[9999, 30, 0]]);
+		let previous = kiln.targetTemperature;
+		for (let i = 0; i < 10; i++) {
+			kiln.update();
+			expect(kiln.targetTemperature).toBeLessThanOrEqual(30);
+			expect(kiln.targetTemperature).toBeGreaterThanOrEqual(previous);
+			previous = kiln.targetTemperature;
+		}
+		expect(kiln.targetTemperature).toBe(30);
+	});
+
+	it("cooling", () => {
+		const kiln = new Kiln();
+		kiln.currentTemperature = 40;
+		kiln.start([[9999, 30, 0]]);
+		let previous = kiln.targetTemperature;
+		for (let i = 0; i < 10; i++) {
+			kiln.update();
+			expect(kiln.targetTemperature).toBeGreaterThanOrEqual(30);
+			expect(kiln.targetTemperature).toBeLessThanOrEqual(previous);
+			previous = kiln.targetTemperature;
+		}
+		expect(kiln.targetTemperature).toBe(30);
+	});
+});
+
+it("hold counts down, then the next step starts", () => {
+	const kiln = new Kiln();
+	kiln.currentTemperature = 20;
+	kiln.start([
+		[3600, 25, 2],
+		[3600, 27, 0],
+	]);
+	tickQuietly(kiln, 5);
+	expect(kiln.targetTemperature).toBe(25);
+
+	kiln.currentTemperature = 25;
+	expect(kiln.update()).toBe(Event.HOLD_STARTED);
+	// the starting tick counts as the first second of the hold
+	expect(kiln.runner.remainingHold).toBe(2 * 60 - 1);
+
+	// the kiln cooling off mid-hold doesn't stop the clock
+	kiln.currentTemperature = 10;
+	for (let i = 0; i < 2 * 60 - 2; i++) {
+		expect(kiln.update()).toBe(Event.NONE);
+		expect(kiln.targetTemperature).toBe(25);
+	}
+	expect(kiln.runner.remainingHold).toBe(1);
+	// 120th tick of the hold
+	expect(kiln.update()).toBe(Event.STEP_ADVANCED);
+	expect(kiln.runner.currentStep).toBe(1);
+	expect(kiln.runner.remainingHold).toBe(-1);
+
+	// step 1 ramps on from step 0's target
+	kiln.update();
+	expect(kiln.targetTemperature).toBe(26);
+});
+
+it("a hold keeps the target it had when the step target was reached", () => {
+	// Pins existing behaviour. The tick that reaches the target returns before
+	// writing it, so a fast ramp holds a little short of the step target. Here
+	// 9999 °C/h is ~2.78 °C per tick: the ramp is at 28.33 when the next step
+	// would clamp to 30, so the hold runs at 28.33.
+	const kiln = new Kiln();
+	kiln.currentTemperature = 20;
+	kiln.start([[9999, 30, 1]]);
+	kiln.currentTemperature = 30;
+	let event: Event = Event.NONE;
+	let ticks = 0;
+	while (event === Event.NONE && ticks < 10) {
+		event = kiln.update();
+		ticks++;
+	}
+	expect(event).toBe(Event.HOLD_STARTED);
+	expect(kiln.targetTemperature).toBeLessThan(30);
+	expect(kiln.targetTemperature).toBeCloseTo(20 + (3 * 9999) / 3600, 4);
+});
+
+it("zero-hold steps advance straight away", () => {
+	const kiln = new Kiln();
+	kiln.currentTemperature = 20;
+	kiln.start([
+		[3600, 22, 0],
+		[3600, 24, 0],
+		[3600, 26, 0],
+	]);
+	// let the kiln track the target exactly
+	let advances = 0;
+	for (let i = 0; i < 20 && kiln.runner.currentStep < 3; i++) {
+		const event = kiln.update();
+		if (event === Event.STEP_ADVANCED) {
+			advances++;
+		}
+		expect(event).not.toBe(Event.HOLD_STARTED);
+		kiln.currentTemperature = kiln.targetTemperature;
+	}
+	expect(advances).toBe(3);
+	expect(kiln.runner.currentStep).toBe(3);
+	expect(kiln.runner.remainingHold).toBe(-1);
+});
+
+describe("finishing the last step", () => {
+	function finish(kiln: Kiln) {
+		// still running for one more tick: /kiln/state shows step == steps.length
+		expect(kiln.runner.running).toBe(true);
+		expect(kiln.runner.currentStep).toBe(1);
+		expect(kiln.shutDown).toBe(false);
+
+		expect(kiln.update()).toBe(Event.FINISHED);
+		expect(kiln.shutDown).toBe(true);
+		expect(kiln.runner.running).toBe(false);
+		expect(kiln.runner.currentStep).toBe(0);
+		expect(kiln.targetTemperature).toBe(0);
+		// kept, as /kiln/state has always reported it after a firing
+		expect(kiln.runner.startTemperature).toBe(20);
+
+		expect(kiln.update()).toBe(Event.NONE);
+	}
+
+	function setup() {
+		const kiln = new Kiln();
+		kiln.currentTemperature = 20;
+		return kiln;
+	}
+
+	it("after a hold", () => {
+		const kiln = setup();
+		kiln.start([[3600, 21, 1]]);
+		kiln.currentTemperature = 21;
+		expect(kiln.update()).toBe(Event.HOLD_STARTED);
+		tickQuietly(kiln, 58);
+		expect(kiln.update()).toBe(Event.STEP_ADVANCED);
+		finish(kiln);
+	});
+
+	it("without a hold", () => {
+		const kiln = setup();
+		kiln.start([[3600, 21, 0]]);
+		kiln.currentTemperature = 21;
+		expect(kiln.update()).toBe(Event.STEP_ADVANCED);
+		finish(kiln);
+	});
+});
+
+it("the runner keeps returning FINISHED until reset", () => {
+	const runner = new ScheduleRunner();
+	runner.start([[3600, 21, 0]], 20);
+	expect(runner.tick(21, 20).event).toBe(Event.STEP_ADVANCED);
+	expect(runner.tick(21, 20)).toEqual({ event: Event.FINISHED, target: 20 });
+	expect(runner.tick(21, 20)).toEqual({ event: Event.FINISHED, target: 20 });
+	runner.reset();
+	expect(runner.tick(21, 20).event).toBe(Event.NONE);
+});
+
+it("start replaces a running schedule", () => {
+	const kiln = new Kiln();
+	kiln.currentTemperature = 20;
+	kiln.start([
+		[3600, 21, 5],
+		[3600, 30, 0],
+	]);
+	kiln.currentTemperature = 21;
+	expect(kiln.update()).toBe(Event.HOLD_STARTED);
+	kiln.start([[3600, 50, 0]]);
+	expect(kiln.runner.currentStep).toBe(0);
+	expect(kiln.runner.remainingHold).toBe(-1);
+	expect(kiln.runner.steps).toHaveLength(1);
+	expect(kiln.targetTemperature).toBe(21);
+});
+
+describe("validation limits", () => {
+	const reason = (steps: Step[]) => ScheduleRunner.validate(steps) ?? "";
+	const ramp = "ramp must be between 1 and 9999 (deg/h)";
+	const target = "target temperature must be between 1 and 1400";
+	const hold = "hold must be between 0 and 43200 minutes";
+
+	it("limits", () => {
+		expect(reason([])).toBe("schedule must not be empty");
+
+		expect(reason([[0, 100, 0]])).toBe(ramp);
+		expect(reason([[-1, 100, 0]])).toBe(ramp);
+		expect(reason([[1, 100, 0]])).toBe("");
+		expect(reason([[9999, 100, 0]])).toBe("");
+		expect(reason([[10000, 100, 0]])).toBe(ramp);
+
+		expect(reason([[100, 0, 0]])).toBe(target);
+		expect(reason([[100, -5, 0]])).toBe(target);
+		expect(reason([[100, 1, 0]])).toBe("");
+		expect(reason([[100, 1400, 0]])).toBe("");
+		expect(reason([[100, 1401, 0]])).toBe(target);
+
+		expect(reason([[100, 100, -1]])).toBe(hold);
+		expect(reason([[100, 100, 0]])).toBe("");
+		expect(reason([[100, 100, 43200]])).toBe("");
+		expect(reason([[100, 100, 43201]])).toBe(hold);
+	});
+
+	it("the first bad value wins: ramp, then target, then hold, step by step", () => {
+		expect(reason([[0, 0, -1]])).toBe(ramp);
+		expect(reason([[100, 0, -1]])).toBe(target);
+		expect(
+			reason([
+				[100, 100, 0],
+				[100, 0, 0],
+				[0, 100, 0],
+			]),
+		).toBe(target);
+	});
+
+	it("validate_step agrees", () => {
+		expect(ScheduleRunner.validateStep(0, 100, 0)).toBe(ramp);
+		expect(ScheduleRunner.validateStep(1, 1, 0)).toBeUndefined();
+	});
+});

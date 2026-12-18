@@ -228,6 +228,9 @@ importers:
 
   apps/simulator:
     dependencies:
+      '@esphome-kiln-controller/contract':
+        specifier: workspace:*
+        version: link:../../packages/contract
       '@hono/node-server':
         specifier: ^2.1.13
         version: 2.1.13(hono@5.0.3)
@@ -256,6 +259,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
 
   apps/web:
     dependencies:
