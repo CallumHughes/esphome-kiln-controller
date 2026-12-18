@@ -1,0 +1,10 @@
+{
+	"request": {
+		"name": "x",
+		"schedule": [[100, 600, null]]
+	},
+	"response": {
+		"status": "error",
+		"reason": "hold must be between 0 and 43200 minutes"
+	}
+}

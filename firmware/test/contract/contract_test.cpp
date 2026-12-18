@@ -441,6 +441,7 @@ TEST_CASE("every reason the firmware sends has a contract fixture") {
       SENSOR_NOT_READY_REASON,
       INVALID_BODY_REASON,
       MISSING_KEY_REASON,
+      NAME_REASON,
       ScheduleRunner::EMPTY_SCHEDULE_REASON,
       STEP_LENGTH_REASON,
       ScheduleRunner::validate_step(MIN_RAMP - 1, MIN_TARGET, MIN_HOLD).value_or("accepted"),

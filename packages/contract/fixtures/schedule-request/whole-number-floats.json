@@ -1,0 +1,4 @@
+{
+	"name": "whole numbers written as floats",
+	"schedule": [[100.0, 600.0, 0.0], [1e2, 1.4e3, 1e1]]
+}

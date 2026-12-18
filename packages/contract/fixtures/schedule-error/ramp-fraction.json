@@ -1,0 +1,10 @@
+{
+	"request": {
+		"name": "x",
+		"schedule": [[1.5, 600, 0]]
+	},
+	"response": {
+		"status": "error",
+		"reason": "ramp must be between 1 and 9999 (deg/h)"
+	}
+}
