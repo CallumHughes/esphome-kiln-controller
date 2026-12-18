@@ -1,6 +1,6 @@
-import NotFound from "./routes/NotFound.svelte";
-import Schedules from "./routes/Schedules.svelte";
-import Status from "./routes/Status.svelte";
+import Status from "./routes/kiln-status.svelte";
+import NotFound from "./routes/not-found.svelte";
+import Schedules from "./routes/schedule-editor.svelte";
 
 // Export the route definition object
 export default {

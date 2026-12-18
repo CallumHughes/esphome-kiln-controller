@@ -1,29 +1,30 @@
 // Port of firmware/test/simulation/firing_simulation_test.cpp: whole firings,
 // the thermal model driving the runner one second at a time, with the target
 // path checked against the schedule. Same case names (test/parity.test.ts).
-import { expect, it } from "vitest";
-import { Event, Kiln, type Step, ThermalModel } from "./support/harness";
+import { expect, test } from "vitest";
+import type { Step } from "./support/harness";
+import { Event, Kiln, ThermalModel } from "./support/harness";
 
 interface StepRecord {
-	startedAt: number;
-	holdStartedAt: number;
 	endedAt: number;
+	holdStartedAt: number;
+	startedAt: number;
 	// kiln temperature on the tick the step's target was reached
 	temperatureAtTarget: number;
 }
 
 interface Firing {
-	steps: StepRecord[];
 	finishedAt: number;
 	// most the kiln lagged behind the target while ramping
 	maxRampLag: number;
+	steps: StepRecord[];
 }
 
 function fire(
 	schedule: Step[],
 	startTemperature: number,
 	model: ThermalModel,
-	maxTicks: number,
+	maxTicks: number
 ): Firing {
 	const kiln = new Kiln();
 	kiln.currentTemperature = startTemperature;
@@ -50,33 +51,33 @@ function fire(
 		}
 	};
 
-	for (let t = 1; t <= maxTicks; t++) {
+	for (let t = 1; t <= maxTicks; t += 1) {
 		const step = kiln.runner.currentStep;
 		const before = kiln.targetTemperature;
 		const event = kiln.update();
 
 		if (event === Event.FINISHED) {
-			expect(step).toBe(schedule.length);
-			expect(kiln.shutDown).toBe(true);
+			check(step === schedule.length, "finished before all steps", t);
+			check(kiln.shutDown, "kiln still on", t);
 			firing.finishedAt = t;
-			expect(failures).toEqual([]);
-			return firing;
+			break;
 		}
-		expect(step).toBeLessThan(schedule.length);
+		if (step >= schedule.length) {
+			throw new Error(`No step ${step} at t=${t}`);
+		}
 
-		const s = schedule[step] as Step;
+		const [ramp, target] = schedule[step] as Step;
 		const record = firing.steps[step] as StepRecord;
 		const rampFrom =
 			step === 0
 				? kiln.runner.startTemperature
 				: (schedule[step - 1] as Step)[1];
-		const target = s[1];
 		const heating = target >= rampFrom;
 		const after = kiln.targetTemperature;
 
 		// never steps by more than the ramp allows, never goes the wrong way,
 		// and never passes the step target
-		check(Math.abs(after - before) <= s[0] / 3600 + 1e-3, "ramp rate", t);
+		check(Math.abs(after - before) <= ramp / 3600 + 1e-3, "ramp rate", t);
 		if (heating) {
 			check(after >= before && after <= target, "heating direction", t);
 		} else {
@@ -102,20 +103,22 @@ function fire(
 		if (kiln.runner.remainingHold < 0 && after !== target) {
 			firing.maxRampLag = Math.max(
 				firing.maxRampLag,
-				Math.abs(after - kiln.currentTemperature),
+				Math.abs(after - kiln.currentTemperature)
 			);
 		}
 
 		kiln.currentTemperature = model.step(
 			kiln.currentTemperature,
-			kiln.targetTemperature,
+			kiln.targetTemperature
 		);
 	}
-	expect(failures).toEqual([]);
+	if (failures.length) {
+		throw new Error(failures.join("\n"));
+	}
 	return firing;
 }
 
-it("a glaze firing follows its schedule through the thermal model", () => {
+test("a glaze firing follows its schedule through the thermal model", () => {
 	// slow to 600, faster to 1000 with a 10 minute hold, controlled cool to 700
 	const schedule: Step[] = [
 		[100, 600, 0],
@@ -136,35 +139,31 @@ it("a glaze firing follows its schedule through the thermal model", () => {
 		const holdSeconds = holdMinutes * 60;
 		const took = step.endedAt - step.startedAt;
 		expect(took, `step ${i}`).toBeGreaterThanOrEqual(
-			Math.trunc(rampSeconds * 0.998) + holdSeconds - 1,
+			Math.trunc(rampSeconds * 0.998) + holdSeconds - 1
 		);
 		// and with a kiln that keeps up, it doesn't take much longer
 		expect(took, `step ${i}`).toBeLessThanOrEqual(
-			rampSeconds + holdSeconds + 120,
+			rampSeconds + holdSeconds + 120
 		);
 
 		// the kiln had reached the target, from the right side
-		if (target >= rampFrom) {
-			expect(step.temperatureAtTarget).toBeGreaterThanOrEqual(target);
-		} else {
-			expect(step.temperatureAtTarget).toBeLessThanOrEqual(target);
-		}
-
-		if (holdSeconds > 0) {
-			expect(step.endedAt - step.holdStartedAt + 1).toBe(holdSeconds);
-		} else {
-			expect(step.holdStartedAt).toBe(-1);
-		}
+		const direction = target >= rampFrom ? 1 : -1;
+		expect(
+			direction * (step.temperatureAtTarget - target)
+		).toBeGreaterThanOrEqual(0);
+		const expectedHoldStart =
+			holdSeconds > 0 ? step.endedAt - holdSeconds + 1 : -1;
+		expect(step.holdStartedAt).toBe(expectedHoldStart);
 	});
 	// the bang-bang model keeps within a degree of these ramps
 	expect(firing.maxRampLag).toBeLessThan(1);
 	// shuts off the tick after the last step
 	expect(firing.finishedAt).toBe(
-		(firing.steps.at(-1) as StepRecord).endedAt + 1,
+		(firing.steps.at(-1) as StepRecord).endedAt + 1
 	);
 });
 
-it("a ramp faster than the kiln can heat waits for the kiln", () => {
+test("a ramp faster than the kiln can heat waits for the kiln", () => {
 	// 9999 °C/h is far beyond the model's ~1500 °C/h at room temperature
 	const firing = fire([[9999, 800, 0]], 20, new ThermalModel(), 24 * 3600);
 
@@ -176,13 +175,13 @@ it("a ramp faster than the kiln can heat waits for the kiln", () => {
 	expect(step.temperatureAtTarget).toBeGreaterThanOrEqual(800);
 });
 
-it("starting a firing in a hot kiln cools to the first target", () => {
+test("starting a firing in a hot kiln cools to the first target", () => {
 	const firing = fire([[200, 400, 5]], 650, new ThermalModel(), 24 * 3600);
 
 	expect(firing.finishedAt).toBeGreaterThan(0);
 	const step = firing.steps[0] as StepRecord;
 	expect(step.temperatureAtTarget).toBeLessThanOrEqual(400);
 	expect(step.endedAt).toBeGreaterThanOrEqual(
-		Math.trunc((250 * 3600) / 200) + 5 * 60 - 1,
+		Math.trunc((250 * 3600) / 200) + 5 * 60 - 1
 	);
 });

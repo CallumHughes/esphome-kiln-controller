@@ -21,11 +21,11 @@ export function startClock(kiln: SimulatedKiln, speed: number): () => void {
 			if (owed > MAX_TICKS_PER_WAKE) {
 				owed = 0;
 			}
-			for (let i = 0; i < ticks; i++) {
+			for (let i = 0; i < ticks; i += 1) {
 				kiln.tick();
 			}
 		},
-		Math.min(MAX_WAKE_MS, msPerTick),
+		Math.min(MAX_WAKE_MS, msPerTick)
 	);
 	return () => clearInterval(timer);
 }

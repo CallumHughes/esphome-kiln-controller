@@ -10,9 +10,9 @@
 		"./json-schema/*": "./json-schema/*"
 	},
 	"scripts": {
-		"test": "vitest run",
 		"check-types": "tsc --noEmit",
-		"generate": "node scripts/generate-json-schema.ts"
+		"generate": "node scripts/generate-json-schema.ts",
+		"test": "vitest run"
 	},
 	"dependencies": {
 		"zod": "catalog:"

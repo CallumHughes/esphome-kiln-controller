@@ -36,7 +36,7 @@ export class ThermalModel {
 		const heading =
 			heating && temperature < target ? this.elementLimit : this.ambient;
 		return f32(
-			temperature + f32(f32(f32(heading - temperature) * f32(dt)) / this.tau),
+			temperature + f32(f32(f32(heading - temperature) * f32(dt)) / this.tau)
 		);
 	}
 }

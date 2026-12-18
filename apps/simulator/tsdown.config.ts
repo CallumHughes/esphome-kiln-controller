@@ -6,6 +6,6 @@ export default defineConfig({
 	outDir: "./dist",
 	clean: true,
 	deps: {
-		alwaysBundle: [/@esphome-kiln-controller\/.*/],
+		alwaysBundle: [/@esphome-kiln-controller\/.*/u],
 	},
 });

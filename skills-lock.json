@@ -6,6 +6,13 @@
       "skillPath": "skills/hono/SKILL.md",
       "source": "honojs/skills",
       "sourceType": "github"
+    },
+    "ultracite": {
+      "commit": "fc4b2f599bc9052c39bea6c1d97c25145e7023f7",
+      "computedHash": "66f7e07922f6ea6b833343aad362f0f86952beb01573e2a4a514e1216be825de",
+      "skillPath": "skills/ultracite/SKILL.md",
+      "source": "haydenbleasel/ultracite",
+      "sourceType": "github"
     }
   },
   "version": 2

@@ -7,14 +7,18 @@
 //   304 (the ETag header is sent, If-None-Match is ignored), and errors are
 //   500 with {status: "error", reason}.
 // - web_server_base adds `Access-Control-Allow-Origin: *` to every response.
+import { ReadableStream, WritableStream } from "node:stream/web";
 import {
 	ERROR_REASONS,
 	ScheduleRequest,
 	scheduleRequestError,
 } from "@esphome-kiln-controller/contract";
-import { type Context, Hono } from "hono";
+import type { Context } from "hono";
+import { Hono } from "hono";
+import type { SSEMessage } from "hono/streaming";
 import { streamSSE } from "hono/streaming";
-import { LOG_TAG, type LogLevel, type SimulatedKiln } from "./kiln";
+import type { LogLevel, SimulatedKiln } from "./kiln";
+import { LOG_TAG } from "./kiln";
 
 // largest schedule request body accepted, in bytes (exclusive)
 const MAX_BODY_SIZE = 4096;
@@ -24,7 +28,7 @@ const OK_RESPONSE = '{"status": "ok"}';
 const errorResponse = (reason: string) =>
 	`{"status": "error", "reason": "${reason}"}`;
 
-// ESPHome's colour codes per level, as App.svelte parses them
+// ESPHome's colour codes per level, as kiln-app.svelte parses them
 const LOG_COLOURS: Record<LogLevel, string> = {
 	E: "\x1b[1;31m",
 	W: "\x1b[0;33m",
@@ -64,9 +68,9 @@ function bodyDelivered(contentType: string | undefined): boolean {
 		return false;
 	}
 	const type = contentType.toLowerCase();
-	return (
-		!type.includes("application/x-www-form-urlencoded") &&
-		!type.includes("multipart/form-data")
+	return !(
+		type.includes("application/x-www-form-urlencoded") ||
+		type.includes("multipart/form-data")
 	);
 }
 
@@ -136,52 +140,45 @@ export function createApp(kiln: SimulatedKiln): Hono {
 
 	app.all("/kiln/*", (c) => c.text("Not Found", 404));
 
-	// ESPHome's event source. App.svelte only reads `log` events, so this
+	// ESPHome's event source. kiln-app.svelte only reads `log` events, so this
 	// sends the simulator's log lines and a periodic `ping`, nothing else.
 	app.get("/events", (c) =>
 		streamSSE(c, async (stream) => {
-			const pending: string[] = [];
-			let wake: (() => void) | undefined;
-			const unsubscribe = kiln.onLog((level, message) => {
-				pending.push(formatLogLine(level, message));
-				wake?.();
-			});
-			let closed = false;
-			stream.onAbort(() => {
-				closed = true;
-				unsubscribe();
-				wake?.();
-			});
-			const ping = setInterval(() => wake?.(), PING_INTERVAL_MS);
-			let lastPing = 0;
-			try {
-				while (!closed) {
-					if (Date.now() - lastPing >= PING_INTERVAL_MS) {
-						lastPing = Date.now();
-						await stream.writeSSE({
+			// Pipe events in order, waiting for each write before starting the next.
+			const events = new ReadableStream<SSEMessage>({
+				start(controller) {
+					const ping = () =>
+						controller.enqueue({
 							event: "ping",
 							data: JSON.stringify({ uptime: Math.floor(process.uptime()) }),
 						});
-					}
-					for (let line = pending.shift(); line; line = pending.shift()) {
-						await stream.writeSSE({ event: "log", data: line });
-					}
-					await new Promise<void>((resolve) => {
-						wake = resolve;
+					ping();
+					const timer = setInterval(ping, PING_INTERVAL_MS);
+					const unsubscribe = kiln.onLog((level, message) => {
+						controller.enqueue({
+							event: "log",
+							data: formatLogLine(level, message),
+						});
 					});
-					wake = undefined;
-				}
-			} finally {
-				clearInterval(ping);
-				unsubscribe();
-			}
-		}),
+					stream.onAbort(() => {
+						clearInterval(timer);
+						unsubscribe();
+						controller.close();
+					});
+				},
+			});
+			await events.pipeTo(
+				new WritableStream({
+					write: (message) => stream.writeSSE(message),
+				})
+			);
+		})
 	);
 
 	app.get("/", (c) =>
 		c.text(
-			"Kiln simulator. The API is under /kiln/ (state, schedule, schedule/cancel) and logs are at /events.",
-		),
+			"Kiln simulator. The API is under /kiln/ (state, schedule, schedule/cancel) and logs are at /events."
+		)
 	);
 
 	return app;

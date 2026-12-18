@@ -9,9 +9,12 @@ permissions:
   esbuild:
     build: true
   tsdown:
-    skills: [tsdown]
+    skills: [ tsdown ]
+  # The Ultracite skill is already pinned in skills-lock.json.
+  ultracite:
+    skills: false
   varlock:
-    skills: [varlock]
+    skills: [ varlock ]
 
 catalog:
   zod: ^4.6.7

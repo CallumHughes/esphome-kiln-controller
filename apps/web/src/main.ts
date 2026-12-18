@@ -1,5 +1,5 @@
 import { mount } from "svelte";
-import App from "./App.svelte";
+import App from "./kiln-app.svelte";
 
 const target = document.querySelector("esp-app");
 if (!target) {

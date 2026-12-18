@@ -25,6 +25,10 @@
           "source": "honojs/skills",
           "skills": ["hono"],
         },
+        {
+          "source": "haydenbleasel/ultracite",
+          "skills": ["ultracite"],
+        },
       ],
     },
   },

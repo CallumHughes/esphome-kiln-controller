@@ -28,17 +28,20 @@ function fixtures(dir: string): [string, unknown][] {
 const ajv = new Ajv({ allErrors: true });
 const jsonSchema = Object.fromEntries(
 	Object.entries(jsonSchemas()).map(([file, text]) => [
-		file.replace(/\.json$/, ""),
+		file.slice(0, -".json".length),
 		ajv.compile(JSON.parse(text)),
-	]),
+	])
 );
 
-function expectValid(schema: z.ZodType, name: string, value: unknown) {
-	expect(schema.safeParse(value).error?.issues).toBeUndefined();
+function validateFixture(schema: z.ZodType, name: string, value: unknown) {
+	schema.parse(value);
 	const validate = jsonSchema[name];
-	expect(validate, `json-schema/${name}.json`).toBeDefined();
-	validate?.(value);
-	expect(validate?.errors ?? null).toBeNull();
+	if (!validate) {
+		throw new Error(`Missing json-schema/${name}.json`);
+	}
+	if (!validate(value)) {
+		throw new Error(ajv.errorsText(validate.errors));
+	}
 }
 
 describe("state fixtures", () => {
@@ -50,13 +53,13 @@ describe("state fixtures", () => {
 		}
 	});
 	it.each(all)("%s is a KilnState", (_, value) => {
-		expectValid(KilnState, "KilnState", value);
+		validateFixture(KilnState, "KilnState", value);
 	});
 });
 
 describe("schedule request fixtures", () => {
 	it.each(fixtures("schedule-request"))("%s is valid", (_, value) => {
-		expectValid(ScheduleRequest, "ScheduleRequest", value);
+		validateFixture(ScheduleRequest, "ScheduleRequest", value);
 		expect(scheduleRequestError(value)).toBeUndefined();
 	});
 });
@@ -69,18 +72,18 @@ describe("schedule error fixtures", () => {
 
 	it("cover every validation reason", () => {
 		const reasons = new Set(
-			all.map(([, f]) => (f.response as { reason: string }).reason),
+			all.map(([, f]) => (f.response as { reason: string }).reason)
 		);
 		const { sensorNotReady, invalidBody, ...validation } = ERROR_REASONS;
 		expect([...reasons].sort()).toEqual(Object.values(validation).sort());
 	});
 
 	it.each(all)("%s is rejected with the firmware's reason", (_, f) => {
-		expectValid(ErrorResponse, "ErrorResponse", f.response);
+		validateFixture(ErrorResponse, "ErrorResponse", f.response);
 		expect(ScheduleRequest.safeParse(f.request).success).toBe(false);
 		expect(jsonSchema.ScheduleRequest?.(f.request)).toBe(false);
 		expect(scheduleRequestError(f.request)).toBe(
-			(f.response as { reason: string }).reason,
+			(f.response as { reason: string }).reason
 		);
 	});
 });
@@ -89,10 +92,10 @@ describe("response fixtures", () => {
 	it.each(fixtures("response"))("%s is a schedule response", (_, value) => {
 		expect(ScheduleResponse.safeParse(value).success).toBe(true);
 		const ok = OkResponse.safeParse(value).success;
-		expectValid(
+		validateFixture(
 			ok ? OkResponse : ErrorResponse,
 			ok ? "OkResponse" : "ErrorResponse",
-			value,
+			value
 		);
 	});
 });
@@ -104,7 +107,7 @@ describe("KilnState", () => {
 
 	it("rejects NaN temperature (JSON can only carry null)", () => {
 		expect(
-			KilnState.safeParse({ ...idle, temperature: Number.NaN }).success,
+			KilnState.safeParse({ ...idle, temperature: Number.NaN }).success
 		).toBe(false);
 	});
 	it("rejects running with no steps", () => {
@@ -123,17 +126,17 @@ describe("json-schema/", () => {
 	it.each(Object.entries(jsonSchemas()))("%s is up to date", (file, text) => {
 		const committed = readFileSync(
 			new URL(`json-schema/${file}`, root),
-			"utf8",
+			"utf8"
 		);
 		expect(
 			committed,
-			"run `pnpm --filter @esphome-kiln-controller/contract generate`",
+			"run `pnpm --filter @esphome-kiln-controller/contract generate`"
 		).toBe(text);
 	});
 	it("has no stale files", () => {
 		const generated = Object.keys(jsonSchemas()).sort();
 		expect(readdirSync(new URL("json-schema/", root)).sort()).toEqual(
-			generated,
+			generated
 		);
 	});
 });

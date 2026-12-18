@@ -13,6 +13,6 @@ startClock(kiln, ENV.SIM_SPEED);
 
 serve({ fetch: app.fetch, port: ENV.PORT }, (info) => {
 	console.log(
-		`Kiln simulator on http://localhost:${info.port}/ at ${ENV.SIM_SPEED}x speed`,
+		`Kiln simulator on http://localhost:${info.port}/ at ${ENV.SIM_SPEED}x speed`
 	);
 });

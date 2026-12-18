@@ -18,7 +18,7 @@ Only the essentials are kept here.
 ## Commands
 
 - `pnpm dev`: UI dev server plus the kiln simulator, which the UI talks to by default. Set `KILN_DEVICE_URL` in `apps/web/.env.local` to proxy to a real kiln instead. `SIM_SPEED=3600 pnpm dev` runs firings faster.
-- `pnpm build`, `pnpm check-types`, `pnpm test`, `pnpm check`: Biome, fixes in place. CI runs `pnpm biome ci .`.
+- `pnpm build`, `pnpm check-types`, `pnpm test`. Run `pnpm check` for the same Ultracite checks as CI and `pnpm fix` to apply fixes.
 - `pnpm firmware:compile`: ESPHome compile. See `firmware/AGENTS.md` first.
 
 ## Always true
@@ -31,5 +31,12 @@ Only the essentials are kept here.
 
 ## Agent skills
 
-- `hono` is committed in `.agents/skills` and pinned in `skills-lock.json`. Add skills with `pnpm dlx skills add <source> -p -s <skill> -a universal claude-code`, and record them in `bts.jsonc`.
+- `hono` and `ultracite` are committed in `.agents/skills` and pinned in `skills-lock.json`. Add skills with `pnpm dlx skills add <source> -p -s <skill> -a universal claude-code`, and record them in `bts.jsonc`.
 - `tsdown` and `varlock` skills come from their npm packages. They're approved under `permissions` in `pnpm-workspace.yaml`, and pnpm links them and gitignores the links. Review a package's skills before approving them.
+
+# Ultracite Code Standards
+
+- Use `pnpm exec ultracite doctor` to diagnose the installation.
+- Root `biome.json` extends Ultracite's core and Vitest presets. `apps/web/biome.jsonc` adds Svelte. Keep project overrides after the presets.
+- Use kebab-case filenames, including Svelte components. Use `test()` at the top level and `it()` inside `describe()`.
+- Husky runs lint-staged on commit. The Codex hook formats files edited with `apply_patch` and leaves unused imports for the full check.

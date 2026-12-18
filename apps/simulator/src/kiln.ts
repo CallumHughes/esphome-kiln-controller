@@ -3,7 +3,8 @@
 // target and the thermal model. Keep it in step with kiln_api.cpp and
 // kiln_api_http.cpp.
 import type { KilnState } from "@esphome-kiln-controller/contract";
-import { Event, ScheduleRunner, type Step } from "./schedule-runner";
+import type { Step } from "./schedule-runner";
+import { Event, ScheduleRunner } from "./schedule-runner";
 import { ThermalModel } from "./thermal-model";
 
 const f32 = Math.fround;
@@ -18,17 +19,17 @@ export type ClimateMode = "OFF" | "HEAT";
 
 export interface SimulatedKilnOptions {
 	model?: ThermalModel;
-	// starting kiln temperature in °C; NaN is a sensor with no reading yet
-	temperature?: number;
 	// unix seconds, for started_at. Return 0 to act as if NTP never synced.
 	now?: () => number;
+	// starting kiln temperature in °C; NaN is a sensor with no reading yet
+	temperature?: number;
 }
 
 // The shortest decimal that reads back as the same 32-bit float, so the JSON
 // shows 28.330833 rather than the double 28.33083152770996, close to what
 // ArduinoJson writes for a float.
 function float32ForJson(x: number): number {
-	for (let p = 1; p < 9; p++) {
+	for (let p = 1; p < 9; p += 1) {
 		const shorter = Number(x.toPrecision(p));
 		if (f32(shorter) === x) {
 			return shorter;
@@ -53,8 +54,8 @@ export class SimulatedKiln {
 	#pendingModeChange = false;
 	#pendingMode: ClimateMode = "OFF";
 	#pendingModeCountdown = 0;
-	#now: () => number;
-	#listeners = new Set<LogListener>();
+	readonly #now: () => number;
+	readonly #listeners = new Set<LogListener>();
 
 	constructor({
 		model = new ThermalModel(),
@@ -108,7 +109,7 @@ export class SimulatedKiln {
 		this.#pendingModeChange = false;
 		this.#pendingModeCountdown = 0;
 		this.targetTemperature = 0;
-		this.stateEtag++;
+		this.stateEtag += 1;
 	}
 
 	// POST /kiln/schedule once the request is valid (handle_schedule_request)
@@ -135,9 +136,9 @@ export class SimulatedKiln {
 
 	// KilnApi::update(), the 1 s control loop
 	update(): Event {
-		if (this.#pendingModeChange) {
+		if (this.pendingModeChange) {
 			if (this.#pendingModeCountdown > 0) {
-				this.#pendingModeCountdown--;
+				this.#pendingModeCountdown -= 1;
 				return Event.NONE;
 			}
 			this.log("I", `Applying pending mode change: mode=${this.#pendingMode}`);
@@ -156,14 +157,14 @@ export class SimulatedKiln {
 		if (event === Event.FINISHED) {
 			this.log(
 				"I",
-				`Shutdown kiln: current_step=${step} schedule_size=${this.runner.steps.length}`,
+				`Shutdown kiln: current_step=${step} schedule_size=${this.runner.steps.length}`
 			);
 			this.resetProgress();
 			this.mode = "OFF";
 			return event;
 		}
 
-		this.stateEtag++;
+		this.stateEtag += 1;
 
 		// The device also logs the ramp and the hold countdown at debug level
 		// every tick. They're left out here: at SIM_SPEED they'd flood /events.
@@ -172,11 +173,11 @@ export class SimulatedKiln {
 			const hold = this.runner.remainingHold + 1;
 			this.log(
 				"I",
-				`Target reached: step=${step} current_temp=${current.toFixed(2)}`,
+				`Target reached: step=${step} current_temp=${current.toFixed(2)}`
 			);
 			this.log(
 				"I",
-				`Hold started, duration: ${Math.floor(hold / 3600)}h ${Math.floor((hold % 3600) / 60)}m ${hold % 60}s`,
+				`Hold started, duration: ${Math.floor(hold / 3600)}h ${Math.floor((hold % 3600) / 60)}m ${hold % 60}s`
 			);
 		} else if (event === Event.STEP_ADVANCED) {
 			if (this.runner.currentStep >= this.runner.steps.length) {
@@ -184,7 +185,7 @@ export class SimulatedKiln {
 			} else {
 				this.log(
 					"I",
-					`Step ${step} done, moving to step ${this.runner.currentStep}`,
+					`Step ${step} done, moving to step ${this.runner.currentStep}`
 				);
 			}
 		}
@@ -202,7 +203,7 @@ export class SimulatedKiln {
 			this.currentTemperature = this.model.step(
 				this.currentTemperature,
 				this.targetTemperature,
-				this.mode === "HEAT",
+				this.mode === "HEAT"
 			);
 		}
 		return event;
