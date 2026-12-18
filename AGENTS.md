@@ -1,0 +1,34 @@
+# esphome-kiln-controller
+
+Kiln controller: an ESPHome C++ component that runs firing schedules, plus a web
+UI the device loads from GitHub Pages. pnpm workspace scaffolded with
+Better-T-Stack (no Nx/Turborepo). Node 26, pnpm 12.
+
+Each area has its own `AGENTS.md`, which loads when you open a file there.
+Only the essentials are kept here.
+
+| Path              | What                                                                                      | Details                    |
+| ----------------- | ----------------------------------------------------------------------------------------- | -------------------------- |
+| `firmware/`       | ESPHome `kiln_api` component: the `/kiln/*` HTTP API and the ramp/hold control loop (C++) | `firmware/AGENTS.md`       |
+| `apps/web/`       | Svelte 5 + Vite SPA (not SvelteKit), package `web`                                        | `apps/web/AGENTS.md`       |
+| `apps/simulator/` | Hono app, package `simulator`; will become a kiln simulator (placeholder)                 | `apps/simulator/AGENTS.md` |
+| `packages/config` | Shared tsconfig                                                                           | none                       |
+
+## Commands
+
+- `pnpm dev`: UI dev server. Set `apps/web/.env.local` to proxy to a kiln.
+- `pnpm build`, `pnpm check-types`, `pnpm check`: Biome, fixes in place. CI runs `pnpm biome ci .`.
+- `pnpm firmware:compile`: ESPHome compile. See `firmware/AGENTS.md` first.
+
+## Always true
+
+- **This code controls a heater that reaches 1400 °C.** Changes to scheduling, ramp, hold or cancel behaviour need tests or a clear explanation, and a short test firing before release.
+- The JSON API is defined twice by hand: in the firmware C++ and in `apps/web/src/lib/stores.ts`. Change both together until the shared contract package exists (issue #2).
+- Deploys to GitHub Pages are manual (`workflow_dispatch` on `main`). Never trigger one unless asked: the deployed JS runs on the kiln's own page.
+- Don't read or print gitignored env files (`.env`, `.env.local`, `*.local`). They can hold device addresses and secrets.
+- Remaining work is tracked in GitHub issues on `CallumHughes/esphome-kiln-controller`.
+
+## Agent skills
+
+- `hono` is committed in `.agents/skills` and pinned in `skills-lock.json`. Add skills with `pnpm dlx skills add <source> -p -s <skill> -a universal claude-code`, and record them in `bts.jsonc`.
+- `tsdown` and `varlock` skills come from their npm packages. They're approved under `permissions` in `pnpm-workspace.yaml`, and pnpm links them and gitignores the links. Review a package's skills before approving them.
