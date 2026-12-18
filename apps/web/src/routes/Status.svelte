@@ -9,6 +9,7 @@ import {
 	Table,
 	Tooltip,
 } from "@sveltestrap/sveltestrap";
+import { type PlotData, schedulePlot } from "../lib/schedule-plot";
 import { connection_status, current_state, stored_logs } from "../lib/stores";
 import uPlot from "../lib/uPlot.svelte";
 
@@ -33,23 +34,15 @@ async function stopSchedule() {
 }
 
 // uplot
-let data: [number[], number[]] = $state();
+let data = $state<PlotData>();
 
-// TODO: almost the same as redraw in Schedules, refactor
 function redraw() {
 	if ($current_state.running && $current_state.started_at > 0) {
-		let x: Array<number> = [$current_state.started_at]; // timestamps
-		let y: Array<number> = [$current_state.start_temperature]; // temperature
-		for (let step of $current_state.schedule.steps) {
-			// previous timestamp plus time to reach target in seconds (also don't break when dividing by zero)
-			const ramp_duration_seconds =
-				step[0] === 0 ? 0 : (Math.abs(step[1] - y.at(-1)) / step[0]) * 3600;
-			let ramptime: number = x.at(-1) + ramp_duration_seconds;
-			y.push(step[1], step[1]);
-			// add ramptime plus hold to array
-			x.push(ramptime, ramptime + step[2] * 60);
-		}
-		data = [x, y];
+		data = schedulePlot(
+			$current_state.schedule.steps,
+			$current_state.started_at,
+			$current_state.start_temperature,
+		).data;
 	}
 }
 // Redraw graph when dependencies change
@@ -181,7 +174,7 @@ tbody {
       <Tooltip target="btn-upload-firmware" placement="bottom">
         Upload firmware
       </Tooltip>
-      <span class="h2">{$connection_status.status === 'error' ? 'Connection error' : 'No schedule running'}</span><br>
+      <span class="h2">No schedule running</span><br>
       Current temperature: {$current_state.temperature === null ? 'sensor not ready' : Math.round($current_state.temperature)}<br>
     {/if}
   </div>

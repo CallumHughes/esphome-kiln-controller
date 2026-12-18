@@ -10,6 +10,7 @@ import {
 	Table,
 	Tooltip,
 } from "@sveltestrap/sveltestrap";
+import { type PlotData, schedulePlot } from "../lib/schedule-plot";
 import { current_state, stored_schedules } from "../lib/stores";
 import uPlot from "../lib/uPlot.svelte";
 
@@ -19,7 +20,7 @@ let selected_schedule: string = $state("");
 let new_schedule_name: string = $state("");
 let schedule_name_modal_open: boolean = $state(false);
 let schedule_name_model_action = "";
-let schedule_name_input: HTMLInputElement = $state();
+let schedule_name_input = $state<HTMLInputElement>();
 
 $effect(() => {
 	if (schedule_name_modal_open) {
@@ -109,32 +110,21 @@ function deleteStep(index: number) {
 }
 
 // uplot
-let data: [number[], number[]] = $state();
+let data = $state<PlotData>();
 let total_time_label: string = $state("");
 
-// TODO: almost the same as redraw in Status, refactor
 function redraw() {
 	if (selected_schedule) {
 		// null until the sensor has a reading
 		const temperature = $current_state.temperature ?? 0;
 		const start_temp = temperature > 0 ? Math.round(temperature) : 0;
-		let x: Array<number> = [Date.now() / 1000];
-		let y: Array<number> = [start_temp];
-		for (let step of $stored_schedules[selected_schedule]) {
-			// ramp, target, hold
-			if (step[0] || step[1] || step[2]) {
-				// previous timestamp plus time to reach target in seconds (also don't break when dividing by zero)
-				const ramp_duration_seconds =
-					step[0] === 0 ? 0 : (Math.abs(step[1] - y.at(-1)) / step[0]) * 3600;
-				let ramptime: number = x.at(-1) + ramp_duration_seconds;
-				y.push(step[1], step[1]);
-				// add ramptime plus hold to array
-				x.push(ramptime, ramptime + step[2] * 60);
-			}
-		}
-		data = [x, y];
+		const steps = $stored_schedules[selected_schedule].filter((step) =>
+			step.some(Boolean),
+		);
+		const plot = schedulePlot(steps, Date.now() / 1000, start_temp);
+		data = plot.data;
 
-		const total_seconds = x.at(-1) - x[0];
+		const total_seconds = plot.durationSeconds;
 		const hours = Math.floor(total_seconds / 3600);
 		const minutes = Math.round((total_seconds % 3600) / 60);
 		const time = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;

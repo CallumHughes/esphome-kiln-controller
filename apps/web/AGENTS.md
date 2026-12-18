@@ -14,6 +14,5 @@ Svelte 5 (runes) + Vite SPA with `svelte-spa-router` (hash routes: `#/` schedule
 ## Checks
 
 - `pnpm --filter web dev` / `build` / `check-types` (svelte-check).
-- `check-types` has 11 errors that predate the merge, so CI skips `web` until issue #7 fixes them. Don't add new ones.
 - Biome only sees the `<script>` part of `.svelte` files. The `biome.json` override turns off rules that give false positives for markup-only usage and for `$store = $store` reactivity assignments.
 - There are no tests yet (issues #9 and #10). To check a change by hand, run root `pnpm dev` and use the simulator. `pnpm --filter web build && pnpm --filter web preview` checks the production build; without a kiln, its Status page should show "Could not reach the kiln".

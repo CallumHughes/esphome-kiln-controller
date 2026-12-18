@@ -26,8 +26,7 @@ jobs:
       - name: Biome
         run: pnpm biome ci .
       - name: Type check
-        # web is excluded until its pre-existing svelte-check errors are fixed (#7)
-        run: pnpm -r --if-present --filter '!web' check-types
+        run: pnpm -r --if-present check-types
       - name: Test
         run: pnpm -r --if-present test
       - name: Build
