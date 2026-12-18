@@ -1,0 +1,10 @@
+{
+	"request": {
+		"name": "x",
+		"schedule": "fast"
+	},
+	"response": {
+		"status": "error",
+		"reason": "schedule must not be empty"
+	}
+}

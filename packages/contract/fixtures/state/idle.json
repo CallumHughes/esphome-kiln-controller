@@ -1,0 +1,12 @@
+{
+	"running": false,
+	"step": 0,
+	"started_at": 0,
+	"start_temperature": 0,
+	"temperature": 21.25,
+	"target_temperature": 0,
+	"schedule": {
+		"name": "",
+		"steps": []
+	}
+}

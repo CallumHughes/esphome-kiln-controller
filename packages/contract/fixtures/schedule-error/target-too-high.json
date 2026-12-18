@@ -1,0 +1,10 @@
+{
+	"request": {
+		"name": "x",
+		"schedule": [[100, 1401, 0]]
+	},
+	"response": {
+		"status": "error",
+		"reason": "target temperature must be between 1 and 1400"
+	}
+}

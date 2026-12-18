@@ -11,6 +11,7 @@
 		"dev:simulator": "pnpm --filter simulator dev",
 		"build": "pnpm -r --if-present build",
 		"check-types": "pnpm -r --if-present check-types",
+		"test": "pnpm -r --if-present test",
 		"check": "biome check --write .",
 		"env:generate": "varlock codegen --path ./apps/simulator/",
 		"postinstall": "varlock codegen --path ./apps/simulator/",

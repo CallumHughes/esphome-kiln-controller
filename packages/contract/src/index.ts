@@ -1,0 +1,140 @@
+// The JSON contract of the kiln_api HTTP API (firmware/components/kiln_api).
+//
+// The firmware is still written by hand against this: keep it in step with
+// KilnApi::get_state() and KilnApi::handle_schedule_request() in kiln_api.cpp.
+// After changing a schema, run `pnpm --filter @esphome-kiln-controller/contract
+// generate` to refresh json-schema/.
+import { z } from "zod";
+
+// Limits enforced by handle_schedule_request.
+export const LIMITS = {
+	ramp: { min: 1, max: 9999 }, // °C per hour
+	target: { min: 1, max: 1400 }, // °C
+	hold: { min: 0, max: 43200 }, // minutes (30 days)
+} as const;
+
+// The `reason` strings handle_schedule_request sends back, byte for byte.
+export const ERROR_REASONS = {
+	sensorNotReady: "temperature sensor not ready",
+	invalidBody: "invalid or missing JSON body",
+	missingKey: "missing name or schedule key in JSON",
+	emptySchedule: "schedule must not be empty",
+	stepLength: "each step must have exactly 3 values [ramp, target, hold]",
+	ramp: "ramp must be between 1 and 9999 (deg/h)",
+	target: "target temperature must be between 1 and 1400",
+	hold: "hold must be between 0 and 43200 minutes",
+} as const;
+
+export type ErrorReason = (typeof ERROR_REASONS)[keyof typeof ERROR_REASONS];
+
+// An integer in [min, max]. Every failure (wrong type, fraction, out of range)
+// reports `reason`, so the first issue's message is what the firmware would
+// answer. The firmware itself truncates fractions with as<int>(); the contract
+// asks clients to send integers.
+function boundedInt(min: number, max: number, reason: string) {
+	return z
+		.number({ error: reason })
+		.int({ error: reason })
+		.min(min, { error: reason })
+		.max(max, { error: reason });
+}
+
+// One schedule step: [ramp °C/h, target °C, hold minutes].
+export const ScheduleStep = z.tuple(
+	[
+		boundedInt(LIMITS.ramp.min, LIMITS.ramp.max, ERROR_REASONS.ramp),
+		boundedInt(LIMITS.target.min, LIMITS.target.max, ERROR_REASONS.target),
+		boundedInt(LIMITS.hold.min, LIMITS.hold.max, ERROR_REASONS.hold),
+	],
+	{ error: ERROR_REASONS.stepLength },
+);
+export type ScheduleStep = z.infer<typeof ScheduleStep>;
+
+const missingKey = (iss: { input: unknown }) =>
+	iss.input === undefined ? ERROR_REASONS.missingKey : undefined;
+
+// Body of POST /kiln/schedule. Not strict: the firmware ignores other keys.
+// Issues come out in the order the firmware checks
+// them, so scheduleRequestError() returns the reason the device would send.
+export const ScheduleRequest = z.object(
+	{
+		name: z.string({ error: missingKey }),
+		schedule: z
+			.array(ScheduleStep, {
+				// the firmware reads a non-array `schedule` as an empty one
+				error: (iss) =>
+					iss.input === undefined
+						? ERROR_REASONS.missingKey
+						: ERROR_REASONS.emptySchedule,
+			})
+			.min(1, { error: ERROR_REASONS.emptySchedule }),
+	},
+	{ error: ERROR_REASONS.missingKey },
+);
+export type ScheduleRequest = z.infer<typeof ScheduleRequest>;
+
+// The reason the firmware gives for rejecting `body`, or undefined if valid.
+export function scheduleRequestError(body: unknown): string | undefined {
+	return ScheduleRequest.safeParse(body).error?.issues[0]?.message;
+}
+
+// Response of GET /kiln/state, as built by KilnApi::get_state().
+// Strict: an unknown field is a contract change, not something to ignore.
+export const KilnState = z
+	.strictObject({
+		// true while a schedule is loaded
+		running: z.boolean(),
+		// index into schedule.steps; equals steps.length for the one tick between
+		// finishing the last step and the reset
+		step: z.number().int().nonnegative(),
+		// unix seconds when the schedule started; 0 when idle or NTP not synced
+		started_at: z.number().int().nonnegative(),
+		// rounded sensor temperature when the schedule started; 0 when idle
+		start_temperature: z.number().int(),
+		// sensor reading in °C. ArduinoJson writes NaN as null, which is what the
+		// device sends before the thermocouple has a reading.
+		temperature: z.number().nullable(),
+		// PID setpoint in °C; 0 after a reset
+		target_temperature: z.number(),
+		schedule: z.strictObject({
+			// "" when idle
+			name: z.string(),
+			// [] when idle
+			steps: z.array(ScheduleStep),
+		}),
+	})
+	.refine((s) => s.running === s.schedule.steps.length > 0, {
+		error: "running must be true exactly when schedule.steps is not empty",
+	})
+	.refine((s) => s.step <= s.schedule.steps.length, {
+		error: "step must not be past the end of schedule.steps",
+	});
+export type KilnState = z.infer<typeof KilnState>;
+
+// 200 from POST /kiln/schedule and POST /kiln/schedule/cancel.
+export const OkResponse = z.strictObject({ status: z.literal("ok") });
+export type OkResponse = z.infer<typeof OkResponse>;
+
+// Sent with HTTP 500 (web_server_idf can't send 400/422 on every supported
+// ESPHome release). `reason` is one of ERROR_REASONS today, but clients should
+// show any string they get.
+export const ErrorResponse = z.strictObject({
+	status: z.literal("error"),
+	reason: z.string(),
+});
+export type ErrorResponse = z.infer<typeof ErrorResponse>;
+
+export const ScheduleResponse = z.discriminatedUnion("status", [
+	OkResponse,
+	ErrorResponse,
+]);
+export type ScheduleResponse = z.infer<typeof ScheduleResponse>;
+
+// Exported as JSON Schema by scripts/generate-json-schema.ts.
+export const schemas = {
+	KilnState,
+	ScheduleRequest,
+	ScheduleStep,
+	OkResponse,
+	ErrorResponse,
+} as const;

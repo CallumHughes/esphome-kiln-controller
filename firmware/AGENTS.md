@@ -11,7 +11,7 @@ The component drives the PID climate with id `kiln`. That id is hardcoded, as `e
 - `GET /kiln/state`: JSON from `KilnApi::get_state()`, with an `ETag` header.
 - `POST /kiln/schedule`: body `{name, schedule: [[ramp °C/h, target °C, hold min], ...]}`, validated in `handle_schedule_request`. Limits: ramp 1–9999, target 1–1400, hold 0–43200, not empty. A rejected request must leave any running schedule untouched.
 - `POST /kiln/schedule/cancel`.
-- Keep the request/response shapes in step with `apps/web/src/lib/stores.ts`.
+- Keep the request/response shapes, limits and `reason` strings in step with `packages/contract` (`src/index.ts` and its fixtures).
 
 ## ESPHome constraints
 

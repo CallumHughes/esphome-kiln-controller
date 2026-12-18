@@ -1,0 +1,7 @@
+{
+	"request": [[100, 600, 0]],
+	"response": {
+		"status": "error",
+		"reason": "missing name or schedule key in JSON"
+	}
+}

@@ -1,0 +1,12 @@
+{
+	"running": true,
+	"step": 3,
+	"started_at": 1797600000,
+	"start_temperature": 21,
+	"temperature": 699.75,
+	"target_temperature": 700,
+	"schedule": {
+		"name": "bisque",
+		"steps": [[80, 600, 0], [150, 1000, 15], [150, 700, 30]]
+	}
+}

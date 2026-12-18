@@ -7,23 +7,24 @@ Better-T-Stack (no Nx/Turborepo). Node 26, pnpm 12.
 Each area has its own `AGENTS.md`, which loads when you open a file there.
 Only the essentials are kept here.
 
-| Path              | What                                                                                      | Details                    |
-| ----------------- | ----------------------------------------------------------------------------------------- | -------------------------- |
-| `firmware/`       | ESPHome `kiln_api` component: the `/kiln/*` HTTP API and the ramp/hold control loop (C++) | `firmware/AGENTS.md`       |
-| `apps/web/`       | Svelte 5 + Vite SPA (not SvelteKit), package `web`                                        | `apps/web/AGENTS.md`       |
-| `apps/simulator/` | Hono app, package `simulator`; will become a kiln simulator (placeholder)                 | `apps/simulator/AGENTS.md` |
-| `packages/config` | Shared tsconfig                                                                           | none                       |
+| Path                | What                                                                                      | Details                       |
+| ------------------- | ----------------------------------------------------------------------------------------- | ----------------------------- |
+| `firmware/`         | ESPHome `kiln_api` component: the `/kiln/*` HTTP API and the ramp/hold control loop (C++) | `firmware/AGENTS.md`          |
+| `apps/web/`         | Svelte 5 + Vite SPA (not SvelteKit), package `web`                                        | `apps/web/AGENTS.md`          |
+| `apps/simulator/`   | Hono app, package `simulator`; will become a kiln simulator (placeholder)                 | `apps/simulator/AGENTS.md`    |
+| `packages/contract` | zod schemas, fixtures and JSON Schema for the `/kiln/*` JSON API                          | `packages/contract/AGENTS.md` |
+| `packages/config`   | Shared tsconfig                                                                           | none                          |
 
 ## Commands
 
 - `pnpm dev`: UI dev server. Set `apps/web/.env.local` to proxy to a kiln.
-- `pnpm build`, `pnpm check-types`, `pnpm check`: Biome, fixes in place. CI runs `pnpm biome ci .`.
+- `pnpm build`, `pnpm check-types`, `pnpm test`, `pnpm check`: Biome, fixes in place. CI runs `pnpm biome ci .`.
 - `pnpm firmware:compile`: ESPHome compile. See `firmware/AGENTS.md` first.
 
 ## Always true
 
 - **This code controls a heater that reaches 1400 °C.** Changes to scheduling, ramp, hold or cancel behaviour need tests or a clear explanation, and a short test firing before release.
-- The JSON API is defined twice by hand: in the firmware C++ and in `apps/web/src/lib/stores.ts`. Change both together until the shared contract package exists (issue #2).
+- The JSON API is defined in `packages/contract`, and `apps/web` takes its types from there. The firmware C++ is still written by hand against it: change the contract and `kiln_api.cpp` together (issue #4 will check the firmware automatically).
 - Deploys to GitHub Pages are manual (`workflow_dispatch` on `main`). Never trigger one unless asked: the deployed JS runs on the kiln's own page.
 - Don't read or print gitignored env files (`.env`, `.env.local`, `*.local`). They can hold device addresses and secrets.
 - Remaining work is tracked in GitHub issues on `CallumHughes/esphome-kiln-controller`.

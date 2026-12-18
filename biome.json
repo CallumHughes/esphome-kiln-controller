@@ -33,7 +33,8 @@
 			"!apps/web/index.html",
 			"!.agents",
 			"!.claude",
-			"!skills-lock.json"
+			"!skills-lock.json",
+			"!packages/contract/json-schema"
 		]
 	},
 	"formatter": {

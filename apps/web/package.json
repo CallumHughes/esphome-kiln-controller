@@ -19,6 +19,7 @@
 		"vite": "^8.4.4"
 	},
 	"dependencies": {
+		"@esphome-kiln-controller/contract": "workspace:*",
 		"@sveltestrap/sveltestrap": "^7.1.0",
 		"svelte-spa-router": "^4.0.2",
 		"uplot": "^1.6.32"
