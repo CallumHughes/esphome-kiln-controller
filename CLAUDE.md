@@ -1,6 +1,6 @@
 # esphome-kiln-controller
 
-pnpm workspace scaffolded with Better-T-Stack (no Nx/Turborepo). Node 24, pnpm 11.
+pnpm workspace scaffolded with Better-T-Stack (no Nx/Turborepo). Node 26, pnpm 11.
 
 - `firmware/`: ESPHome external component `kiln_api` (C++, `components/kiln_api/`). It serves `/kiln/state`, `/kiln/schedule` and `/kiln/schedule/cancel`, and runs the ramp/hold control loop in `KilnApi::update()`. Its `package.json` only wraps the ESPHome CLI.
 - `apps/web/`: Svelte 5 + Vite SPA (not SvelteKit). Package name `web`.
