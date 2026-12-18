@@ -143,6 +143,9 @@
 		$stored_schedules = $stored_schedules;
 	}
 
+	// accessible names for a step's inputs, in step order
+	const STEP_FIELDS = ["ramp", "target", "hold"];
+
 	// uplot
 	let data = $state<PlotData>();
 	let total_time_label: string = $state("");
@@ -306,6 +309,7 @@
 					{#each schedule as step, i}
 						<td>
 							<Input
+								aria-label={`Step ${index} ${STEP_FIELDS[i]}`}
 								required
 								type="number"
 								bind:value={$stored_schedules[selected_schedule][index][i]}

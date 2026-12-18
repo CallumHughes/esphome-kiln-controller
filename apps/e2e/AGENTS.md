@@ -1,0 +1,21 @@
+# apps/e2e: Playwright end-to-end tests (package `e2e`)
+
+Drives the **production** `apps/web` build (what the device loads) against the simulator. Root `pnpm e2e` builds `web` and runs the suite headless; `pnpm --filter e2e e2e:ui` opens Playwright's UI. First time locally: `pnpm --filter e2e exec playwright install chromium`.
+
+## How it's wired
+
+- `playwright.config.ts` starts everything per project, on ports from `servers.ts` (off the `pnpm dev` defaults, so both can run):
+  - `simulator`: the simulator (`SIM_SPEED` 600) plus `vite preview` of `apps/web/dist`.
+  - `kiln-unreachable`: a second preview proxied to a port nothing listens on. Only `kiln-unreachable.spec.ts` runs there.
+- `preview.config.ts` serves `../web/dist` and proxies `/kiln` and `/events` to `KILN_URL`. The production build calls those on its own origin, as on the device. Leave `apps/web/vite.config.ts` alone (see `apps/web/AGENTS.md`).
+- One simulator is shared, so tests run one at a time. The auto `resetKiln` fixture cancels any schedule before and after each test.
+
+## Conventions
+
+These follow the `playwright-e2e-conventions` skill from `CallumHughes/drop-watch`:
+
+- Specs live in `tests/specs/` and import `test` and `expect` from `tests/fixtures.ts`, never from `@playwright/test`.
+- Fixtures provide helper functions (`scheduleEditor`, `statusPage`) for workflows that take several steps. The suite is small, so there are no page-object classes. Keep `expect` in the specs.
+- Use role, label or placeholder locators. If an element has no accessible name, add one in `apps/web` (an `aria-label`); don't fall back to CSS selectors.
+- No `waitForTimeout`. Status polls every 5 s, so give assertions that wait on kiln state a longer timeout.
+- Take error strings from `packages/contract` (`ERROR_REASONS`), not copies.
