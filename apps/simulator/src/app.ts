@@ -2,10 +2,9 @@
 // kiln_api_http.cpp plus what ESPHome's web_server_idf does around them.
 //
 // - Paths, JSON shapes, reason strings and limits come from packages/contract.
-// - web_server_idf only sends 200/204/400/401/403/404/409/422; anything else
-//   goes out as 500. So the firmware's 405s arrive as 500, there is never a
-//   304 (the ETag header is sent, If-None-Match is ignored), and errors are
-//   500 with {status: "error", reason}.
+// - web_server_idf only sends 200/204/400/401/404/409/422; anything else
+//   goes out as 500. So the firmware's 405s arrive as 500 and there is never a
+//   304 (the ETag header is sent, If-None-Match is ignored).
 // - web_server_base adds `Access-Control-Allow-Origin: *` to every response.
 import { ReadableStream, WritableStream } from "node:stream/web";
 import {
@@ -51,14 +50,13 @@ function methodNotAllowed(c: Context) {
 }
 
 function corsPreflight(c: Context) {
-	// 200 rather than 204, as on the device
 	c.header("Access-Control-Allow-Methods", "OPTIONS, POST");
 	c.header("Access-Control-Allow-Headers", "*");
 	c.header("Access-Control-Max-Age", "86400");
-	return c.text("", 200);
+	return c.body(null, 204);
 }
 
-const json = (c: Context, body: string, status: 200 | 500) =>
+const json = (c: Context, body: string, status: 200 | 400 | 409 | 422) =>
 	c.body(body, status, { "Content-Type": "application/json" });
 
 // web_server_idf hands the body to handleBody() for any content type except
@@ -98,14 +96,14 @@ export function createApp(kiln: SimulatedKiln): Hono {
 			return methodNotAllowed(c);
 		}
 		if (Number.isNaN(kiln.currentTemperature)) {
-			return json(c, errorResponse(ERROR_REASONS.sensorNotReady), 500);
+			return json(c, errorResponse(ERROR_REASONS.sensorNotReady), 409);
 		}
 
 		const body = bodyDelivered(c.req.header("Content-Type"))
 			? await c.req.text()
 			: "";
 		if (body === "" || Buffer.byteLength(body) >= MAX_BODY_SIZE) {
-			return json(c, errorResponse(ERROR_REASONS.invalidBody), 500);
+			return json(c, errorResponse(ERROR_REASONS.invalidBody), 400);
 		}
 		kiln.log("D", `Received body: ${body}`);
 
@@ -114,13 +112,13 @@ export function createApp(kiln: SimulatedKiln): Hono {
 			parsed = JSON.parse(body);
 		} catch {
 			// body that isn't JSON at all gets the missing-key reason
-			return json(c, errorResponse(ERROR_REASONS.missingKey), 500);
+			return json(c, errorResponse(ERROR_REASONS.missingKey), 422);
 		}
 		// Checked in the firmware's order with its reasons. A rejected request
 		// leaves any running schedule untouched.
 		const reason = scheduleRequestError(parsed);
 		if (reason !== undefined) {
-			return json(c, errorResponse(reason), 500);
+			return json(c, errorResponse(reason), 422);
 		}
 		const request = ScheduleRequest.parse(parsed);
 		kiln.startSchedule(request.name, request.schedule);

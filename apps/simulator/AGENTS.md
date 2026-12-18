@@ -13,7 +13,7 @@ A Hono (Node) app that plays the kiln: the `/kiln/*` API and the `/events` log s
 
 ## Keep it in step with the firmware
 
-- The UI should only notice a difference in how fast a firing runs. Copy the firmware exactly: paths, JSON shapes and key order, validation order and `reason` strings (from `packages/contract`), and the status-code limits in `firmware/AGENTS.md` (no 304; errors and the firmware's 405s go out as 500). `src/app.ts` lists what comes from ESPHome itself (CORS header, which bodies reach the handler).
+- The UI should only notice a difference in how fast a firing runs. Copy the firmware exactly: paths, JSON shapes and key order, validation order and `reason` strings (from `packages/contract`), and the status codes in `firmware/AGENTS.md` (no 304; the firmware's 405s go out as 500; rejected schedules as 409/400/422). `src/app.ts` lists what comes from ESPHome itself (CORS header, which bodies reach the handler).
 - The firmware does its maths in 32-bit floats. The ports put every float result through `Math.fround` so they round the same way. Keep that when touching them.
 - `test/schedule-runner.test.ts` and `test/firing-simulation.test.ts` port `firmware/test/unit` and `firmware/test/simulation` case for case, with the same names. `test/parity.test.ts` fails if a C++ `TEST_CASE` or `SUBCASE` has no TS test of the same name. A change to `schedule_runner.cpp` needs the same change in `src/schedule-runner.ts` and both test suites.
 

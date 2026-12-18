@@ -39,7 +39,7 @@ It targets ESP32 with ESP-IDF only: the HTTP code uses `web_server_idf`'s reques
 ## ESPHome constraints
 
 - Needs ESPHome ≥ 2026.7.0. That's the first release where `web_server_idf` passes JSON POST bodies to `handleBody()`.
-- `web_server_idf` only sends a fixed set of status codes: 200/404/409, plus 204/400/401/422 from 2026.7. Any other code becomes a 500. Don't send 304. Errors currently go out as 500 with `{status:"error", reason}`. The comments in `kiln_api.cpp` explain why.
+- `web_server_idf` only sends 200/204/400/401/404/409/422 on 2026.7. Any other code becomes a 500. Don't send 304. Rejected schedules are 409 (no sensor reading), 400 (body not delivered whole) or 422 (invalid schedule), with `{status:"error", reason}`.
 - Mode changes go through `pending_mode_` plus a countdown in `update()`, so the HTTP response can flush first. Keep that pattern.
 - `update()` runs every second (`PollingComponent(1000)`). `ScheduleRunner::tick()` ramp maths assumes that 1 s tick.
 
