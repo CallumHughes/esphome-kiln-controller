@@ -27,7 +27,7 @@ Only the essentials are kept here.
 
 - **This code controls a heater that reaches 1400 °C.** Changes to scheduling, ramp, hold or cancel behaviour need tests or a clear explanation, and a short test firing before release.
 - The JSON API is defined in `packages/contract`, and `apps/web` takes its types from there. The firmware C++ is written by hand against it: change the contract and `firmware/components/kiln_api/json_contract.cpp` together. The firmware tests (`firmware/test/contract`) check it against the contract's fixtures and JSON Schema, so a change made on only one side fails CI.
-- Deploys to GitHub Pages are manual (`workflow_dispatch` on `main`). Never trigger one unless asked: the deployed JS runs on the kiln's own page.
+- Matching pushes to `main` automatically deploy the UI to GitHub Pages. The deployed JS runs on the kiln's own page. Only trigger a manual redeploy when asked.
 - Don't read or print gitignored env files (`.env`, `.env.local`, `*.local`). They can hold device addresses and secrets.
 - Remaining work is tracked in GitHub issues on `CallumHughes/esphome-kiln-controller`.
 

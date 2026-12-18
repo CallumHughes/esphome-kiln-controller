@@ -2,7 +2,8 @@
 # thermocouple amplifier on the Grove port and an SSR on G38.
 #
 # Copy this file, then change the pins, PID gains and anything marked "yours".
-# Keep device-specific copies out of git: *.local and secrets.yaml are ignored.
+# Save your copy in devices/local/ under firmware/. Git ignores that directory.
+# Orca copies it from the primary checkout into new workspaces.
 
 esphome:
   name: kiln

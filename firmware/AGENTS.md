@@ -16,7 +16,8 @@ firmware/
     simulation/              whole firings driven by a thermal model
     contract/                json_contract.cpp vs packages/contract's fixtures and JSON Schema
     support/                 test-only helpers: KilnApi stand-in, thermal model
-  example_kiln_api.yml       example device config
+  devices/example_kiln_api.yml  example device config
+  devices/local/               private configs copied by Orca (gitignored)
 ```
 
 Rules that fix the layout:
@@ -24,7 +25,7 @@ Rules that fix the layout:
 - Devices pull `path: firmware/components` from GitHub, so that path must not move.
 - Anything ESPHome-free goes in its own file so `test/` can build it. Keep `schedule_runner.*` that way, and `json_contract.*` and `json_converters.h` free of everything but ArduinoJson. `json_converters.h` uses `__has_include` to take ArduinoJson through ESPHome's `json_util.h` on the device, or bare on the host.
 
-The component drives the PID climate with id `kiln`. That id is hardcoded, as `example_kiln_api.yml` notes.
+The component drives the PID climate with id `kiln`. That id is hardcoded, as `devices/example_kiln_api.yml` notes.
 
 It targets ESP32 with ESP-IDF only: the HTTP code uses `web_server_idf`'s request API (`url_to`, `beginResponse` with `std::string`), so ESP8266/Arduino builds fail. The example config is an M5Stack AtomS3 (ESP32-S3) with a KMeter-ISO on I2C.
 
@@ -46,7 +47,7 @@ It targets ESP32 with ESP-IDF only: the HTTP code uses `web_server_idf`'s reques
 
 - Both compile scripts run a pinned ESPHome through `uvx` (needs `uv`; the first run downloads ESPHome, PlatformIO and the ESP-IDF toolchain). The version is in `package.json`. Change it in both scripts together, and keep it at or above the `require_esphome_version` in `__init__.py`.
 - `pnpm --filter firmware compile:local` (root: `pnpm firmware:compile:local`) compiles this working tree. `scripts/write-local-config.mjs` writes `build/example_kiln_api.local.yml`, the example config with its `kiln_api` source switched to `components/`. Use this to check changes. CI runs it in `.github/workflows/firmware.yml`, only when `firmware/` changes (not `test/` or Markdown). That workflow caches the toolchains under the ESPHome version it reads from the `esphome==` pin in `package.json`, so keep that pin's form.
-- `pnpm --filter firmware compile` (root: `pnpm firmware:compile`) compiles `example_kiln_api.yml` as is. Its `external_components` pulls `kiln_api` from GitHub `main`, **not this working tree**. Don't commit device-specific configs: `*.local` and `secrets.yaml` are gitignored.
+- `pnpm --filter firmware compile` (root: `pnpm firmware:compile`) compiles `devices/example_kiln_api.yml` as is. Its `external_components` pulls `kiln_api` from GitHub `main`, **not this working tree**. Don't commit device-specific configs: `*.local` and `secrets.yaml` are gitignored.
 - `pnpm --filter firmware test` configures, builds and runs `test/` (needs `cmake` and a C++17 compiler; CMake fetches doctest and ArduinoJson). The ArduinoJson version and its `ARDUINOJSON_*` options in `test/CMakeLists.txt` match ESPHome's json component: check them when bumping ESPHome. Output goes to `test/build/`, which is gitignored. CI runs it through `pnpm -r test`.
 - `test/contract` checks JSON Schema with a small checker of its own that knows only the keywords the contract's schemas use. If the contract starts using a new keyword, the test fails with a message naming it; add the check to `contract_test.cpp`.
 - Changing `schedule_runner.cpp`: the unit and simulation tests must pass. `apps/simulator/src/schedule-runner.ts` is a TS port of it, tested with ports of `test/unit` and `test/simulation` under the same case names (a parity test checks the names): change them together. A change that alters firing behaviour also needs the unit cases that pin it updated, and a short real test firing before release.
