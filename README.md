@@ -15,7 +15,7 @@ Start with the [firmware README](firmware/README.md) to flash a device, and the
 
 ## Development
 
-Requires Node 26 (`.nvmrc`) and pnpm 11.
+Requires Node 26 (`.nvmrc`) and pnpm 12.
 
 ```bash
 pnpm install
