@@ -19,6 +19,6 @@ pnpm workspace scaffolded with Better-T-Stack (no Nx/Turborepo). Node 24, pnpm 1
 - `apps/web/.env.production` (`VITE_KILN_URL=/`) is committed on purpose. See `apps/web/README.md`.
 - GitHub Pages deploys are manual (`workflow_dispatch` on `main`). The deployed JS runs on the device's own page and can start firings and upload firmware.
 - ESPHome `web_server_idf` only sends a fixed set of HTTP status codes and turns any other into 500: 200/404/409, plus 204/400/401/422 from 2026.7. No 304. See the comments in `firmware/components/kiln_api/kiln_api.cpp`.
-- Request/response JSON is defined twice by hand: `KilnApi::get_state()` / `handle_schedule_request` in C++, and `apps/web/src/lib/stores.ts`. Keep them in step until the shared contract package exists (see the GitHub issues).
+- Request/response JSON is defined twice by hand: `KilnApi::get_state()` / `handle_schedule_request` in C++, and `apps/web/src/lib/stores.ts`. Keep them in step until the shared contract package exists (#2).
 - Biome doesn't format `firmware/` and only sees the `<script>` part of `.svelte` files. `biome.json` has an override for the false positives.
-- `apps/web` has 11 svelte-check errors that predate the merge, so CI leaves `web` out of `check-types` until they're fixed.
+- `apps/web` has 11 svelte-check errors that predate the merge, so CI leaves `web` out of `check-types` until they're fixed (#7).
