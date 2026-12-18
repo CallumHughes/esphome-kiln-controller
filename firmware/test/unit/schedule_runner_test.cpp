@@ -72,8 +72,8 @@ TEST_CASE("heating ramp") {
     }
     // the ramp reaches the target on this tick, so the step is done
     CHECK(kiln.update() == Event::STEP_ADVANCED);
-    // and that tick doesn't write the target
-    CHECK(kiln.target_temperature == 29.0f);
+    // and that tick writes the step target
+    CHECK(kiln.target_temperature == 30.0f);
   }
 }
 
@@ -199,24 +199,42 @@ TEST_CASE("hold counts down, then the next step starts") {
   CHECK(kiln.target_temperature == 26.0f);
 }
 
-TEST_CASE("a hold keeps the target it had when the step target was reached") {
-  // Pins existing behaviour. The tick that reaches the target returns before
-  // writing it, so a fast ramp holds a little short of the step target. Here
-  // 9999 °C/h is ~2.78 °C per tick: the ramp is at 28.33 when the next step
-  // would clamp to 30, so the hold runs at 28.33.
+TEST_CASE("a hold runs at the step target, even after a fast ramp") {
+  // 9999 °C/h is ~2.78 °C per tick: the ramp is at 28.33 when the next tick
+  // clamps to 30 and starts the hold. That tick writes 30, and the whole hold
+  // runs there (issue #19: it used to stay at 28.33).
   Kiln kiln;
   kiln.current_temperature = 20.0f;
   kiln.start({{9999, 30, 1}});
   kiln.current_temperature = 30.0f;
-  Event event = Event::NONE;
-  int ticks = 0;
-  while (event == Event::NONE && ticks < 10) {
-    event = kiln.update();
-    ticks++;
+  for (int i = 0; i < 3; i++) {
+    REQUIRE(kiln.update() == Event::NONE);
   }
-  CHECK(event == Event::HOLD_STARTED);
-  CHECK(kiln.target_temperature < 30.0f);
   CHECK(kiln.target_temperature == doctest::Approx(20.0f + 3 * 9999.0f / 3600.0f));
+  CHECK(kiln.update() == Event::HOLD_STARTED);
+  CHECK(kiln.target_temperature == 30.0f);
+  for (int i = 0; i < 60 - 2; i++) {
+    REQUIRE(kiln.update() == Event::NONE);
+    REQUIRE(kiln.target_temperature == 30.0f);
+  }
+  CHECK(kiln.update() == Event::STEP_ADVANCED);
+  CHECK(kiln.target_temperature == 30.0f);
+}
+
+TEST_CASE("a zero-hold step snaps to its target before the next step ramps on") {
+  Kiln kiln;
+  kiln.current_temperature = 20.0f;
+  kiln.start({{9999, 30, 0}, {3600, 40, 0}});
+  kiln.current_temperature = 30.0f;
+  for (int i = 0; i < 3; i++) {
+    REQUIRE(kiln.update() == Event::NONE);
+  }
+  REQUIRE(kiln.target_temperature < 30.0f);
+  CHECK(kiln.update() == Event::STEP_ADVANCED);
+  CHECK(kiln.target_temperature == 30.0f);
+  // step 1 ramps on from step 0's target, not from the last ramp value
+  CHECK(kiln.update() == Event::NONE);
+  CHECK(kiln.target_temperature == 31.0f);
 }
 
 TEST_CASE("zero-hold steps advance straight away") {
@@ -277,9 +295,11 @@ TEST_CASE("the runner keeps returning FINISHED until reset") {
   runner.start({{3600, 21, 0}}, 20.0f);
   float target = 20.0f;
   REQUIRE(runner.tick(21.0f, target) == Event::STEP_ADVANCED);
+  // the reaching tick wrote the step target; FINISHED leaves it alone
+  REQUIRE(target == 21.0f);
   CHECK(runner.tick(21.0f, target) == Event::FINISHED);
   CHECK(runner.tick(21.0f, target) == Event::FINISHED);
-  CHECK(target == 20.0f);
+  CHECK(target == 21.0f);
   runner.reset();
   CHECK(runner.tick(21.0f, target) == Event::NONE);
 }
