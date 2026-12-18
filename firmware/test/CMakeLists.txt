@@ -19,6 +19,16 @@ set(DOCTEST_NO_INSTALL ON CACHE BOOL "" FORCE)
 set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(doctest)
 
+# The ArduinoJson release ESPHome's json component pins (esphome/components/json/__init__.py
+# for the ESPHome version in firmware/package.json), for json_contract.cpp.
+FetchContent_Declare(
+  ArduinoJson
+  URL https://github.com/bblanchon/ArduinoJson/archive/refs/tags/v7.4.3.tar.gz
+  URL_HASH SHA256=a2a8a277fc3cd0404499199bf1468682ea3688f354be0eaf6af8648366911257
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(ArduinoJson)
+
 set(COMPONENT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../components/kiln_api)
 
 add_executable(kiln_api_tests
@@ -26,11 +36,20 @@ add_executable(kiln_api_tests
   unit/schedule_runner_test.cpp
   simulation/firing_simulation_test.cpp
   regression/equivalence_test.cpp
+  contract/contract_test.cpp
   ${COMPONENT_DIR}/schedule_runner.cpp
+  ${COMPONENT_DIR}/json_contract.cpp
 )
 # tests include "support/..." from here, and component headers by name
 target_include_directories(kiln_api_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${COMPONENT_DIR})
-target_link_libraries(kiln_api_tests PRIVATE doctest::doctest)
+target_link_libraries(kiln_api_tests PRIVATE doctest::doctest ArduinoJson)
+target_compile_definitions(kiln_api_tests PRIVATE
+  # the options esphome/components/json/json_util.h sets before including ArduinoJson
+  ARDUINOJSON_ENABLE_STD_STRING=1
+  ARDUINOJSON_USE_LONG_LONG=1
+  # fixtures and JSON Schema the contract test reads
+  KILN_CONTRACT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../packages/contract"
+)
 if(MSVC)
   target_compile_options(kiln_api_tests PRIVATE /W4 /WX)
 else()

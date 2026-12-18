@@ -24,7 +24,7 @@ function fixtures(dir: string): [string, unknown][] {
 }
 
 // Each generated JSON Schema, compiled, so every fixture is also checked
-// against what non-TS consumers (the firmware check, #4) will use.
+// against what non-TS consumers (firmware/test/contract) use.
 const ajv = new Ajv({ allErrors: true });
 const jsonSchema = Object.fromEntries(
 	Object.entries(jsonSchemas()).map(([file, text]) => [

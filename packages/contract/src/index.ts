@@ -1,19 +1,21 @@
 // The JSON contract of the kiln_api HTTP API (firmware/components/kiln_api).
 //
-// The firmware is still written by hand against this: keep it in step with
-// KilnApi::get_state() and KilnApi::handle_schedule_request() in kiln_api.cpp.
+// The firmware is written by hand against this: keep it in step with
+// firmware/components/kiln_api/json_contract.cpp. firmware/test/contract checks
+// that against the fixtures and json-schema/, so a change on one side fails CI.
 // After changing a schema, run `pnpm --filter @esphome-kiln-controller/contract
 // generate` to refresh json-schema/.
 import { z } from "zod";
 
-// Limits enforced by handle_schedule_request.
+// Limits enforced by ScheduleRunner::validate_step() (schedule_runner.h).
 export const LIMITS = {
 	ramp: { min: 1, max: 9999 }, // °C per hour
 	target: { min: 1, max: 1400 }, // °C
 	hold: { min: 0, max: 43200 }, // minutes (30 days)
 } as const;
 
-// The `reason` strings handle_schedule_request sends back, byte for byte.
+// The `reason` strings the firmware sends back, byte for byte (json_contract.cpp
+// and schedule_runner.cpp).
 export const ERROR_REASONS = {
 	sensorNotReady: "temperature sensor not ready",
 	invalidBody: "invalid or missing JSON body",
@@ -78,7 +80,7 @@ export function scheduleRequestError(body: unknown): string | undefined {
 	return ScheduleRequest.safeParse(body).error?.issues[0]?.message;
 }
 
-// Response of GET /kiln/state, as built by KilnApi::get_state().
+// Response of GET /kiln/state, as built by write_state() in json_contract.cpp.
 // Strict: an unknown field is a contract change, not something to ignore.
 export const KilnState = z
 	.strictObject({

@@ -15,7 +15,8 @@ using esphome::kiln_api::ScheduleStep;
 using Event = ScheduleRunner::Event;
 
 // What KilnApi::handle_schedule_request() and update() do around the runner,
-// with the climate reduced to two floats. Keep it in step with kiln_api.cpp.
+// with the climate reduced to two floats. Keep it in step with kiln_api.cpp
+// and kiln_api_http.cpp.
 struct Kiln {
   ScheduleRunner runner;
   float current_temperature = 20.0f;
