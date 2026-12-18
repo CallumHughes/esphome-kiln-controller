@@ -9,6 +9,7 @@
 		Table,
 		Tooltip,
 	} from "@sveltestrap/sveltestrap";
+	import { onMount } from "svelte";
 	import { schedulePlot } from "../lib/schedule-plot";
 	import { connection_status, current_state, stored_logs } from "../lib/stores";
 	import uPlot from "../lib/u-plot.svelte";
@@ -46,6 +47,15 @@
 				)
 			: undefined
 	);
+
+	// The ETA can pass between polls or while a 304 keeps the same state.
+	let now = $state(Date.now());
+	onMount(() => {
+		const timer = setInterval(() => {
+			now = Date.now();
+		}, 1000);
+		return () => clearInterval(timer);
+	});
 </script>
 
 <style lang="css">
@@ -176,8 +186,14 @@
 					)}
 					{@const SvelteComponent = uPlot}
 					{#if !finished}
-						Estimated finish:
-						<time datetime={eta.toISOString()}>{eta.toLocaleString()}</time><br>
+						{#if now >= eta.getTime()}
+							<span>Firing is taking longer than estimated.</span><br>
+						{:else}
+							Estimated finish:
+							<time datetime={eta.toISOString()}
+								>{eta.toLocaleString()}</time
+							><br>
+						{/if}
 					{/if}
 					<SvelteComponent
 						data={plot.data}

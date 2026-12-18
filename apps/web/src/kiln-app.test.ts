@@ -166,6 +166,36 @@ test.each([
 	}
 );
 
+test("replaces a past ETA while the kiln is still running, even with cached state", async () => {
+	const eta = (cooling.started_at + 45_555) * 1000;
+	vi.setSystemTime(eta - 2000);
+	fetchState
+		.mockResolvedValueOnce(
+			Response.json(cooling, { headers: { ETag: '"cooling"' } })
+		)
+		.mockResolvedValueOnce(new Response(null, { status: 304 }))
+		.mockResolvedValueOnce(Response.json(finished));
+	render(App);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(screen.getByRole("time").getAttribute("datetime")).toBe(
+		new Date(eta).toISOString()
+	);
+
+	await vi.advanceTimersByTimeAsync(5000);
+	expect(screen.queryByRole("time")).toBeNull();
+	expect(
+		screen.getByText("Firing is taking longer than estimated.")
+	).toBeTruthy();
+	expect(screen.getByText("2 of 3 steps completed")).toBeTruthy();
+	expect(vi.mocked(Plot).mock.lastCall?.[1].progressMarker?.active).toBe(true);
+
+	await vi.advanceTimersByTimeAsync(5000);
+	expect(screen.getByText("Finished")).toBeTruthy();
+	expect(
+		screen.queryByText("Firing is taking longer than estimated.")
+	).toBeNull();
+});
+
 test("keeps step progress but omits chart and ETA without a synced start time", async () => {
 	fetchState.mockResolvedValueOnce(Response.json(unsynced));
 	render(App);

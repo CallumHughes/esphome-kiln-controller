@@ -1,3 +1,8 @@
+<script lang="ts" module>
+	// A start request survives navigation away from the editor.
+	let pending_upload = $state<string | null>(null);
+</script>
+
 <script lang="ts">
 	import type { ScheduleRequest } from "@esphome-kiln-controller/contract";
 	import {
@@ -86,15 +91,25 @@
 	let upload_modal_open = $state(false);
 	let upload_error = $state("");
 	function toggleUploadModalOpen() {
+		if (pending_upload !== null) {
+			return;
+		}
 		upload_error = "";
 		upload_modal_open = !upload_modal_open;
 	}
 	async function uploadSchedule() {
+		if (pending_upload !== null || !upload_modal_open || upload_error) {
+			return;
+		}
+		pending_upload = selected_schedule;
+		const controller = new AbortController();
+		const timeout = setTimeout(() => controller.abort(), 10_000);
 		try {
 			const response = await fetch(
 				import.meta.env.VITE_KILN_URL + "kiln/schedule",
 				{
 					method: "POST",
+					signal: controller.signal,
 					body: JSON.stringify({
 						name: selected_schedule,
 						schedule: $stored_schedules[selected_schedule],
@@ -112,6 +127,9 @@
 		} catch {
 			upload_error =
 				"Could not confirm whether the schedule started. Check Status before retrying.";
+		} finally {
+			clearTimeout(timeout);
+			pending_upload = null;
 		}
 	}
 
@@ -226,6 +244,7 @@
 		aria-label="Upload schedule"
 		class="float-end me-1"
 		color="warning"
+		disabled={pending_upload !== null}
 		id="btn-upload"
 		on:click={() => toggleUploadModalOpen()}
 		><Icon name="upload" /></Button
@@ -234,11 +253,18 @@
 
 	<Modal
 		body
-		header="Confirm upload schedule"
+		header={pending_upload === null
+			? "Confirm upload schedule"
+			: "Uploading schedule"}
 		isOpen={upload_modal_open}
-		toggle={toggleUploadModalOpen}
+		toggle={pending_upload === null ? toggleUploadModalOpen : undefined}
 	>
-		{#if upload_error}
+		{#if pending_upload !== null}
+			<div role="status">
+				Waiting for the kiln to confirm <code>{pending_upload}</code>…
+			</div>
+			<a href="#/status">View Status</a>
+		{:else if upload_error}
 			<div class="alert alert-danger" role="alert">{upload_error}</div>
 			<Button on:click={toggleUploadModalOpen}>Close</Button>
 		{:else}

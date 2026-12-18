@@ -3,7 +3,7 @@ import holdNegative from "@esphome-kiln-controller/contract/fixtures/schedule-er
 import rampZero from "@esphome-kiln-controller/contract/fixtures/schedule-error/ramp-zero.json";
 import targetTooHigh from "@esphome-kiln-controller/contract/fixtures/schedule-error/target-too-high.json";
 import bisque from "@esphome-kiln-controller/contract/fixtures/schedule-request/bisque.json";
-import { render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { get } from "svelte/store";
 import { beforeEach, expect, test, vi } from "vitest";
@@ -84,6 +84,83 @@ test("does not post a cancelled upload", async () => {
 	const user = await openUpload(bisque);
 	await user.click(button("Cancel"));
 	expect(upload).not.toHaveBeenCalled();
+});
+
+test("keeps a pending upload in its own dialog until the kiln responds", async () => {
+	const pending = Promise.withResolvers<Response>();
+	upload.mockReturnValueOnce(pending.promise);
+	const user = await openUpload(rampZero.request);
+	await user.dblClick(button("Confirm"));
+	await user.keyboard("{Escape}");
+	await user.click(screen.getByRole("dialog"));
+	expect(upload).toHaveBeenCalledTimes(1);
+	expect(screen.getByRole("status").textContent).toContain(
+		rampZero.request.name
+	);
+	expect(
+		screen.getByRole("link", { name: "View Status" }).getAttribute("href")
+	).toBe("#/status");
+	expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+	expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+	expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+	expect(button("Upload schedule").hasAttribute("disabled")).toBe(true);
+
+	pending.resolve(Response.json(rampZero.response, { status: 500 }));
+	expect((await screen.findByRole("alert")).textContent).toBe(
+		rampZero.response.reason
+	);
+	await user.click(screen.getByText("Close"));
+	await user.click(button("Upload schedule"));
+	expect(screen.queryByRole("alert")).toBeNull();
+	expect(button("Confirm")).toBeTruthy();
+});
+
+test("blocks a second upload after leaving and returning to the editor", async () => {
+	const pending = Promise.withResolvers<Response>();
+	upload.mockReturnValueOnce(pending.promise);
+	const user = userEvent.setup();
+	stored_schedules.set({ First: [[80, 600, 0]], Second: [[90, 700, 5]] });
+	const editor = render(Schedules);
+	await user.selectOptions(screen.getByRole("combobox"), "First");
+	await user.click(button("Upload schedule"));
+	await user.click(button("Confirm"));
+	editor.unmount();
+
+	render(Schedules);
+	await user.selectOptions(screen.getByRole("combobox"), "Second");
+	await user.click(button("Upload schedule"));
+	expect(screen.queryByRole("dialog")).toBeNull();
+	pending.resolve(Response.json({ status: "ok" }));
+	await waitFor(() =>
+		expect(button("Upload schedule").hasAttribute("disabled")).toBe(false)
+	);
+	await user.click(button("Upload schedule"));
+	expect(screen.getByRole("dialog").textContent).toContain("Second");
+	expect(upload).toHaveBeenCalledTimes(1);
+});
+
+test("times out a stalled upload without retrying the start command", async () => {
+	upload.mockImplementationOnce(
+		(_url, init) =>
+			new Promise((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () =>
+					reject(init.signal?.reason)
+				);
+			})
+	);
+	await openUpload(bisque);
+	vi.useFakeTimers();
+	try {
+		await fireEvent.click(button("Confirm"));
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(screen.getByRole("alert").textContent).toContain(
+			"Check Status before retrying"
+		);
+		expect(button("Upload schedule").hasAttribute("disabled")).toBe(false);
+		expect(upload).toHaveBeenCalledTimes(1);
+	} finally {
+		vi.useRealTimers();
+	}
 });
 
 test.each([rampZero, targetTooHigh, holdNegative, empty])(
