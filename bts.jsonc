@@ -19,11 +19,11 @@
     },
     "skills": {
       "scope": "project",
-      "agents": ["claude-code"],
+      "agents": ["universal", "claude-code"],
       "selections": [
         {
           "source": "honojs/skills",
-          "skills": [],
+          "skills": ["hono"],
         },
       ],
     },

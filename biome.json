@@ -30,7 +30,10 @@
 			"!**/convex/_generated",
 			"!firmware",
 			"!**/src/env.ts",
-			"!apps/web/index.html"
+			"!apps/web/index.html",
+			"!.agents",
+			"!.claude",
+			"!skills-lock.json"
 		]
 	},
 	"formatter": {

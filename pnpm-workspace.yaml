@@ -2,8 +2,17 @@ packages:
   - apps/*
   - packages/*
   - firmware
-allowBuilds:
-  esbuild: true
+
+# What dependencies may do. Review a package's skills before approving them:
+# they become instructions for coding agents working in this repo.
+permissions:
+  esbuild:
+    build: true
+  tsdown:
+    skills: [tsdown]
+  varlock:
+    skills: [varlock]
+
 catalog:
   zod: ^4.6.7
   typescript: ^6.0.3
