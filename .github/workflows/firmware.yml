@@ -1,0 +1,57 @@
+name: Firmware
+
+# Compiles the example device config against this checkout's kiln_api
+# component (compile:local), not the copy on GitHub main that
+# example_kiln_api.yml pulls. A separate workflow so its path filter skips it
+# for UI-only changes. The host tests in firmware/test run in ci.yml, through
+# `pnpm -r test`.
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - firmware/**
+      - "!firmware/test/**"
+      - "!firmware/**.md"
+      - .github/workflows/firmware.yml
+  pull_request:
+    paths:
+      - firmware/**
+      - "!firmware/test/**"
+      - "!firmware/**.md"
+      - .github/workflows/firmware.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: ESPHome compile (ESP32-S3, ESP-IDF)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: ESPHome version
+        id: esphome
+        # the version pinned in firmware/package.json's compile scripts
+        run: echo "version=$(grep -o 'esphome==[0-9.]*' firmware/package.json | head -1 | cut -d= -f3)" >> "$GITHUB_OUTPUT"
+      - name: Cache toolchains
+        # PlatformIO packages, and the ESP-IDF framework and Python env ESPHome
+        # installs. They depend on the ESPHome version, not on our code.
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/esphome
+          key: esphome-${{ runner.os }}-${{ steps.esphome.outputs.version }}
+      - name: Compile
+        run: pnpm firmware:compile:local
