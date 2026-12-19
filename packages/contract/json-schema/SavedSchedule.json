@@ -1,0 +1,54 @@
+{
+	"title": "SavedSchedule",
+	"$schema": "http://json-schema.org/draft-07/schema#",
+	"type": "object",
+	"properties": {
+		"id": {
+			"type": "string",
+			"minLength": 1
+		},
+		"revision": {
+			"type": "integer",
+			"minimum": 1,
+			"maximum": 4294967295
+		},
+		"name": {
+			"type": "string"
+		},
+		"schedule": {
+			"minItems": 1,
+			"maxItems": 40,
+			"type": "array",
+			"items": {
+				"type": "array",
+				"items": [
+					{
+						"type": "integer",
+						"minimum": 1,
+						"maximum": 9999
+					},
+					{
+						"type": "integer",
+						"minimum": 1,
+						"maximum": 1400
+					},
+					{
+						"type": "integer",
+						"minimum": 0,
+						"maximum": 43200
+					}
+				],
+				"additionalItems": false,
+				"minItems": 3,
+				"maxItems": 3
+			}
+		}
+	},
+	"required": [
+		"id",
+		"revision",
+		"name",
+		"schedule"
+	],
+	"additionalProperties": false
+}

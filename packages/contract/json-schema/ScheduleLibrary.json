@@ -1,0 +1,44 @@
+{
+	"title": "ScheduleLibrary",
+	"$schema": "http://json-schema.org/draft-07/schema#",
+	"type": "object",
+	"properties": {
+		"schedules": {
+			"maxItems": 20,
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {
+					"id": {
+						"type": "string",
+						"minLength": 1
+					},
+					"revision": {
+						"type": "integer",
+						"minimum": 1,
+						"maximum": 4294967295
+					},
+					"name": {
+						"type": "string"
+					},
+					"step_count": {
+						"type": "integer",
+						"minimum": 1,
+						"maximum": 40
+					}
+				},
+				"required": [
+					"id",
+					"revision",
+					"name",
+					"step_count"
+				],
+				"additionalProperties": false
+			}
+		}
+	},
+	"required": [
+		"schedules"
+	],
+	"additionalProperties": false
+}

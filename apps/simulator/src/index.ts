@@ -3,11 +3,15 @@ import { createApp } from "./app";
 import { startClock } from "./clock";
 import { ENV } from "./env.server";
 import { SimulatedKiln } from "./kiln";
+import { ScheduleLibrary } from "./library";
 
 const kiln = new SimulatedKiln();
 kiln.onLog((level, message) => console.log(`[${level}] ${message}`));
 
-const app = createApp(kiln);
+const library = new ScheduleLibrary(
+	process.argv.includes("--memory") ? undefined : "schedules.db.json"
+);
+const app = createApp(kiln, library);
 
 startClock(kiln, ENV.SIM_SPEED);
 

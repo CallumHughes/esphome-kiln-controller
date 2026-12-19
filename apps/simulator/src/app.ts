@@ -9,6 +9,7 @@
 import { ReadableStream, WritableStream } from "node:stream/web";
 import {
 	ERROR_REASONS,
+	LIBRARY_ERRORS,
 	ScheduleRequest,
 	scheduleRequestError,
 } from "@esphome-kiln-controller/contract";
@@ -18,6 +19,7 @@ import type { SSEMessage } from "hono/streaming";
 import { streamSSE } from "hono/streaming";
 import type { LogLevel, SimulatedKiln } from "./kiln";
 import { LOG_TAG } from "./kiln";
+import { ScheduleLibrary } from "./library";
 
 // largest schedule request body accepted, in bytes (exclusive)
 const MAX_BODY_SIZE = 4096;
@@ -56,7 +58,7 @@ function corsPreflight(c: Context) {
 	return c.body(null, 204);
 }
 
-const json = (c: Context, body: string, status: 200 | 400 | 409 | 422) =>
+const json = (c: Context, body: string, status: 200 | 400 | 404 | 409 | 422) =>
 	c.body(body, status, { "Content-Type": "application/json" });
 
 // web_server_idf hands the body to handleBody() for any content type except
@@ -72,7 +74,10 @@ function bodyDelivered(contentType: string | undefined): boolean {
 	);
 }
 
-export function createApp(kiln: SimulatedKiln): Hono {
+export function createApp(
+	kiln: SimulatedKiln,
+	library = new ScheduleLibrary()
+): Hono {
 	const app = new Hono();
 
 	app.use(async (c, next) => {
@@ -87,6 +92,55 @@ export function createApp(kiln: SimulatedKiln): Hono {
 		c.header("ETag", `"${kiln.stateEtag}"`);
 		return json(c, JSON.stringify(kiln.state()), 200);
 	});
+
+	// Same order as the firmware's library_request: busy, then storage, then
+	// the body. Any mode but OFF leaves the heater enabled, even idle at the
+	// setpoint.
+	const libraryWriteRefusal = () => {
+		if (kiln.runner.running || kiln.pendingModeChange || kiln.mode !== "OFF") {
+			return LIBRARY_ERRORS.busy;
+		}
+		return library.ready ? undefined : LIBRARY_ERRORS.storage;
+	};
+
+	const libraryRoute = async (c: Context, remove = false) => {
+		const id = c.req.param("id");
+		if (c.req.method === "OPTIONS") {
+			return corsPreflight(c);
+		}
+		c.header("Cache-Control", "no-store");
+		if (c.req.method === "GET" && !remove) {
+			const result = library.read(id);
+			return json(c, JSON.stringify(result.body), result.status);
+		}
+		if (c.req.method !== "POST") {
+			return methodNotAllowed(c);
+		}
+		const body = bodyDelivered(c.req.header("Content-Type"))
+			? await c.req.text()
+			: "";
+		const refusal = libraryWriteRefusal();
+		if (refusal) {
+			return json(c, errorResponse(refusal), 409);
+		}
+		if (body === "" || Buffer.byteLength(body) >= MAX_BODY_SIZE) {
+			return json(c, errorResponse(ERROR_REASONS.invalidBody), 400);
+		}
+		let input: unknown;
+		try {
+			input = JSON.parse(body);
+		} catch {
+			return json(c, errorResponse(ERROR_REASONS.invalidBody), 400);
+		}
+		const result = library.save(id, remove, input);
+		if (remove && result.status === 200) {
+			return json(c, OK_RESPONSE, 200);
+		}
+		return json(c, JSON.stringify(result.body), result.status);
+	};
+	app.all("/kiln/schedules", (c) => libraryRoute(c));
+	app.all("/kiln/schedules/:id", (c) => libraryRoute(c));
+	app.all("/kiln/schedules/:id/delete", (c) => libraryRoute(c, true));
 
 	app.all("/kiln/schedule", async (c) => {
 		if (c.req.method === "OPTIONS") {
@@ -175,7 +229,7 @@ export function createApp(kiln: SimulatedKiln): Hono {
 
 	app.get("/", (c) =>
 		c.text(
-			"Kiln simulator. The API is under /kiln/ (state, schedule, schedule/cancel) and logs are at /events."
+			"Kiln simulator. The API is under /kiln/ (state, schedules, schedule, schedule/cancel) and logs are at /events."
 		)
 	);
 

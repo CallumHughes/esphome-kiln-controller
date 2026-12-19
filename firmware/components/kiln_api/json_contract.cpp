@@ -90,5 +90,97 @@ std::optional<std::string> parse_schedule_request(JsonObject body, ScheduleReque
   return std::nullopt;
 }
 
+namespace {
+LibraryResponse library_error(LibraryResult result) {
+  switch (result) {
+    case LibraryResult::MISSING:
+      return {404, error_response("schedule not found")};
+    case LibraryResult::STALE:
+      return {409, error_response("schedule revision has changed")};
+    case LibraryResult::DUPLICATE:
+      return {409, error_response("schedule name already exists")};
+    case LibraryResult::FULL:
+      return {409, error_response("schedule library is full")};
+    default:
+      return {409, error_response("schedule storage unavailable")};
+  }
+}
+
+void write_entry(JsonObject obj, size_t slot, const SavedSchedule &entry, bool summary) {
+  obj["id"] = entry.id(slot);
+  obj["revision"] = entry.revision;
+  obj["name"] = entry.name;
+  if (summary)
+    obj["step_count"] = entry.steps.size();
+  else
+    obj["schedule"] = entry.steps;
+}
+
+std::optional<std::string> parse_entry(JsonObject obj, bool create, bool remove, SavedSchedule &entry) {
+  if (!create) {
+    JsonVariantConst revision = obj["revision"];
+    double value = revision.as<double>();
+    if (!revision.is<double>() || value < 1 || value > UINT32_MAX || std::trunc(value) != value)
+      return "a positive revision is required";
+    entry.revision = static_cast<uint32_t>(value);
+  }
+  if (remove)
+    return std::nullopt;
+  if (obj["name"].is<const char *>()) {
+    auto name = obj["name"].as<JsonString>();
+    entry.name.assign(name.c_str(), name.size());
+    if (!normalize_library_name(entry.name))
+      return "schedule name must contain 1 to 64 UTF-8 bytes after trimming";
+  }
+  ScheduleRequest parsed;
+  if (auto reason = parse_schedule_request(obj, parsed))
+    return reason;
+  if (parsed.steps.size() > LIBRARY_STEPS)
+    return "schedule must have at most 40 steps";
+  entry.steps = std::move(parsed.steps);
+  return std::nullopt;
+}
+}  // namespace
+
+LibraryResponse library_request(ScheduleLibrary &library, std::string_view id, bool remove,
+                                const std::string *body, bool busy) {
+  if (body && busy)
+    return {409, error_response("schedule library is read-only while firing")};
+  if (!library.ready())
+    return library_error(LibraryResult::STORAGE);
+  size_t slot = LIBRARY_CAPACITY;
+  if (body) {
+    JsonDocument input;
+    if (body->empty() || body->size() >= 4096 || deserializeJson(input, *body))
+      return {400, error_response(INVALID_BODY_REASON)};
+    SavedSchedule entry;
+    if (auto reason = parse_entry(input.as<JsonObject>(), id.empty(), remove, entry))
+      return {422, error_response(*reason)};
+    auto result = library.save(id, std::move(entry), slot);
+    if (result != LibraryResult::OK)
+      return library_error(result);
+    if (remove)
+      return {200, OK_RESPONSE};
+  } else if (!id.empty()) {
+    slot = library.find(id);
+  }
+  JsonDocument output;
+  if (!body && id.empty()) {
+    JsonArray list = output["schedules"].to<JsonArray>();
+    for (size_t i = 0; i < LIBRARY_CAPACITY; ++i)
+      if (library.entries()[i].active())
+        write_entry(list.add<JsonObject>(), i, library.entries()[i], true);
+  } else {
+    if (slot == LIBRARY_CAPACITY)
+      return library_error(LibraryResult::MISSING);
+    write_entry(output.to<JsonObject>(), slot, library.entries()[slot], false);
+  }
+  if (output.overflowed())
+    return library_error(LibraryResult::STORAGE);
+  std::string json;
+  serializeJson(output, json);
+  return {200, std::move(json)};
+}
+
 }  // namespace kiln_api
 }  // namespace esphome

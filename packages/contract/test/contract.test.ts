@@ -2,6 +2,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { Ajv } from "ajv";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
+import operations from "../fixtures/library/operations.json" with {
+	type: "json",
+};
 import { jsonSchemas } from "../scripts/json-schema.ts";
 import {
 	ERROR_REASONS,
@@ -11,6 +14,7 @@ import {
 	ScheduleRequest,
 	ScheduleResponse,
 	scheduleRequestError,
+	schemas,
 } from "../src/index.ts";
 
 const root = new URL("../", import.meta.url);
@@ -139,4 +143,26 @@ describe("json-schema/", () => {
 			generated
 		);
 	});
+});
+
+describe("library operations", () => {
+	it.each(operations)(
+		"validates $path ($status)",
+		({ path, request, status, response }) => {
+			const remove = path.endsWith("/delete");
+			const save = path ? "LibraryUpdateRequest" : "LibraryCreateRequest";
+			const input = remove ? "LibraryDeleteRequest" : save;
+			if (request && status !== 422) {
+				validateFixture(schemas[input], input, request);
+			}
+			const issue = request
+				? schemas[input].safeParse(request).error?.issues[0]?.message
+				: undefined;
+			expect(issue).toBe(status === 422 ? response.reason : undefined);
+			const read = request || path ? "SavedSchedule" : "ScheduleLibrary";
+			const success = remove ? "OkResponse" : read;
+			const output = status === 200 ? success : "ErrorResponse";
+			validateFixture(schemas[output], output, response);
+		}
+	);
 });

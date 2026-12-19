@@ -17,6 +17,7 @@
 
 #include "json_contract.h"
 #include "support/harness.h"
+#include "support/library_storage.h"
 
 namespace {
 
@@ -182,6 +183,10 @@ void check_schema(JsonVariantConst schema, JsonVariantConst value, const std::st
       }
       if (!ok)
         errors.push_back(path + ": " + to_json(value) + " is not of type " + to_json(arg));
+    } else if (key == "minLength") {
+      REQUIRE(arg.as<int>() == 1);
+      if (value.is<const char *>() && value.as<std::string>().empty())
+        errors.push_back(path + ": empty string");
     } else if (key == "minimum" || key == "maximum") {
       if (has_type(value, "number") && (key == "minimum" ? value.as<double>() < arg.as<double>()
                                                          : value.as<double>() > arg.as<double>()))
@@ -473,4 +478,28 @@ TEST_CASE("the response bodies match the response fixtures") {
   std::sort(expected.begin(), expected.end());
   // a new response fixture needs a firmware body to check against
   CHECK(fixtures("response") == expected);
+}
+
+TEST_CASE("library operations survive reboot and match the shared HTTP fixtures") {
+  MemoryStorage storage;
+  JsonDocument cases = load(CONTRACT_DIR / "fixtures/library/operations.json");
+  for (JsonObjectConst operation : cases.as<JsonArrayConst>()) {
+    ScheduleLibrary library(storage);
+    REQUIRE(library.load());
+    std::string path = operation["path"].as<std::string>();
+    CAPTURE(path);
+    auto end = path.find('/', 1);
+    std::string id = path.empty() ? "" : path.substr(1, end - 1);
+    const bool post = !operation["request"].isNull();
+    std::string body = to_json(operation["request"]);
+    auto response = library_request(library, id, end != std::string::npos, post ? &body : nullptr, false);
+    CAPTURE(response.body);
+    CHECK(response.status == operation["status"].as<int>());
+    auto doc = parse(response.body, path);
+    CHECK(json_diff(doc.as<JsonVariantConst>(), operation["response"]) == "");
+    if (doc["id"].is<const char *>() || doc["schedules"].is<JsonArrayConst>()) {
+      const char *schema = doc["id"].is<const char *>() ? "SavedSchedule" : "ScheduleLibrary";
+      CHECK(schema_errors(schema, doc.as<JsonVariantConst>()).empty());
+    }
+  }
 }

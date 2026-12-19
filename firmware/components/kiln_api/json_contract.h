@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "json_converters.h"
-#include "schedule_runner.h"
+#include "schedule_library.h"
 
 namespace esphome {
 namespace kiln_api {
@@ -59,6 +59,14 @@ struct ScheduleRequest {
 // reason rather than being truncated or read as 0. `body` is null when the JSON isn't an
 // object, as json::parse_json() passes it.
 std::optional<std::string> parse_schedule_request(JsonObject body, ScheduleRequest &out);
+
+struct LibraryResponse {
+  int status;
+  std::string body;
+};
+
+LibraryResponse library_request(ScheduleLibrary &library, std::string_view id, bool remove,
+                                const std::string *body, bool busy);
 
 }  // namespace kiln_api
 }  // namespace esphome
