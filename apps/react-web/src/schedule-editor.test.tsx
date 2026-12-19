@@ -429,3 +429,112 @@ test("refuses to create while the library is full", async () => {
 	).toBeDefined();
 	expect(button("Save schedule").disabled).toBe(true);
 });
+
+function selectCsv(text?: string) {
+	const files =
+		text === undefined ? [] : [{ text: () => Promise.resolve(text) }];
+	fireEvent.change(input("Schedule CSV file"), { target: { files } });
+}
+
+test("cancels, retries malformed CSV and corrects invalid steps before saving", async () => {
+	const kiln = fakeKiln();
+	renderApp("/new");
+	type("Schedule name", "Glaze");
+	press("Import CSV");
+	selectCsv();
+	expect(input("Schedule name").value).toBe("Glaze");
+	expect(writes(kiln)).toEqual([]);
+	type("CSV text", "100,600,0\n12,34");
+	press("Import steps");
+	await screen.findByText("Row 2 needs three columns: ramp, target, hold.");
+	expect(input("Step 1 Ramp (°C/h)").value).toBe("");
+	selectCsv("100,600,0\nslow,1500,");
+	await waitFor(() =>
+		expect(input("CSV text").value).toBe("100,600,0\nslow,1500,")
+	);
+	press("Import steps");
+	await screen.findByText("“slow” is invalid. Use 1 to 9999.");
+	await waitFor(() => expect(button("Import CSV").disabled).toBe(false));
+	expect(input("Step 2 Target (°C)").getAttribute("aria-invalid")).toBe("true");
+	expect(input("Step 2 Hold (min)").getAttribute("aria-invalid")).toBe("true");
+	press("Save schedule");
+	expect(writes(kiln)).toEqual([]);
+	type("Step 2 Ramp (°C/h)", "150");
+	type("Step 2 Target (°C)", "950");
+	type("Step 2 Hold (min)", "15");
+	press("Save schedule");
+	await screen.findByRole("heading", { name: "Glaze", level: 1 });
+	expect(writes(kiln)).toEqual([
+		{ url: "/kiln/schedules", body: { ...bisque, name: "Glaze" } },
+	]);
+	expect(screen.queryByRole("button", { name: "Import CSV" })).toBeNull();
+});
+
+test("pastes headerless steps and keeps them editable", async () => {
+	const kiln = fakeKiln();
+	renderApp("/new");
+	press("Import CSV");
+	type("CSV text", "100,600,0\n150,950,15");
+	selectCsv();
+	press("Import steps");
+	await screen.findByLabelText("Step 2 Target (°C)");
+	expect(input("Step 2 Target (°C)").value).toBe("950");
+	await waitFor(() =>
+		expect(document.activeElement).toBe(
+			screen.getByRole("heading", { name: "Steps", level: 2 })
+		)
+	);
+	expect(
+		screen.getByText("Imported 2 steps. Review before saving.")
+	).toBeTruthy();
+	expect(writes(kiln)).toEqual([]);
+});
+
+test("cancelling a pending read leaves the editor untouched", async () => {
+	fakeKiln();
+	renderApp("/new");
+	press("Import CSV");
+	const read = Promise.withResolvers<string>();
+	fireEvent.change(input("Schedule CSV file"), {
+		target: { files: [{ text: () => read.promise }] },
+	});
+	press("Cancel");
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	read.resolve("100,600,15");
+	await read.promise;
+	expect(input("Step 1 Ramp (°C/h)").value).toBe("");
+	press("Import CSV");
+	expect(input("CSV text").value).toBe("");
+	press("Cancel");
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("replaces edited and previously imported steps only on a successful import", async () => {
+	const kiln = fakeKiln();
+	renderApp("/new");
+	type("Schedule name", "Glaze");
+	type("Step 1 Ramp (°C/h)", "10");
+	press("Add step");
+	press("Import CSV");
+	type("CSV text", "100,600");
+	press("Import steps");
+	expect(input("Step 1 Ramp (°C/h)").value).toBe("10");
+	press("Cancel");
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(input("Step 1 Ramp (°C/h)").value).toBe("10");
+	press("Import CSV");
+	type("CSV text", "100,600,15");
+	press("Import steps");
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(screen.queryByLabelText("Step 2 Ramp (°C/h)")).toBeNull();
+	expect(input("Step 1 Hold (min)").value).toBe("15");
+	press("Import CSV");
+	type("CSV text", "200,900,0");
+	press("Import steps");
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(input("Step 1 Ramp (°C/h)").value).toBe("200");
+	expect(input("Step 1 Target (°C)").value).toBe("900");
+	expect(input("Step 1 Hold (min)").value).toBe("0");
+	expect(input("Schedule name").value).toBe("Glaze");
+	expect(writes(kiln)).toEqual([]);
+});

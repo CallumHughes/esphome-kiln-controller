@@ -44,8 +44,7 @@ Firmware changes are ESPHome C++ and are not covered by Biome or the TypeScript 
 Run `pnpm dev:react` and open [Status](http://localhost:5174/#/status).
 The React app polls the simulator every five seconds while Status is open.
 To monitor a device instead, set `KILN_DEVICE_URL` in `apps/react-web/.env.local`
-and restart the dev server. The Schedules page is a placeholder. Use the
-existing Svelte UI to manage schedules.
+and restart the dev server. The React Schedules page stores schedules on the kiln.
 
 Run `pnpm --filter react-web test` for component tests. Before the first
 browser test, run `pnpm --filter e2e exec playwright install chromium`.
@@ -53,6 +52,36 @@ browser test, run `pnpm --filter e2e exec playwright install chromium`.
 `apps/react-web/dist`. GitHub Pages continues to publish the Svelte build.
 Follow [the React migration](https://github.com/CallumHughes/esphome-kiln-controller/issues/34)
 for the rollout and feature backlog.
+
+#### Importing a schedule from CSV
+
+Choose **Import CSV** at any time while creating a schedule.
+Paste CSV into the text box or choose **Upload CSV file**
+to fill it from a UTF-8 file. Edit the text as needed, then choose **Import steps**.
+This replaces all current steps and preserves the schedule name.
+
+Use one step per line, up to 40 steps.
+The columns are ramp (1–9999 °C/h), target (1–1400 °C) and hold (0–43200 minutes).
+Use whole numbers and enter `0` for no hold.
+
+```csv
+ramp,target,hold
+100,600,15
+150,950,30
+100,1100,0
+```
+
+The header is optional. The same example without a header is
+
+```csv
+100,600,15
+150,950,30
+100,1100,0
+```
+
+Review the imported steps and correct any highlighted values before choosing
+**Save schedule**. The browser reads the file locally. Importing and saving
+never start a firing.
 
 ## Credits
 
