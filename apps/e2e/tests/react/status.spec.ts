@@ -16,7 +16,7 @@ test("navigates between Schedules and live simulator status", async ({
 	await expect(page.getByText("Connected", { exact: true })).toBeVisible();
 	await page.goBack();
 	await expect(
-		page.getByRole("link", { name: "View kiln status" })
+		page.getByRole("button", { name: "Create schedule" })
 	).toBeVisible();
 	await page.goto("/#/unknown");
 	await page.getByRole("link", { name: "Back to schedules" }).click();
