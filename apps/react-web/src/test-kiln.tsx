@@ -8,6 +8,7 @@ import { render } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import type { Mock } from "vitest";
 import { vi } from "vitest";
+import idle from "../../../packages/contract/fixtures/state/idle.json";
 import { routes } from "./app";
 
 // Test helpers shared by the schedule test files.
@@ -24,6 +25,7 @@ export interface FakeKiln {
 	entries: Map<string, SavedSchedule>;
 	fetch: Mock<typeof fetch>;
 	requests: string[];
+	temperature: number | null;
 }
 
 /** A kiln library in memory, with the API's revision and name rules. */
@@ -95,6 +97,7 @@ export function fakeKiln(
 
 	const kiln: FakeKiln = {
 		entries,
+		temperature: 20,
 		busy: false,
 		down: false,
 		requests: [],
@@ -104,6 +107,11 @@ export function fakeKiln(
 			kiln.requests.push(`${method} ${url}`);
 			if (kiln.down) {
 				return Promise.reject(new TypeError("Failed to fetch"));
+			}
+			if (url === "/kiln/state") {
+				return Promise.resolve(
+					Response.json({ ...idle, temperature: kiln.temperature })
+				);
 			}
 			const { id, remove } = LIBRARY_PATH.exec(url)?.groups ?? {};
 			if (method === "GET") {

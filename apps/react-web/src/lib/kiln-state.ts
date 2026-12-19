@@ -1,5 +1,6 @@
 import type { KilnState } from "@esphome-kiln-controller/contract";
 import { useQuery } from "@tanstack/react-query";
+import { useId } from "react";
 
 interface Reading {
 	etag: string | null;
@@ -64,4 +65,21 @@ export function useKilnState() {
 		refetchInterval: 5000,
 		networkMode: "always",
 	});
+}
+
+// Scope the reading to the page, so saving a revision can remount the form
+// without changing the starting point. Status keeps its own polling query.
+export function usePreviewTemperature() {
+	const page = useId();
+	const { data } = useQuery({
+		queryKey: ["preview-temperature", page],
+		queryFn: async ({ signal }) => {
+			const { state } = await readState(signal);
+			return Math.max(0, Math.round(state.temperature ?? 0));
+		},
+		staleTime: "static",
+		retry: false,
+		networkMode: "always",
+	});
+	return data ?? 0;
 }

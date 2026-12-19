@@ -210,6 +210,7 @@ test("keeps every edit when the kiln is busy, then saves on retry", async () => 
 	kiln.busy = true;
 	press("Save changes");
 	expect(await screen.findByText(FIRING)).toBeDefined();
+	expect(screen.getByText("Estimated duration · 16h 3m")).toBeDefined();
 	expect(input("Schedule name").value).toBe("Bisque slow");
 	expect(input("Step 2 Ramp (°C/h)").value).toBe("80");
 	expect(input("Step 3 Target (°C)").value).toBe("500");
@@ -537,4 +538,48 @@ test("replaces edited and previously imported steps only on a successful import"
 	expect(input("Step 1 Hold (min)").value).toBe("0");
 	expect(input("Schedule name").value).toBe("Glaze");
 	expect(writes(kiln)).toEqual([]);
+});
+
+test("previews the valid prefix even without a name and recovers after corrections", async () => {
+	const kiln = fakeKiln();
+	kiln.temperature = null;
+	renderApp("/new");
+	expect(
+		screen.getByText("Complete the first step to preview the schedule.")
+	).toBeDefined();
+	type("Step 1 Ramp (°C/h)", "100");
+	type("Step 1 Target (°C)", "200");
+	expect(await screen.findByText("Assuming 0 °C")).toBeDefined();
+	press("Add step");
+	press("Add step");
+	type("Step 3 Target (°C)", "100");
+	expect(screen.getByText("Subtotal · Step 1 · 2h 0m")).toBeDefined();
+	type("Step 2 Target (°C)", "300");
+	expect(screen.getByText("Estimated duration · 5h 0m")).toBeDefined();
+	type("Step 2 Hold (min)", "");
+	expect(screen.getByText("Subtotal · Step 1 · 2h 0m")).toBeDefined();
+	type("Step 1 Ramp (°C/h)", "0");
+	expect(screen.queryByRole("slider")).toBeNull();
+	expect(screen.queryByText("Subtotal · Step 1 · 2h 0m")).toBeNull();
+});
+
+test("uses one rounded reading across edits and saving a revision", async () => {
+	const kiln = fakeKiln([bisque]);
+	kiln.temperature = 19.8;
+	await openSchedule();
+	expect(await screen.findByText("Starting at 20 °C")).toBeDefined();
+	const slider = screen.getByRole("slider");
+	fireEvent.keyDown(slider, { key: "ArrowRight" });
+	expect(slider.getAttribute("aria-valuetext")).toBe(
+		"Step 1 · Ramp end · 5h 48m · 600 °C"
+	);
+	kiln.temperature = 300;
+	type("Step 1 Target (°C)", "620");
+	expect(screen.getByRole("slider").getAttribute("aria-valuenow")).toBe("0");
+	press("Save changes");
+	await screen.findByText("Saved to the kiln.");
+	expect(screen.getByText("Starting at 20 °C")).toBeDefined();
+	expect(
+		kiln.requests.filter((request) => request === "GET /kiln/state")
+	).toHaveLength(1);
 });

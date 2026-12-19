@@ -116,7 +116,7 @@ test("phone keyboard: numeric keypad, Next key and no overflow", async ({
 	);
 
 	// A schedule's page is full-screen, and once there's a change the Save bar
-	// is fixed to the bottom of the screen, wherever the page is scrolled.
+	// stays at the bottom of the screen, wherever the page is scrolled.
 	await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
 	await form.getByLabel(HOLD(2)).fill("20");
 	await form.getByLabel(HOLD(2)).blur();
@@ -141,14 +141,11 @@ test("phone keyboard: numeric keypad, Next key and no overflow", async ({
 	const saveTop = (await save.boundingBox())?.y ?? 0;
 	expect((addBox?.y ?? 0) + (addBox?.height ?? 0)).toBeLessThan(saveTop);
 
-	// While a field has focus (and the keyboard is up) the bar ends the form
-	// instead, as iOS leaves fixed elements floating above blank space.
-	const bar = save.locator("xpath=../..");
+	// Focus alone should never move the bar, even without a soft keyboard.
 	await form.getByLabel(RAMP(1)).tap();
-	await expect(bar).toHaveCSS("position", "static");
-	await expect(form).toHaveCSS("padding-bottom", "0px");
+	await expect(save).toBeInViewport({ ratio: 1 });
+	expect(await gapBelow()).toBeLessThan(40);
 	await form.getByLabel(RAMP(1)).blur();
-	await expect(bar).toHaveCSS("position", "fixed");
 
 	// Typing on the keypad and pressing Next moves through the values.
 	await form.getByLabel(RAMP(1)).fill("");
@@ -335,4 +332,89 @@ test("asks before leaving with unsaved edits", async ({
 	await expect(
 		page.getByRole("link", { name: "Schedules", exact: true })
 	).toHaveAttribute("aria-current", "page");
+});
+
+test("inspects schedule endpoints on a narrow phone or desktop", async ({
+	page,
+	isMobile,
+	scheduleLibrary: _library,
+}) => {
+	if (isMobile) {
+		await page.setViewportSize({ width: 375, height: 730 });
+	}
+	await page.route("**/kiln/state", (route) => route.fulfill({ status: 503 }));
+	const { id } = await saveBisque(page);
+	await page.goto(`/#/schedules/${id}`);
+	await expect(page.getByText("Assuming 0 °C")).toBeVisible();
+	await expect(page.getByText("Estimated duration · 8h 35m")).toBeVisible();
+	const chart = page.getByRole("slider", { name: "Schedule endpoints" });
+	await chart.scrollIntoViewIfNeeded();
+	const box = await chart.boundingBox();
+	if (!box) {
+		throw new Error("Missing preview");
+	}
+	const position = { x: box.width - 3, y: box.height / 2 };
+	if (isMobile) {
+		await chart.tap({ position });
+	} else {
+		await chart.hover({ position });
+	}
+	await expect(chart).toHaveAttribute(
+		"aria-valuetext",
+		"Step 2 · Hold end · 8h 35m · 950 °C"
+	);
+	await chart.press("ArrowLeft");
+	await expect(chart).toHaveAttribute(
+		"aria-valuetext",
+		"Step 2 · Ramp end · 8h 20m · 950 °C"
+	);
+	await chart.press("ArrowLeft");
+	await expect(
+		page.getByText("Step 1 · Ramp end · 6h 0m · 600 °C")
+	).toBeVisible();
+	await expect(chart).toHaveCSS("touch-action", "pan-y");
+	await page.getByLabel(TARGET(2)).fill("");
+	await expect(page.getByText("Subtotal · Step 1 · 6h 0m")).toBeVisible();
+	expect(
+		await page.evaluate(
+			() => document.documentElement.scrollWidth <= window.innerWidth
+		)
+	).toBe(true);
+});
+
+test("keeps the active field in view when a short ramp first appears", async ({
+	page,
+	scheduleLibrary: _library,
+}) => {
+	await page.setViewportSize({ width: 375, height: 550 });
+	await page.route("**/kiln/state", (route) => route.fulfill({ status: 503 }));
+	await page.goto("/#/new");
+	await page.getByLabel(RAMP(1)).fill("9999");
+	const target = page.getByLabel(TARGET(1));
+	await target.fill("1");
+	await expect(page.getByText("Estimated duration · <1s")).toBeVisible();
+	await expect(target).toBeFocused();
+	await expect(target).toBeInViewport({ ratio: 1 });
+	const chart = page.getByRole("slider", { name: "Schedule endpoints" });
+	await expect(chart.getByText("0.36s")).toBeVisible();
+});
+
+test("focusing a short mobile form keeps both actions at the bottom", async ({
+	page,
+	scheduleLibrary: _library,
+}) => {
+	await page.setViewportSize({ width: 390, height: 900 });
+	await page.goto("/#/new");
+	const save = page.getByRole("button", { name: "Save schedule" });
+	const cancel = page.getByRole("link", { name: "Cancel" });
+	const name = page.getByLabel("Schedule name");
+	await expect(save).toBeVisible();
+	const before = await save.boundingBox();
+	expect(before?.y).toBeGreaterThan(820);
+	await name.focus();
+	await expect(name).toBeFocused();
+	expect(await save.boundingBox()).toEqual(before);
+	expect((await cancel.boundingBox())?.y).toBe(before?.y);
+	await name.blur();
+	expect(await save.boundingBox()).toEqual(before);
 });

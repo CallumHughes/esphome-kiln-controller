@@ -9,12 +9,10 @@ import {
 } from "lucide-react";
 import type {
 	ChangeEvent,
-	CSSProperties,
 	FocusEvent,
 	FormEvent,
 	MouseEvent,
 	ReactNode,
-	RefObject,
 } from "react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -29,6 +27,7 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { advanceOnEnter, focusById, stopWheelStepping } from "@/lib/form-focus";
+import { usePreviewTemperature } from "@/lib/kiln-state";
 import type { StepField } from "@/lib/schedule-library";
 import {
 	isDuplicateName,
@@ -58,6 +57,7 @@ import {
 	touch,
 } from "./schedule-dialogs";
 import { ScheduleImport } from "./schedule-import";
+import { SchedulePreview } from "./schedule-preview";
 import { stepCount } from "./schedules";
 import { useUnsavedChanges } from "./unsaved-changes";
 
@@ -294,11 +294,8 @@ function firstInvalid(
 	}
 }
 
-/**
- * Pressing a Save bar button leaves focus where it is. Moving it off a field
- * would pin the bar to the bottom of the screen mid-tap, and the tap would
- * miss. Keyboard presses aren't affected.
- */
+// Keep the keyboard open until the tap completes so its dismissal cannot
+// move the button between pointer down and click.
 const keepFocus = (event: MouseEvent) => event.preventDefault();
 
 function CancelButton({
@@ -341,25 +338,8 @@ function CancelButton({
  * replaces what the user typed. Remount it (with a new key) to load another
  * revision.
  */
-/** The element's rendered height in pixels, kept up to date while shown. */
-function useHeight(ref: RefObject<HTMLElement | null>, shown: boolean) {
-	const [height, setHeight] = useState(0);
-	useEffect(() => {
-		const element = ref.current;
-		if (!(shown && element)) {
-			setHeight(0);
-			return;
-		}
-		const observer = new ResizeObserver(() =>
-			setHeight(element.getBoundingClientRect().height)
-		);
-		observer.observe(element);
-		return () => observer.disconnect();
-	}, [ref, shown]);
-	return height;
-}
-
 export function ScheduleEditor({
+	startTemperature,
 	alert,
 	initialName,
 	initialSteps,
@@ -374,6 +354,7 @@ export function ScheduleEditor({
 }: {
 	/** Shown instead of the generic request error, such as a stale revision. */
 	alert?: ReactNode;
+	startTemperature: number;
 	initialName: string;
 	initialSteps: () => DraftStep[];
 	loadingLatest?: boolean;
@@ -506,7 +487,7 @@ export function ScheduleEditor({
 	const nameId = `${idPrefix}-name`;
 	const feedback = useRef<HTMLDivElement>(null);
 	const showSaveBar = mode === "create" || dirty || pending;
-	const saveBarHeight = useHeight(feedback, showSaveBar);
+
 	useEffect(() => {
 		if (isDuplicateName(mutation.error)) {
 			focusById(nameId);
@@ -549,11 +530,9 @@ export function ScheduleEditor({
 	return (
 		<form
 			aria-label="Schedule"
-			className="group/schedule grid gap-6 pb-(--save-bar) has-[input:focus]:pb-0 sm:pb-0"
+			className="flex min-w-0 grow flex-col gap-6 sm:grid"
 			noValidate
 			onSubmit={submit}
-			// On a phone the Save bar is fixed over the page: leave room for it.
-			style={{ "--save-bar": `${saveBarHeight}px` } as CSSProperties}
 		>
 			{mode === "create" ? (
 				<NewScheduleHeader
@@ -572,7 +551,10 @@ export function ScheduleEditor({
 					</AlertTitle>
 				</Alert>
 			) : null}
-			<FieldSet className="min-w-0 gap-6" disabled={pending}>
+			<FieldSet
+				className="min-w-0 gap-6 last:pb-8 sm:last:pb-0"
+				disabled={pending}
+			>
 				<NameField
 					advance
 					error={shown(nameId) ? nameMessage : undefined}
@@ -580,6 +562,11 @@ export function ScheduleEditor({
 					onBlur={markTouched}
 					onChange={onNameChange}
 					value={name}
+				/>
+				<SchedulePreview
+					errors={errors.steps}
+					startTemperature={startTemperature}
+					steps={steps}
 				/>
 				<section aria-labelledby={`${idPrefix}-steps`} className="grid gap-3">
 					<div className="flex items-baseline justify-between gap-2">
@@ -642,11 +629,10 @@ export function ScheduleEditor({
 				</section>
 			</FieldSet>
 			{showSaveBar ? (
-				// Fixed to the bottom on a phone, except while a field has focus: iOS
-				// keeps fixed elements on the page behind the keyboard, so a fixed bar
-				// floats mid-screen over blank space. The bar then ends the form.
+				// Keep the bar in the form so it can scroll above a phone keyboard.
+				// Auto margin pins it to the bottom even when the form is short.
 				<div
-					className="bg-background fixed inset-x-0 bottom-0 z-10 grid gap-3 border-t px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] outline-none group-has-[input:focus]/schedule:static group-has-[input:focus]/schedule:border-0 group-has-[input:focus]/schedule:p-0 sm:static sm:border-0 sm:p-0"
+					className="bg-background sticky bottom-0 z-10 -mx-5 mt-auto grid gap-3 border-t px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] outline-none sm:static sm:m-0 sm:border-0 sm:p-0"
 					ref={feedback}
 					tabIndex={-1}
 				>
@@ -682,7 +668,7 @@ export function BackLink({
 		<Link
 			className={buttonVariants({
 				variant: "ghost",
-				className: `${touch} -ml-2.5 justify-self-start`,
+				className: `${touch} -ml-2.5 self-start justify-self-start`,
 			})}
 			to={to}
 		>
@@ -732,6 +718,7 @@ const firstStep = () => [blankStep()];
 const schedulePath = (id: string) => `/schedules/${encodeURIComponent(id)}`;
 
 export function NewSchedule() {
+	const startTemperature = usePreviewTemperature();
 	const navigate = useNavigate();
 	const library = useScheduleLibrary();
 	const create = useCreateSchedule();
@@ -760,6 +747,7 @@ export function NewSchedule() {
 				onDirtyChange={setDirty}
 				onSave={save}
 				saveDisabled={full}
+				startTemperature={startTemperature}
 				submitLabel="Save schedule"
 			/>
 			{dialog}

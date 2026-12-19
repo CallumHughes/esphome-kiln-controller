@@ -16,6 +16,7 @@ import {
 	EmptyTitle,
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
+import { usePreviewTemperature } from "@/lib/kiln-state";
 import {
 	LIBRARY_LIMITS,
 	LIBRARY_REASONS,
@@ -121,6 +122,7 @@ export function ScheduleDetail() {
 
 /** A saved schedule, shown as the form that edits it. */
 function SchedulePage({ id }: { id: string }) {
+	const startTemperature = usePreviewTemperature();
 	const navigate = useNavigate();
 	const { data, error, isError, isFetching, refetch } = useSavedSchedule(id);
 	const full =
@@ -277,6 +279,7 @@ function SchedulePage({ id }: { id: string }) {
 						onDirtyChange={setDirty}
 						onSave={save}
 						ownId={base.id}
+						startTemperature={startTemperature}
 						submitLabel="Save changes"
 					/>
 					{action ? (
