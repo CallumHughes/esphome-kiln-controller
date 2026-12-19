@@ -1,3 +1,5 @@
+import { LIBRARY_LIMITS } from "@esphome-kiln-controller/contract";
+import type { Locator } from "@playwright/test";
 import { expect, test } from "../fixtures";
 
 // The scheduleLibrary fixture empties the library before and after each test.
@@ -43,6 +45,15 @@ test("creates, renames, duplicates and deletes saved schedules", async ({
 	).toBeVisible();
 	await expect(page.getByText("Hold 15 min")).toBeVisible();
 
+	// Going back from the copy must not retarget its confirmation to the original.
+	await page.getByRole("button", { name: "Delete" }).click();
+	await expect(page.getByRole("alertdialog")).toBeVisible();
+	await page.goBack();
+	await expect(page.getByRole("alertdialog")).toHaveCount(0);
+	await expect(
+		page.getByRole("heading", { name: "Bisque 04", level: 1, exact: true })
+	).toBeVisible();
+
 	await page.getByRole("link", { name: "All schedules" }).click();
 	const list = page.getByRole("list", { name: "Saved schedules" });
 	await expect(list.getByRole("listitem")).toHaveCount(2);
@@ -76,6 +87,39 @@ test("creates, renames, duplicates and deletes saved schedules", async ({
 			() => document.documentElement.scrollWidth <= window.innerWidth
 		)
 	).toBe(true);
+});
+
+async function expectDialogFits(dialog: Locator) {
+	await expect(dialog).toBeVisible();
+	expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+		true
+	);
+	await expect(dialog.getByRole("button", { name: "Cancel" })).toBeInViewport({
+		ratio: 1,
+	});
+}
+
+test("long unbroken names fit in each schedule dialog", async ({
+	page,
+	request,
+	scheduleLibrary: _library,
+}) => {
+	const name = "W".repeat(LIBRARY_LIMITS.nameBytes);
+	const response = await request.post("/kiln/schedules", {
+		data: { name, schedule: [[100, 950, 15]] },
+	});
+	expect(response.ok()).toBe(true);
+	await page.goto("/#/");
+	await page.getByRole("link", { name }).click();
+	const dialog = page.getByRole("dialog");
+	await page.getByRole("button", { name: "Rename" }).click();
+	await expectDialogFits(dialog);
+	await dialog.getByRole("button", { name: "Cancel" }).click();
+	await page.getByRole("button", { name: "Duplicate" }).click();
+	await expectDialogFits(dialog);
+	await dialog.getByRole("button", { name: "Cancel" }).click();
+	await page.getByRole("button", { name: "Delete" }).click();
+	await expectDialogFits(page.getByRole("alertdialog"));
 });
 
 test("saved schedules survive clearing browser data and appear in another browser", async ({

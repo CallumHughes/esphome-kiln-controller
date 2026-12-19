@@ -6,6 +6,7 @@ import type {
 } from "@esphome-kiln-controller/contract";
 import type { QueryClient } from "@tanstack/react-query";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 
 export type ScheduleSummary = ScheduleLibrary["schedules"][number];
 
@@ -186,24 +187,30 @@ export function useSavedSchedule(id: string) {
 	});
 }
 
-// The steps of the revision the user saw. A different revision means someone
-// changed it elsewhere, so report it as the device would rather than save
-// over their change.
-async function stepsAt(client: QueryClient, id: string, revision?: number) {
-	const cached = client.getQueryData<SavedSchedule>(scheduleKey(id));
-	if (cached && (revision === undefined || cached.revision === revision)) {
-		return cached;
+// Read directly inside the mutation so a browser reporting offline can't
+// queue a write for reconnect. Closing the form cancels this read only.
+function useScheduleSteps() {
+	const pending = useRef<AbortController | null>(null);
+	const [isReading, setReading] = useState(false);
+	useEffect(() => () => pending.current?.abort(), []);
+
+	async function stepsAt(id: string, revision: number) {
+		const controller = new AbortController();
+		pending.current = controller;
+		setReading(true);
+		try {
+			const latest = await readSchedule(id, controller.signal);
+			controller.signal.throwIfAborted();
+			if (latest.revision !== revision) {
+				throw new LibraryError(409, LIBRARY_REASONS.stale);
+			}
+			return latest.schedule;
+		} finally {
+			pending.current = null;
+			setReading(false);
+		}
 	}
-	const latest = await client.fetchQuery({
-		queryKey: scheduleKey(id),
-		queryFn: ({ signal }) => readSchedule(id, signal),
-		staleTime: 0,
-		retry: false,
-	});
-	if (revision !== undefined && latest.revision !== revision) {
-		throw new LibraryError(409, LIBRARY_REASONS.stale);
-	}
-	return latest;
+	return { isReading, stepsAt };
 }
 
 function refreshAfter(client: QueryClient, error: unknown, id?: string) {
@@ -224,16 +231,17 @@ function saved(client: QueryClient, schedule: SavedSchedule) {
 }
 
 export type CreateInput =
-	LibraryCreateRequest | { name: string; copyOf: string };
+	LibraryCreateRequest | { name: string; copyOf: string; revision: number };
 
 /** Saves a new schedule, or a copy of a saved one under a new name. */
 export function useCreateSchedule() {
 	const client = useQueryClient();
-	return useMutation({
+	const { isReading, stepsAt } = useScheduleSteps();
+	const mutation = useMutation({
 		mutationFn: async (input: CreateInput) => {
 			const schedule =
 				"copyOf" in input
-					? (await stepsAt(client, input.copyOf)).schedule
+					? await stepsAt(input.copyOf, input.revision)
 					: input.schedule;
 			return checkedSave("", { name: input.name, schedule });
 		},
@@ -242,28 +250,31 @@ export function useCreateSchedule() {
 			refreshAfter(client, error, "copyOf" in input ? input.copyOf : undefined),
 		networkMode: "always",
 	});
+	return { ...mutation, isReading };
 }
 
 /** Renames the revision the user saw, keeping its steps. */
 export function useRenameSchedule() {
 	const client = useQueryClient();
-	return useMutation({
+	const { isReading, stepsAt } = useScheduleSteps();
+	const mutation = useMutation({
 		mutationFn: async (input: {
 			id: string;
 			revision: number;
 			name: string;
 		}) => {
-			const current = await stepsAt(client, input.id, input.revision);
+			const schedule = await stepsAt(input.id, input.revision);
 			return checkedSave(path(input.id), {
 				revision: input.revision,
 				name: input.name,
-				schedule: current.schedule,
+				schedule,
 			});
 		},
 		onSuccess: (schedule) => saved(client, schedule),
 		onError: (error, input) => refreshAfter(client, error, input.id),
 		networkMode: "always",
 	});
+	return { ...mutation, isReading };
 }
 
 export function useDeleteSchedule() {
@@ -362,7 +373,7 @@ export function describeError(error: unknown) {
 		case LIBRARY_REASONS.busy:
 			return "The kiln is firing or heating, so saved schedules can't be changed. Try again when the kiln is off.";
 		case LIBRARY_REASONS.stale:
-			return "This schedule was changed in another browser. The latest version has been loaded. Check it and try again.";
+			return "This schedule was changed in another browser. Close this dialog and check the latest version before trying again.";
 		case LIBRARY_REASONS.missing:
 			return "This schedule was deleted in another browser.";
 		case LIBRARY_REASONS.full:

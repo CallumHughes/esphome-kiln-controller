@@ -116,11 +116,13 @@ function ScheduleItem({
 					</ActionItem>
 				</DropdownMenuContent>
 			</DropdownMenu>
-			<ScheduleActionDialogs
-				action={action}
-				onClose={close}
-				schedule={schedule}
-			/>
+			{action ? (
+				<ScheduleActionDialogs
+					action={action}
+					onClose={close}
+					schedule={schedule}
+				/>
+			) : null}
 		</li>
 	);
 }

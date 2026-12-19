@@ -3,7 +3,11 @@ import type {
 	ScheduleStep,
 } from "@esphome-kiln-controller/contract";
 import { LIBRARY_ERRORS } from "@esphome-kiln-controller/contract";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	onlineManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import {
 	act,
 	cleanup,
@@ -28,6 +32,7 @@ const BISQUE = /Bisque/u;
 const STEP_RANGE = /Enter a whole number from 1 to/u;
 const FIRING = /The kiln is firing or heating/u;
 const CHANGED = /changed in another browser/u;
+const UNREACHABLE = /Could not reach the kiln/u;
 
 const error = (status: number, reason: string) =>
 	Response.json({ status: "error", reason }, { status });
@@ -286,14 +291,132 @@ test("refuses to overwrite a change made in another browser", async () => {
 	const saved = kiln.entries.get("1-1") as SavedSchedule;
 	kiln.entries.set("1-1", { ...saved, revision: 2, name: "Their bisque" });
 	openMenu("Bisque", "Rename");
+	// Wait for the form's library refetch to finish before submitting.
+	await screen.findByText("Their bisque");
 	type("Name", "My bisque");
 	press("Rename");
 	expect(await within(dialog()).findByText(CHANGED)).toBeDefined();
 	expect(kiln.entries.get("1-1")?.name).toBe("Their bisque");
-	expect(await screen.findByText("Their bisque")).toBeDefined();
 	expect(kiln.requests.filter((request) => request.startsWith("POST"))).toEqual(
 		[]
 	);
+});
+
+test("a refresh cannot change which revision is confirmed for deletion", async () => {
+	const kiln = fakeKiln([bisque]);
+	const client = renderApp("/schedules/1-1");
+	fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+	const alert = await screen.findByRole("alertdialog");
+	const updated = { ...bisque, id: "1-1", revision: 2, name: "New name" };
+	kiln.entries.set(updated.id, updated);
+	await act(() => client.refetchQueries());
+	await screen.findByText(updated.name);
+	expect(within(alert).getByText("Delete “Bisque”?")).toBeDefined();
+	fireEvent.click(
+		within(alert).getByRole("button", { name: "Delete schedule" })
+	);
+	expect(await within(alert).findByText(CHANGED)).toBeDefined();
+	expect(kiln.entries.get(updated.id)).toEqual(updated);
+	fireEvent.click(within(alert).getByRole("button", { name: "Cancel" }));
+	fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+	expect(await screen.findByText("Delete “New name”?")).toBeDefined();
+});
+
+test("duplicates the revision listed even when older steps are cached", async () => {
+	const kiln = fakeKiln([bisque]);
+	renderApp("/schedules/1-1");
+	await screen.findByText("2 steps");
+	const updated: SavedSchedule = {
+		id: "1-1",
+		revision: 2,
+		name: "Bisque",
+		schedule: [[200, 1100, 20]],
+	};
+	kiln.entries.set(updated.id, updated);
+	fireEvent.click(screen.getByRole("link", { name: "All schedules" }));
+	await screen.findByText("1 step");
+	openMenu("Bisque", "Duplicate");
+	press("Duplicate");
+	await screen.findByText("Bisque copy");
+	expect(kiln.entries.get("2-1")?.schedule).toEqual(updated.schedule);
+});
+
+test("refuses to duplicate a source changed while the dialog was open", async () => {
+	const kiln = fakeKiln([bisque]);
+	const client = renderApp("/schedules/1-1");
+	fireEvent.click(await screen.findByRole("button", { name: "Duplicate" }));
+	kiln.entries.set("1-1", {
+		...bisque,
+		id: "1-1",
+		revision: 2,
+		name: "Edited",
+	});
+	await act(() => client.refetchQueries());
+	await screen.findByText("Edited");
+	press("Duplicate");
+	expect(await within(dialog()).findByText(CHANGED)).toBeDefined();
+	expect(kiln.entries.size).toBe(1);
+});
+
+test("an offline rename fails without queuing a write on reconnect", async () => {
+	const kiln = fakeKiln([bisque]);
+	const client = renderApp();
+	await screen.findByText("Bisque");
+	openMenu("Bisque", "Rename");
+	type("Name", "Offline edit");
+	onlineManager.setOnline(false);
+	try {
+		kiln.down = true;
+		press("Rename");
+		await within(dialog()).findByText(UNREACHABLE);
+		press("Cancel");
+	} finally {
+		kiln.down = false;
+		onlineManager.setOnline(true);
+	}
+	await waitFor(() => expect(client.isMutating()).toBe(0));
+	expect(kiln.requests.filter((request) => request.startsWith("POST"))).toEqual(
+		[]
+	);
+});
+
+test("cancelling during a slow read prevents a later rename", async () => {
+	const kiln = fakeKiln([bisque]);
+	const client = renderApp();
+	await screen.findByText("Bisque");
+	openMenu("Bisque", "Rename");
+	type("Name", "Cancelled edit");
+	const read = Promise.withResolvers<Response>();
+	kiln.fetch.mockReturnValueOnce(read.promise);
+	press("Rename");
+	await within(dialog()).findByText("Checking…");
+	press("Cancel");
+	read.resolve(Response.json(kiln.entries.get("1-1")));
+	await waitFor(() => expect(client.isMutating()).toBe(0));
+	expect(kiln.requests.filter((request) => request.startsWith("POST"))).toEqual(
+		[]
+	);
+});
+
+test("stops offering cancellation once a rename has been sent", async () => {
+	const kiln = fakeKiln([bisque]);
+	renderApp();
+	await screen.findByText("Bisque");
+	openMenu("Bisque", "Rename");
+	type("Name", "New name");
+	const write = Promise.withResolvers<Response>();
+	kiln.fetch
+		.mockResolvedValueOnce(Response.json(kiln.entries.get("1-1")))
+		.mockReturnValueOnce(write.promise);
+	press("Rename");
+	await within(dialog()).findByText("Saving…");
+	expect(
+		within(dialog()).getByRole("button", { name: "Cancel" })
+	).toHaveProperty("disabled", true);
+	write.resolve(error(409, LIBRARY_ERRORS.busy));
+	await within(dialog()).findByText(FIRING);
+	press("Cancel");
+	expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("reports a duplicate name from the kiln", async () => {

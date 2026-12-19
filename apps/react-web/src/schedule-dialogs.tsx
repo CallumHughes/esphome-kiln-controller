@@ -228,6 +228,7 @@ function FormDialog({
 	onSubmit,
 	open,
 	pending,
+	reading = false,
 	submit,
 	title,
 }: DialogProps & {
@@ -236,10 +237,13 @@ function FormDialog({
 	error: unknown;
 	onSubmit: () => void;
 	pending: boolean;
+	reading?: boolean;
 	submit: string;
 	title: string;
 }) {
-	const label = pending ? "Saving…" : submit;
+	const writing = pending && !reading;
+	const pendingLabel = reading ? "Checking…" : "Saving…";
+	const label = pending ? pendingLabel : submit;
 	const handleSubmit = useCallback(
 		(event: FormEvent) => {
 			event.preventDefault();
@@ -250,17 +254,23 @@ function FormDialog({
 		[onSubmit, pending]
 	);
 	return (
-		<Dialog onOpenChange={onOpenChange} open={open}>
-			<DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
-				<form className="grid gap-4" noValidate onSubmit={handleSubmit}>
+		<Dialog onOpenChange={writing ? undefined : onOpenChange} open={open}>
+			<DialogContent
+				className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+				showCloseButton={!writing}
+			>
+				<form className="grid min-w-0 gap-4" noValidate onSubmit={handleSubmit}>
 					<DialogHeader>
 						<DialogTitle>{title}</DialogTitle>
-						<DialogDescription>{description}</DialogDescription>
+						<DialogDescription className="wrap-anywhere">
+							{description}
+						</DialogDescription>
 					</DialogHeader>
 					<FieldGroup>{children}</FieldGroup>
 					<RequestError error={error} />
 					<DialogFooter>
 						<DialogClose
+							disabled={writing}
 							render={<Button className={touch} variant="outline" />}
 						>
 							Cancel
@@ -387,6 +397,7 @@ function RenameForm({
 			onSubmit={submit}
 			open={open}
 			pending={rename.isPending}
+			reading={rename.isReading}
 			submit="Rename"
 			title="Rename schedule"
 		>
@@ -422,7 +433,7 @@ function DuplicateForm({
 			return;
 		}
 		mutate(
-			{ name: name.trim(), copyOf: schedule.id },
+			{ name: name.trim(), copyOf: schedule.id, revision: schedule.revision },
 			{
 				onSuccess: (saved) => {
 					onOpenChange(false);
@@ -430,7 +441,7 @@ function DuplicateForm({
 				},
 			}
 		);
-	}, [error, mutate, name, onDuplicated, onOpenChange, schedule.id]);
+	}, [error, mutate, name, onDuplicated, onOpenChange, schedule]);
 	return (
 		<FormDialog
 			description={`Save a copy of “${schedule.name}” with its steps.`}
@@ -439,6 +450,7 @@ function DuplicateForm({
 			onSubmit={submit}
 			open={open}
 			pending={create.isPending}
+			reading={create.isReading}
 			submit="Duplicate"
 			title="Duplicate schedule"
 		>
@@ -459,16 +471,7 @@ function DeleteDialog({
 	schedule,
 }: DialogProps & { onDeleted?: () => void; schedule: ScheduleSummary }) {
 	const remove = useDeleteSchedule();
-	const { mutate, reset } = remove;
-	const changeOpen = useCallback(
-		(next: boolean) => {
-			onOpenChange(next);
-			if (!next) {
-				reset();
-			}
-		},
-		[onOpenChange, reset]
-	);
+	const { mutate } = remove;
 	const confirm = useCallback(
 		() =>
 			mutate(
@@ -483,10 +486,15 @@ function DeleteDialog({
 		[mutate, onDeleted, onOpenChange, schedule.id, schedule.revision]
 	);
 	return (
-		<AlertDialog onOpenChange={changeOpen} open={open}>
-			<AlertDialogContent>
-				<AlertDialogHeader>
-					<AlertDialogTitle>Delete “{schedule.name}”?</AlertDialogTitle>
+		<AlertDialog
+			onOpenChange={remove.isPending ? undefined : onOpenChange}
+			open={open}
+		>
+			<AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+				<AlertDialogHeader className="min-w-0">
+					<AlertDialogTitle className="wrap-anywhere">
+						Delete “{schedule.name}”?
+					</AlertDialogTitle>
 					<AlertDialogDescription>
 						This removes it from the kiln for every browser. You can't undo
 						this.
@@ -494,7 +502,9 @@ function DeleteDialog({
 				</AlertDialogHeader>
 				<RequestError error={remove.error} />
 				<AlertDialogFooter>
-					<AlertDialogCancel className={touch}>Cancel</AlertDialogCancel>
+					<AlertDialogCancel className={touch} disabled={remove.isPending}>
+						Cancel
+					</AlertDialogCancel>
 					<Button
 						className={touch}
 						disabled={remove.isPending}
@@ -517,14 +527,17 @@ export function ScheduleActionDialogs({
 	onClose,
 	onDeleted,
 	onDuplicated,
-	schedule,
+	schedule: initialSchedule,
 }: {
-	action: ScheduleAction | null;
+	action: ScheduleAction;
 	onClose: () => void;
 	onDeleted?: () => void;
 	onDuplicated?: (id: string) => void;
 	schedule: ScheduleSummary;
 }) {
+	// Each opening gets a new snapshot. A refetch must never silently
+	// change the name or revision that the user is acting on.
+	const [schedule] = useState(initialSchedule);
 	const onOpenChange = useCallback(
 		(open: boolean) => {
 			if (!open) {
@@ -533,25 +546,12 @@ export function ScheduleActionDialogs({
 		},
 		[onClose]
 	);
-	return (
-		<>
-			{action === "rename" ? (
-				<RenameForm onOpenChange={onOpenChange} open schedule={schedule} />
-			) : null}
-			{action === "duplicate" ? (
-				<DuplicateForm
-					onDuplicated={onDuplicated}
-					onOpenChange={onOpenChange}
-					open
-					schedule={schedule}
-				/>
-			) : null}
-			<DeleteDialog
-				onDeleted={onDeleted}
-				onOpenChange={onOpenChange}
-				open={action === "delete"}
-				schedule={schedule}
-			/>
-		</>
-	);
+	const props = { onOpenChange, open: true, schedule };
+	if (action === "delete") {
+		return <DeleteDialog {...props} onDeleted={onDeleted} />;
+	}
+	if (action === "duplicate") {
+		return <DuplicateForm {...props} onDuplicated={onDuplicated} />;
+	}
+	return <RenameForm {...props} />;
 }

@@ -96,6 +96,10 @@ function Steps({ schedule }: { schedule: SavedSchedule["schedule"] }) {
 
 export function ScheduleDetail() {
 	const id = useParams().id ?? "";
+	return <SchedulePage id={id} key={id} />;
+}
+
+function SchedulePage({ id }: { id: string }) {
 	const navigate = useNavigate();
 	const { data, error, isError, isFetching, refetch } = useSavedSchedule(id);
 	const full =
@@ -168,18 +172,20 @@ export function ScheduleDetail() {
 						</ActionButton>
 					</div>
 					<Steps schedule={data.schedule} />
-					<ScheduleActionDialogs
-						action={action}
-						onClose={close}
-						onDeleted={leave}
-						onDuplicated={openCopy}
-						schedule={{
-							id: data.id,
-							revision: data.revision,
-							name: data.name,
-							step_count: data.schedule.length,
-						}}
-					/>
+					{action ? (
+						<ScheduleActionDialogs
+							action={action}
+							onClose={close}
+							onDeleted={leave}
+							onDuplicated={openCopy}
+							schedule={{
+								id: data.id,
+								revision: data.revision,
+								name: data.name,
+								step_count: data.schedule.length,
+							}}
+						/>
+					) : null}
 				</>
 			) : null}
 			{data || isError ? null : (
