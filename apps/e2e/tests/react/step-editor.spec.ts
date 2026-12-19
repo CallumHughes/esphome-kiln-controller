@@ -37,7 +37,7 @@ test("creates, edits, reorders and removes steps", async ({
 	await page.goto("/#/");
 	await press(page.getByRole("link", { name: "Create schedule" }), isMobile);
 	const form = page.getByRole("form", { name: "Schedule" });
-	await form.getByLabel("Name").fill("Glaze 6");
+	await form.getByLabel("Schedule name").fill("Glaze 6");
 	await form.getByLabel(RAMP(1)).fill("100");
 	await form.getByLabel(TARGET(1)).fill("600");
 	const add = form.getByRole("button", { name: "Add step" });
@@ -110,19 +110,45 @@ test("phone keyboard: numeric keypad, Next key and no overflow", async ({
 		await expect(field).toHaveAttribute("enterkeyhint", "next");
 		await expect(field).toHaveAttribute("type", "number");
 	}
-	await expect(form.getByLabel("Name")).toHaveAttribute("enterkeyhint", "next");
-
-	// Once there's a change, the Save bar stays above the bottom navigation.
-	await form.getByLabel(HOLD(2)).fill("20");
-	await form.getByLabel(RAMP(1)).tap();
-	const save = form.getByRole("button", { name: "Save changes" });
-	await expect(save).toBeInViewport({ ratio: 1 });
-	const nav = page.getByRole("navigation", { name: "Main" });
-	const saveBox = await save.boundingBox();
-	const navBox = await nav.boundingBox();
-	expect((saveBox?.y ?? 0) + (saveBox?.height ?? 0)).toBeLessThanOrEqual(
-		navBox?.y ?? 0
+	await expect(form.getByLabel("Schedule name")).toHaveAttribute(
+		"enterkeyhint",
+		"next"
 	);
+
+	// A schedule's page is full-screen, and once there's a change the Save bar
+	// is fixed to the bottom of the screen, wherever the page is scrolled.
+	await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
+	await form.getByLabel(HOLD(2)).fill("20");
+	await form.getByLabel(HOLD(2)).blur();
+	const save = form.getByRole("button", { name: "Save changes" });
+	const cancel = form.getByRole("button", { name: "Discard changes" });
+	const height = page.viewportSize()?.height ?? 0;
+	const gapBelow = async () => {
+		const box = await save.boundingBox();
+		return height - ((box?.y ?? 0) + (box?.height ?? 0));
+	};
+	for (const y of [0, Number.MAX_SAFE_INTEGER]) {
+		// biome-ignore lint/performance/noAwaitInLoops: scroll positions are checked in order.
+		await page.evaluate((top) => window.scrollTo(0, top), y);
+		await expect(save).toBeInViewport({ ratio: 1 });
+		await expect(cancel).toBeInViewport({ ratio: 1 });
+		expect(await gapBelow()).toBeLessThan(40);
+	}
+	// Scrolled to the end, the last of the form stays clear of the bar.
+	const addBox = await form
+		.getByRole("button", { name: "Add step" })
+		.boundingBox();
+	const saveTop = (await save.boundingBox())?.y ?? 0;
+	expect((addBox?.y ?? 0) + (addBox?.height ?? 0)).toBeLessThan(saveTop);
+
+	// While a field has focus (and the keyboard is up) the bar ends the form
+	// instead, as iOS leaves fixed elements floating above blank space.
+	const bar = save.locator("xpath=../..");
+	await form.getByLabel(RAMP(1)).tap();
+	await expect(bar).toHaveCSS("position", "static");
+	await expect(form).toHaveCSS("padding-bottom", "0px");
+	await form.getByLabel(RAMP(1)).blur();
+	await expect(bar).toHaveCSS("position", "fixed");
 
 	// Typing on the keypad and pressing Next moves through the values.
 	await form.getByLabel(RAMP(1)).fill("");
@@ -146,6 +172,8 @@ test("desktop keyboard: add and fill a step without the mouse", async ({
 	const { id } = await saveBisque(page);
 	await page.goto(`/#/schedules/${id}`);
 	const form = page.getByRole("form", { name: "Schedule" });
+	// A schedule's page is full-screen on wider screens too.
+	await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
 	// Tab follows the visual order: a step's buttons, then its values.
 	await form.getByLabel(HOLD(1)).focus();
 	await page.keyboard.press("Tab");
@@ -219,7 +247,7 @@ test("keeps edits after a refused save", async ({
 	const form = page.getByRole("form", { name: "Schedule" });
 	await form.getByLabel(TARGET(2)).fill("1000");
 	await form.getByLabel(HOLD(2)).fill("25");
-	await form.getByLabel("Name").focus();
+	await form.getByLabel("Schedule name").focus();
 
 	// The kiln starts firing: the library is read-only.
 	const write = Promise.withResolvers<void>();
@@ -237,7 +265,7 @@ test("keeps edits after a refused save", async ({
 	const save = form.getByRole("button", { name: "Save changes" });
 	await press(save, isMobile);
 	try {
-		await expect(form.getByLabel("Name")).toBeDisabled();
+		await expect(form.getByLabel("Schedule name")).toBeDisabled();
 		await expect(form.getByLabel(TARGET(2))).toBeDisabled();
 		await expect(form.getByRole("button", { name: "Add step" })).toBeDisabled();
 		await expect(
@@ -247,7 +275,7 @@ test("keeps edits after a refused save", async ({
 			form.getByRole("button", { name: "Remove step 2" })
 		).toBeDisabled();
 		await expect(page.getByRole("button", { name: "Delete" })).toBeDisabled();
-		await press(page.getByRole("link", { name: "Status" }), isMobile);
+		await press(page.getByRole("link", { name: "All schedules" }), isMobile);
 		await expect(page.getByRole("alertdialog")).toHaveCount(0);
 		await expect(page).toHaveURL(SCHEDULE_URL);
 	} finally {
@@ -256,7 +284,7 @@ test("keeps edits after a refused save", async ({
 	await expect(form.getByText("The kiln is firing or heating")).toBeInViewport({
 		ratio: 1,
 	});
-	await expect(form.getByLabel("Name")).toBeEnabled();
+	await expect(form.getByLabel("Schedule name")).toBeEnabled();
 	await expect(form.getByLabel(TARGET(2))).toHaveValue("1000");
 	await expect(form.getByLabel(HOLD(2))).toHaveValue("25");
 	await page.unrouteAll();
@@ -302,9 +330,9 @@ test("asks before leaving with unsaved edits", async ({
 	});
 	await press(ask.getByRole("button", { name: "Keep editing" }), isMobile);
 	await expect(form.getByLabel(RAMP(1))).toHaveValue("90");
-	await press(page.getByRole("link", { name: "Status" }), isMobile);
+	await press(page.getByRole("link", { name: "All schedules" }), isMobile);
 	await press(ask.getByRole("button", { name: "Discard changes" }), isMobile);
 	await expect(
-		page.getByRole("link", { name: "Status", exact: true })
+		page.getByRole("link", { name: "Schedules", exact: true })
 	).toHaveAttribute("aria-current", "page");
 });

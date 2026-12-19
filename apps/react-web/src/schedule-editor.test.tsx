@@ -61,7 +61,7 @@ const saveChanges = () =>
 test("creates a schedule with several steps and never starts a firing", async () => {
 	const kiln = fakeKiln();
 	renderApp("/new");
-	type("Name", "Glaze");
+	type("Schedule name", "Glaze");
 	type("Step 1 Ramp (°C/h)", "100");
 	type("Step 1 Target (°C)", "600");
 	press("Add step");
@@ -100,14 +100,14 @@ test("creates a schedule with several steps and never starts a firing", async ()
 test("protects a pending creation and still opens the saved schedule", async () => {
 	const kiln = fakeKiln();
 	const { router } = renderApp("/new");
-	type("Name", "Bisque");
+	type("Schedule name", "Bisque");
 	type("Step 1 Ramp (°C/h)", "100");
 	type("Step 1 Target (°C)", "600");
 	const write = Promise.withResolvers<Response>();
 	kiln.fetch.mockReturnValueOnce(write.promise);
 	press("Save schedule");
 	await screen.findByText("Saving…");
-	expect(input("Name").matches(":disabled")).toBe(true);
+	expect(input("Schedule name").matches(":disabled")).toBe(true);
 	expect(input("Step 1 Target (°C)").matches(":disabled")).toBe(true);
 	expect(button("Add step").matches(":disabled")).toBe(true);
 	fireEvent.click(screen.getByRole("link", { name: "All schedules" }));
@@ -124,7 +124,7 @@ test("protects a pending creation and still opens the saved schedule", async () 
 	write.resolve(Response.json(saved));
 	await screen.findByRole("heading", { name: "Bisque", level: 1 });
 	expect(router.state.location.pathname).toBe("/schedules/1-1");
-	expect(input("Name").matches(":disabled")).toBe(false);
+	expect(input("Schedule name").matches(":disabled")).toBe(false);
 });
 
 test("a late background read cannot roll back the saved revision", async () => {
@@ -203,14 +203,14 @@ test("shows a field's error once it has been left", async () => {
 test("keeps every edit when the kiln is busy, then saves on retry", async () => {
 	const kiln = fakeKiln([bisque]);
 	await openSchedule();
-	type("Name", "Bisque slow");
+	type("Schedule name", "Bisque slow");
 	type("Step 2 Ramp (°C/h)", "80");
 	press("Add step");
 	type("Step 3 Target (°C)", "500");
 	kiln.busy = true;
 	press("Save changes");
 	expect(await screen.findByText(FIRING)).toBeDefined();
-	expect(input("Name").value).toBe("Bisque slow");
+	expect(input("Schedule name").value).toBe("Bisque slow");
 	expect(input("Step 2 Ramp (°C/h)").value).toBe("80");
 	expect(input("Step 3 Target (°C)").value).toBe("500");
 	kiln.busy = false;
@@ -244,12 +244,12 @@ test("undoing the last edit also clears the failed save", async () => {
 	const kiln = fakeKiln([bisque]);
 	await openSchedule();
 	kiln.busy = true;
-	type("Name", "Glaze");
+	type("Schedule name", "Glaze");
 	press("Save changes");
 	await screen.findByText(FIRING);
-	type("Name", "Bisque");
+	type("Schedule name", "Bisque");
 	expect(saveChanges()).toBeNull();
-	type("Name", "Glaze 6");
+	type("Schedule name", "Glaze 6");
 	expect(screen.queryByText(FIRING)).toBeNull();
 });
 
@@ -304,7 +304,7 @@ test("asks before leaving with unsaved edits", async () => {
 	fakeKiln([bisque]);
 	await openSchedule();
 	type("Step 1 Ramp (°C/h)", "90");
-	fireEvent.click(screen.getByRole("link", { name: "Status" }));
+	fireEvent.click(screen.getByRole("link", { name: "All schedules" }));
 	const ask = await screen.findByRole("alertdialog", {
 		name: "Discard unsaved changes?",
 	});
@@ -326,14 +326,14 @@ test("asks before leaving with unsaved edits", async () => {
 test("discards edits in place and leaves without asking", async () => {
 	const kiln = fakeKiln([bisque]);
 	await openSchedule();
-	type("Name", "Renamed");
+	type("Schedule name", "Renamed");
 	press("Add step");
 	expect(button("Duplicate").disabled).toBe(true);
 	press("Discard changes");
-	expect(input("Name").value).toBe("Bisque");
+	expect(input("Schedule name").value).toBe("Bisque");
 	expect(screen.queryByLabelText("Step 3 Ramp (°C/h)")).toBeNull();
 	expect(saveChanges()).toBeNull();
-	expect(document.activeElement).toBe(input("Name"));
+	expect(document.activeElement).toBe(input("Schedule name"));
 	expect(button("Duplicate").disabled).toBe(false);
 	fireEvent.click(screen.getByRole("link", { name: "All schedules" }));
 	expect(
@@ -407,7 +407,7 @@ test("keeps at least one step and at most the library limit", () => {
 test("Enter moves to the next value and submits from the last one", async () => {
 	const kiln = fakeKiln([bisque]);
 	await openSchedule();
-	fireEvent.keyDown(input("Name"), { key: "Enter" });
+	fireEvent.keyDown(input("Schedule name"), { key: "Enter" });
 	expect(document.activeElement).toBe(input("Step 1 Ramp (°C/h)"));
 	fireEvent.keyDown(input("Step 1 Hold (min)"), { key: "Enter" });
 	expect(document.activeElement).toBe(input("Step 2 Ramp (°C/h)"));

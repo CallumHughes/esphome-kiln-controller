@@ -129,7 +129,7 @@ export function NameField({
 	advance = false,
 	error,
 	id: givenId,
-	label = "Name",
+	label = "Schedule name",
 	onBlur,
 	onChange,
 	value,
@@ -156,7 +156,6 @@ export function NameField({
 				data-advance={advance || undefined}
 				enterKeyHint={advance ? "next" : "done"}
 				id={id}
-				name="name"
 				onBlur={onBlur}
 				onChange={onChange}
 				onKeyDown={advance ? advanceOnEnter : undefined}

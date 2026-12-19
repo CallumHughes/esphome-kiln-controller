@@ -7,15 +7,9 @@ import { NewSchedule } from "./schedule-editor";
 import { Schedules } from "./schedules";
 import { Status } from "./status";
 
-// Schedules stays active on a schedule's own pages and while creating one.
 const links = [
-	{
-		to: "/",
-		label: "Schedules",
-		icon: ListOrdered,
-		active: ["/", "/new", "/schedules/"],
-	},
-	{ to: "/status", label: "Status", icon: Activity, active: ["/status"] },
+	{ to: "/", label: "Schedules", icon: ListOrdered },
+	{ to: "/status", label: "Status", icon: Activity },
 ];
 
 function navigationClass(isActive: boolean) {
@@ -33,12 +27,8 @@ function Navigation() {
 			aria-label="Main"
 			className="bg-background fixed inset-x-0 bottom-0 z-10 flex gap-1 border-t p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:static sm:border-0 sm:p-0"
 		>
-			{links.map(({ to, label, icon: Icon, active }) => {
-				const isActive = active.some((path) =>
-					path.endsWith("/") && path !== "/"
-						? pathname.startsWith(path)
-						: pathname === path
-				);
+			{links.map(({ to, label, icon: Icon }) => {
+				const isActive = pathname === to;
 				return (
 					<Link
 						aria-current={isActive ? "page" : undefined}
@@ -74,6 +64,18 @@ export function App() {
 	);
 }
 
+/**
+ * A schedule's own pages fill the screen: no header or navigation, just the
+ * page's back link and, while editing, its Save bar at the bottom.
+ */
+function SchedulePage() {
+	return (
+		<main className="mx-auto grid max-w-5xl gap-6 px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-8 sm:px-8 sm:py-12">
+			<Outlet />
+		</main>
+	);
+}
+
 function NotFound() {
 	return (
 		<>
@@ -97,11 +99,16 @@ export const routes: RouteObject[] = [
 		element: <App />,
 		children: [
 			{ path: "/", element: <Schedules /> },
+			{ path: "/status", element: <Status /> },
+			{ path: "*", element: <NotFound /> },
+		],
+	},
+	{
+		element: <SchedulePage />,
+		children: [
 			// Not /schedules/new: a saved schedule's id could be "new".
 			{ path: "/new", element: <NewSchedule /> },
 			{ path: "/schedules/:id", element: <ScheduleDetail /> },
-			{ path: "/status", element: <Status /> },
-			{ path: "*", element: <NotFound /> },
 		],
 	},
 ];

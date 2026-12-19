@@ -7,7 +7,15 @@ import {
 	Plus,
 	Trash2,
 } from "lucide-react";
-import type { ChangeEvent, FocusEvent, FormEvent, ReactNode } from "react";
+import type {
+	ChangeEvent,
+	CSSProperties,
+	FocusEvent,
+	FormEvent,
+	MouseEvent,
+	ReactNode,
+	RefObject,
+} from "react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -277,6 +285,13 @@ function firstInvalid(
 	}
 }
 
+/**
+ * Pressing a Save bar button leaves focus where it is. Moving it off a field
+ * would pin the bar to the bottom of the screen mid-tap, and the tap would
+ * miss. Keyboard presses aren't affected.
+ */
+const keepFocus = (event: MouseEvent) => event.preventDefault();
+
 function CancelButton({
 	disabled,
 	onDiscard,
@@ -289,6 +304,7 @@ function CancelButton({
 		return (
 			<Link
 				className={buttonVariants({ variant: "outline", className })}
+				onMouseDown={keepFocus}
 				to="/"
 			>
 				Cancel
@@ -300,6 +316,7 @@ function CancelButton({
 			className={className}
 			disabled={disabled}
 			onClick={onDiscard}
+			onMouseDown={keepFocus}
 			type="button"
 			variant="outline"
 		>
@@ -315,6 +332,24 @@ function CancelButton({
  * replaces what the user typed. Remount it (with a new key) to load another
  * revision.
  */
+/** The element's rendered height in pixels, kept up to date while shown. */
+function useHeight(ref: RefObject<HTMLElement | null>, shown: boolean) {
+	const [height, setHeight] = useState(0);
+	useEffect(() => {
+		const element = ref.current;
+		if (!(shown && element)) {
+			setHeight(0);
+			return;
+		}
+		const observer = new ResizeObserver(() =>
+			setHeight(element.getBoundingClientRect().height)
+		);
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [ref, shown]);
+	return height;
+}
+
 export function ScheduleEditor({
 	alert,
 	initialName,
@@ -438,6 +473,8 @@ export function ScheduleEditor({
 
 	const nameId = `${idPrefix}-name`;
 	const feedback = useRef<HTMLDivElement>(null);
+	const showSaveBar = mode === "create" || dirty || pending;
+	const saveBarHeight = useHeight(feedback, showSaveBar);
 	useEffect(() => {
 		if (isDuplicateName(mutation.error)) {
 			focusById(nameId);
@@ -480,9 +517,11 @@ export function ScheduleEditor({
 	return (
 		<form
 			aria-label="Schedule"
-			className="grid gap-6"
+			className="group/schedule grid gap-6 pb-(--save-bar) has-[input:focus]:pb-0 sm:pb-0"
 			noValidate
 			onSubmit={submit}
+			// On a phone the Save bar is fixed over the page: leave room for it.
+			style={{ "--save-bar": `${saveBarHeight}px` } as CSSProperties}
 		>
 			{checked && problems > 0 ? (
 				<Alert variant="destructive">
@@ -559,9 +598,12 @@ export function ScheduleEditor({
 					</p>
 				</section>
 			</FieldSet>
-			{mode === "create" || dirty || pending ? (
+			{showSaveBar ? (
+				// Fixed to the bottom on a phone, except while a field has focus: iOS
+				// keeps fixed elements on the page behind the keyboard, so a fixed bar
+				// floats mid-screen over blank space. The bar then ends the form.
 				<div
-					className="bg-background sticky bottom-[calc(3.875rem+env(safe-area-inset-bottom))] -mx-5 grid gap-3 border-t px-5 py-3 outline-none sm:static sm:mx-0 sm:border-0 sm:p-0"
+					className="bg-background fixed inset-x-0 bottom-0 z-10 grid gap-3 border-t px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] outline-none group-has-[input:focus]/schedule:static group-has-[input:focus]/schedule:border-0 group-has-[input:focus]/schedule:p-0 sm:static sm:border-0 sm:p-0"
 					ref={feedback}
 					tabIndex={-1}
 				>
@@ -574,6 +616,7 @@ export function ScheduleEditor({
 						<Button
 							className={`${touch} flex-1 sm:flex-none`}
 							disabled={pending || saveDisabled}
+							onMouseDown={keepFocus}
 							type="submit"
 						>
 							{saveLabel}

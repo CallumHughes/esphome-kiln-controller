@@ -16,7 +16,7 @@ test("creates, renames, duplicates and deletes saved schedules", async ({
 	const create = page.getByRole("form", { name: "Schedule" });
 	await create.getByRole("button", { name: "Save schedule" }).click();
 	await expect(create.getByText("Enter a name.")).toBeVisible();
-	await create.getByLabel("Name").fill("Bisque");
+	await create.getByLabel("Schedule name").fill("Bisque");
 	await create.getByLabel("Step 1 Ramp (°C/h)").fill("100");
 	await create.getByLabel("Step 1 Target (°C)").fill("950");
 	await create.getByLabel("Step 1 Hold (min)").fill("15");
@@ -27,7 +27,7 @@ test("creates, renames, duplicates and deletes saved schedules", async ({
 	await expect(create.getByLabel("Step 1 Target (°C)")).toHaveValue("950");
 
 	// The schedule's page is its form, so renaming is editing the name.
-	await create.getByLabel("Name").fill("Bisque 04");
+	await create.getByLabel("Schedule name").fill("Bisque 04");
 	await create.getByRole("button", { name: "Save changes" }).click();
 	await expect(
 		page.getByRole("heading", { name: "Bisque 04", level: 1 })
@@ -59,7 +59,7 @@ test("creates, renames, duplicates and deletes saved schedules", async ({
 
 	// A name in use is refused before saving.
 	await page.getByRole("link", { name: "Create schedule" }).click();
-	await create.getByLabel("Name").fill("Bisque 04");
+	await create.getByLabel("Schedule name").fill("Bisque 04");
 	await create.getByRole("button", { name: "Save schedule" }).click();
 	await expect(
 		create.getByText("A schedule with this name already exists.")
@@ -132,7 +132,7 @@ test("saved schedules survive clearing browser data and appear in another browse
 	await page.goto("/#/");
 	await page.getByRole("link", { name: "Create schedule" }).click();
 	const create = page.getByRole("form", { name: "Schedule" });
-	await create.getByLabel("Name").fill("Shared glaze");
+	await create.getByLabel("Schedule name").fill("Shared glaze");
 	await create.getByLabel("Step 1 Ramp (°C/h)").fill("200");
 	await create.getByLabel("Step 1 Target (°C)").fill("1220");
 	await create.getByRole("button", { name: "Save schedule" }).click();

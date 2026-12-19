@@ -70,10 +70,8 @@ test("lists saved schedules and opens one to show its steps", async () => {
 		"15"
 	);
 	expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
-	expect(screen.getByRole("link", { name: "Schedules" })).toHaveProperty(
-		"ariaCurrent",
-		"page"
-	);
+	// A schedule's page is full-screen: no header navigation.
+	expect(screen.queryByRole("navigation", { name: "Main" })).toBeNull();
 });
 
 test("creates a schedule on its own page without starting a firing", async () => {
@@ -86,7 +84,7 @@ test("creates a schedule on its own page without starting a firing", async () =>
 	expect(screen.getByText("Enter a name.")).toBeDefined();
 	expect(screen.getAllByText(STEP_RANGE)).toHaveLength(2);
 	const input = (label: string) => screen.getByLabelText(label);
-	fireEvent.change(input("Name"), { target: { value: "  Candle " } });
+	fireEvent.change(input("Schedule name"), { target: { value: "  Candle " } });
 	fireEvent.change(input("Step 1 Ramp (°C/h)"), { target: { value: "60" } });
 	fireEvent.change(input("Step 1 Target (°C)"), { target: { value: "120" } });
 	fireEvent.change(input("Step 1 Hold (min)"), { target: { value: "480" } });
@@ -114,7 +112,7 @@ test("renames and duplicates from the list", async () => {
 	renderApp();
 	await screen.findByRole("list", { name: "Saved schedules" });
 	openMenu("Bisque", "Rename");
-	type("Name", "Bisque 04");
+	type("Schedule name", "Bisque 04");
 	press("Rename");
 	expect(await screen.findByText("Bisque 04")).toBeDefined();
 	expect(kiln.entries.get("1-1")).toMatchObject({
@@ -156,10 +154,10 @@ test("keeps the form and explains a refusal while the kiln is firing", async () 
 	renderApp();
 	await screen.findByRole("list", { name: "Saved schedules" });
 	openMenu("Bisque", "Rename");
-	type("Name", "Bisque 2");
+	type("Schedule name", "Bisque 2");
 	press("Rename");
 	expect(await within(dialog()).findByText(FIRING)).toBeDefined();
-	expect(field("Name").value).toBe("Bisque 2");
+	expect(field("Schedule name").value).toBe("Bisque 2");
 	kiln.busy = false;
 	press("Rename");
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -176,7 +174,7 @@ test("refuses to overwrite a change made in another browser", async () => {
 	openMenu("Bisque", "Rename");
 	// Wait for the form's library refetch to finish before submitting.
 	await screen.findByText("Their bisque");
-	type("Name", "My bisque");
+	type("Schedule name", "My bisque");
 	press("Rename");
 	expect(await within(dialog()).findByText(CHANGED)).toBeDefined();
 	expect(kiln.entries.get("1-1")?.name).toBe("Their bisque");
@@ -246,7 +244,7 @@ test("an offline rename fails without queuing a write on reconnect", async () =>
 	const { client } = renderApp();
 	await screen.findByText("Bisque");
 	openMenu("Bisque", "Rename");
-	type("Name", "Offline edit");
+	type("Schedule name", "Offline edit");
 	onlineManager.setOnline(false);
 	try {
 		kiln.down = true;
@@ -268,7 +266,7 @@ test("cancelling during a slow read prevents a later rename", async () => {
 	const { client } = renderApp();
 	await screen.findByText("Bisque");
 	openMenu("Bisque", "Rename");
-	type("Name", "Cancelled edit");
+	type("Schedule name", "Cancelled edit");
 	const read = Promise.withResolvers<Response>();
 	kiln.fetch.mockReturnValueOnce(read.promise);
 	press("Rename");
@@ -286,7 +284,7 @@ test("stops offering cancellation once a rename has been sent", async () => {
 	renderApp();
 	await screen.findByText("Bisque");
 	openMenu("Bisque", "Rename");
-	type("Name", "New name");
+	type("Schedule name", "New name");
 	const write = Promise.withResolvers<Response>();
 	kiln.fetch
 		.mockResolvedValueOnce(Response.json(kiln.entries.get("1-1")))
