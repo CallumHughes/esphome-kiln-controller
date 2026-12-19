@@ -90,7 +90,7 @@ test("runs on a device page with only the two external assets and preserves scro
 		return route.abort();
 	});
 	await page.goto(`${device}/#/status`);
-	await expect(page.getByText("312.5")).toBeVisible();
+	await expect(page.getByText("312.5", { exact: true })).toBeVisible();
 	// Mobile browsers lay out at ~980px unless the UI adds a viewport meta tag.
 	expect(await page.evaluate(() => window.innerWidth)).toBe(
 		page.viewportSize()?.width
@@ -103,7 +103,9 @@ test("runs on a device page with only the two external assets and preserves scro
 	const scroll = await page.evaluate(() => window.scrollY);
 	expect(scroll).toBeGreaterThan(0);
 	temperature = 325;
-	await expect(page.getByText("325.0")).toBeVisible({ timeout: 12_000 });
+	await expect(page.getByText("325.0", { exact: true })).toBeVisible({
+		timeout: 12_000,
+	});
 	expect(await page.evaluate(() => window.scrollY)).toBe(scroll);
 	expect(
 		await page.evaluate(
@@ -152,28 +154,40 @@ test.describe("active simulator firing", () => {
 test("labels overnight firings with local dates and times", async ({
 	page,
 }) => {
-	const { startedAt, start, firstHour, finish } = await page.evaluate(() => {
-		const clock = new Intl.DateTimeFormat(undefined, {
-			day: "numeric",
-			month: "short",
-			hour: "2-digit",
-			minute: "2-digit",
-		});
-		const date = new Date(2026, 11, 19, 22, 30);
-		return {
-			startedAt: date.getTime() / 1000,
-			start: clock.format(date),
-			firstHour: clock.format(new Date(2026, 11, 19, 23)),
-			finish: clock.format(new Date(2026, 11, 20, 11, 9, 15)),
-		};
-	});
+	const { startedAt, start, midnight, now, finish } = await page.evaluate(
+		() => {
+			const clock = new Intl.DateTimeFormat(undefined, {
+				day: "numeric",
+				month: "short",
+				hour: "2-digit",
+				minute: "2-digit",
+			});
+			const date = new Date(2026, 11, 19, 22, 30);
+			return {
+				startedAt: date.getTime() / 1000,
+				start: clock.format(date),
+				midnight: clock.format(new Date(2026, 11, 20)),
+				now: clock.format(new Date(2026, 11, 19, 23, 30)),
+				finish: clock.format(new Date(2026, 11, 20, 11, 9, 15)),
+			};
+		}
+	);
+	// Within the firing, so the measured reading doesn't extend the axis.
+	await page.clock.install({ time: (startedAt + 3600) * 1000 });
 	await page.route("**/kiln/state", (route) =>
 		route.fulfill({ json: { ...heating, started_at: startedAt } })
 	);
 	await page.goto("/#/status");
 	await expect(page.getByText("Local time")).toBeVisible();
 	const chart = page.getByRole("slider", { name: "Schedule endpoints" });
-	await expect(chart.getByText(firstHour, { exact: true })).toBeVisible();
+	// Ticks fall on whole hours, as many as fit; midnight is on every width.
+	await expect(chart.getByText(midnight, { exact: true })).toBeVisible();
+	await chart.press("Home");
+	await chart.press("ArrowRight");
+	await expect(chart).toHaveAttribute(
+		"aria-valuetext",
+		`Measured · ${now} · 312.5 °C`
+	);
 	await chart.press("Home");
 	await expect(chart).toHaveAttribute(
 		"aria-valuetext",

@@ -4,6 +4,8 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { isPlannable, useKilnState } from "@/lib/kiln-state";
+import type { Sample } from "@/lib/measured-trace";
+import { useMeasuredTrace } from "@/lib/measured-trace";
 import {
 	formatDuration,
 	remainingSeconds,
@@ -70,7 +72,8 @@ function FinishEstimate({
 		return (
 			<p className="text-muted-foreground text-sm">
 				The kiln clock was not synced at the start of this firing. The estimated
-				finish and elapsed time are unavailable.
+				finish, elapsed time and measured temperature on the chart are
+				unavailable.
 			</p>
 		);
 	}
@@ -124,6 +127,13 @@ function FiringPlan({
 	// reading from an earlier visit is too old to time the firing by.
 	const live = confirmed && !finished;
 	const elapsed = Math.max(0, (updatedAt - started_at * 1000) / 1000);
+	// The reading is placed at the time this browser received it. Elapsed time
+	// and the finish estimate already compare the two clocks the same way.
+	const latest: Sample | undefined =
+		timed && live && typeof state.temperature === "number"
+			? { seconds: elapsed, measured: state.temperature }
+			: undefined;
+	const measured = useMeasuredTrace(latest, duration);
 	return (
 		<div className="grid min-w-0 gap-3">
 			<div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-sm tabular-nums">
@@ -149,12 +159,9 @@ function FiringPlan({
 						</span>
 					) : null}
 					<ScheduleProfile
-						key={JSON.stringify([
-							started_at,
-							start_temperature,
-							schedule.steps,
-						])}
 						{...plot}
+						latest={latest}
+						measured={measured.length ? measured : undefined}
 						startedAt={timed ? started_at : undefined}
 					/>
 				</>
@@ -200,6 +207,11 @@ function Firing({
 						{isPlannable(state) ? (
 							<FiringPlan
 								confirmed={confirmed}
+								key={JSON.stringify([
+									state.started_at,
+									state.start_temperature,
+									state.schedule.steps,
+								])}
 								state={state}
 								updatedAt={updatedAt}
 							/>

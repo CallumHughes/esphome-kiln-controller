@@ -191,6 +191,8 @@ test("freezes elapsed time while disconnected and catches up on recovery", async
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	const chart = screen.getByRole("slider");
 	fireEvent.keyDown(chart, { key: "ArrowRight" });
+	expect(chart.getAttribute("aria-valuetext")).toMatch(MEASURED_STOP);
+	fireEvent.keyDown(chart, { key: "ArrowRight" });
 	const reading = chart.getAttribute("aria-valuetext");
 	expect(reading).toContain("Step 1 · Ramp end");
 	expect(screen.getByText("312.5")).toBeDefined();
@@ -272,4 +274,103 @@ test.each([
 test("rejects a state without live readings", async () => {
 	renderStatus(async () => Response.json({ ...heating, temperature: "hot" }));
 	expect(await screen.findByText("Disconnected")).toBeDefined();
+});
+
+const MEASURED_STOP = /^Measured · .* · 312\.5 °C$/u;
+const READING_300 = /^Measured · .* · 300 °C$/u;
+const READING_305 = /^Measured · .* · 305\.3 °C$/u;
+
+/** Steps the chart's inspector to the latest reading, or null without one. */
+function measuredReading() {
+	const chart = screen.getByRole("slider");
+	fireEvent.keyDown(chart, { key: "Home" });
+	for (let stop = 0; stop <= Number(chart.getAttribute("aria-valuemax")); ) {
+		const text = chart.getAttribute("aria-valuetext") ?? "";
+		if (text.startsWith("Measured")) {
+			return text;
+		}
+		stop += 1;
+		fireEvent.keyDown(chart, { key: "ArrowRight" });
+	}
+	return null;
+}
+
+test("keeps the live trace across polls only while viewing the same firing", async () => {
+	vi.useFakeTimers({ now: heating.started_at * 1000 + 60_000 });
+	let temperature: number | null = 300;
+	let startedAt = heating.started_at;
+	const read = async () =>
+		Response.json({ ...heating, started_at: startedAt, temperature });
+	const client = renderStatus(read, new QueryClient());
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(measuredReading()).toContain("300 °C");
+	temperature = null;
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(measuredReading()).toBeNull();
+	expect(screen.getByText("Planned")).toBeDefined();
+
+	// A return visit can reuse the query cache, but starts with no trace.
+	cleanup();
+	renderStatus(read, client);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.queryByText("Planned")).toBeNull();
+	temperature = 310;
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(measuredReading()).toContain("310 °C");
+	startedAt += 60;
+	temperature = null;
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(screen.queryByText("Planned")).toBeNull();
+	client.clear();
+});
+
+test.each([
+	["the kiln clock is not synced", unsynced],
+	["the sensor is not ready", { ...heating, temperature: null }],
+] as const)("omits the measured trace when %s", async (_, state) => {
+	vi.useFakeTimers({ now: heating.started_at * 1000 + 60_000 });
+	renderStatus(async () => Response.json(state));
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByRole("slider")).toBeDefined();
+	expect(measuredReading()).toBeNull();
+	expect(screen.queryByText("Planned")).toBeNull();
+});
+
+test("follows an overdue firing past the plan and keeps touch inspection", async () => {
+	const overdue = heating.started_at * 1000 + 50_000_000;
+	vi.useFakeTimers({ now: overdue });
+	renderStatus(async () =>
+		Response.json({ ...cooling, target_temperature: 700, temperature: 760 })
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(
+		screen.getByText("Firing is taking longer than estimated.")
+	).toBeDefined();
+	expect(measuredReading()).toContain("760 °C");
+	expect(screen.getByRole("slider").getAttribute("aria-valuenow")).toBe("6");
+	const chart = screen.getByRole("slider");
+	// 300 px of plot after the 38 px axis and 12 px margin.
+	chart.getBoundingClientRect = () => DOMRect.fromRect({ width: 350 });
+	// 65% across is 32,500 s on the extended axis, nearer step 2's ramp end
+	// (35,655 s) than step 1's (26,055 s).
+	fireEvent.pointerDown(chart, { clientX: 38 + 195 });
+	expect(chart.getAttribute("aria-valuetext")).toContain("Step 2 · Ramp end");
+});
+
+test("snaps to the latest reading and follows it across polls", async () => {
+	vi.useFakeTimers({ now: heating.started_at * 1000 + 60_000 });
+	let temperature = 300;
+	renderStatus(async () => Response.json({ ...heating, temperature }));
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	const chart = screen.getByRole("slider");
+	// Start, the reading at 60 s, then the plan's five later endpoints.
+	expect(chart.getAttribute("aria-valuemax")).toBe("6");
+	chart.getBoundingClientRect = () => DOMRect.fromRect({ width: 350 });
+	// 60 s is at the very start of a 12.6-hour axis.
+	fireEvent.pointerDown(chart, { clientX: 39 });
+	expect(chart.getAttribute("aria-valuetext")).toMatch(READING_300);
+	temperature = 305.25;
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(chart.getAttribute("aria-valuetext")).toMatch(READING_305);
+	expect(chart.getAttribute("aria-valuenow")).toBe("1");
 });

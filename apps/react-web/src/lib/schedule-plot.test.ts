@@ -2,11 +2,12 @@ import type { ScheduleStep } from "@esphome-kiln-controller/contract";
 import { expect, test } from "vitest";
 import { schedulePlot as reference } from "../../../web/src/lib/schedule-plot";
 import {
+	elapsedTick,
 	formatDuration,
-	localTimeTicks,
 	nearestEndpoint,
 	remainingSeconds,
 	schedulePlot,
+	timeTicks,
 } from "./schedule-plot";
 
 const cases: ScheduleStep[][] = [
@@ -77,18 +78,52 @@ test("formats short and multi-day schedules without rounding to 60 minutes", () 
 	]);
 });
 
-test("aligns firing ticks to local hours without changing the start or end", () => {
+test("puts firing ticks on whole local hours, as many as the width allows", () => {
+	// 22:41:10 for 12 hours.
 	const start = new Date(2026, 11, 19, 22, 41, 10).getTime() / 1000;
-	expect(localTimeTicks(start, 10_800)).toEqual([1130, 4730, 8330]);
-	expect(localTimeTicks(start + 1130, 10_800)).toEqual([0, 3600, 7200, 10_800]);
+	const at = (ticks: number[]) =>
+		ticks.map((seconds) => new Date((start + seconds) * 1000).getHours());
+	expect(at(timeTicks(43_200, 13, start))).toEqual([
+		23, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+	]);
+	expect(at(timeTicks(43_200, 7, start))).toEqual([0, 2, 4, 6, 8, 10]);
+	expect(at(timeTicks(43_200, 3, start))).toEqual([0, 6]);
+	expect(timeTicks(43_200, 7, start)[0]).toBe(4730);
+	// Starting on the hour includes the start.
+	expect(timeTicks(10_800, 4, start + 1130)).toEqual([0, 3600, 7200, 10_800]);
 });
 
-test("uses distinct minute labels on short firings and bounds long holds", () => {
+test("uses round minutes on short firings and bounds long holds", () => {
 	const start = new Date(2026, 11, 19, 9, 41, 10).getTime() / 1000;
-	expect(localTimeTicks(start, 300)).toEqual([50, 110, 170, 230, 290]);
-	const ticks = localTimeTicks(start, 30 * 86_400);
-	expect(ticks?.[0]).toBe(1130);
-	expect(ticks?.length).toBeLessThanOrEqual(49);
+	// Every 5 minutes from 09:45, then every 10 from 09:50.
+	expect(timeTicks(1500, 6, start)).toEqual([230, 530, 830, 1130, 1430]);
+	expect(timeTicks(1500, 3, start)).toEqual([530, 1130]);
+	const long = timeTicks(30 * 86_400, 8, start);
+	expect(long.length).toBeLessThanOrEqual(8);
+	expect(new Date((start + (long[0] ?? 0)) * 1000).getHours()).toBe(0);
+});
+
+test("puts elapsed ticks on round steps from the start", () => {
+	expect(timeTicks(45_555, 6)).toEqual([0, 10_800, 21_600, 32_400, 43_200]);
+	expect(timeTicks(0.36, 2)).toEqual([0, 0.2]);
+	expect(timeTicks(0.36, 4)).toEqual([0, 0.1, 0.2, 0.3]);
+	expect([0.3, 30, 300, 3600, 5400].map(elapsedTick)).toEqual([
+		"0.3s",
+		"30s",
+		"5m",
+		"1h",
+		"1h 30m",
+	]);
+});
+
+test("keeps short schedule ticks distinct at the displayed precision", () => {
+	const labels = timeTicks(120, 13).map(elapsedTick);
+	expect(new Set(labels).size).toBe(13);
+	expect(labels.slice(6, 9)).toEqual(["1m", "1m 10s", "1m 20s"]);
+
+	const start = new Date(2026, 11, 19, 9, 41, 10).getTime() / 1000;
+	expect(timeTicks(300, 13, start)).toEqual([50, 110, 170, 230, 290]);
+	expect(timeTicks(5, 13, start)).toEqual([0, 1, 2, 3, 4, 5]);
 });
 
 test("counts the time left from the kiln's step and setpoint", () => {
