@@ -1,6 +1,7 @@
 import type { KilnState } from "@esphome-kiln-controller/contract";
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
+import { STEP_LIMITS } from "./schedule-library";
 
 interface Reading {
 	etag: string | null;
@@ -11,8 +12,27 @@ function isNumber(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value);
 }
 
+function inRange(value: unknown, { min, max }: { min: number; max: number }) {
+	return (
+		isNumber(value) && Number.isInteger(value) && value >= min && value <= max
+	);
+}
+
+function validStep(step: unknown) {
+	return (
+		Array.isArray(step) &&
+		step.length === 3 &&
+		inRange(step[0], STEP_LIMITS.ramp) &&
+		inRange(step[1], STEP_LIMITS.target) &&
+		inRange(step[2], STEP_LIMITS.hold)
+	);
+}
+
 // ESPHome answers HTTP 200 with `{}` when the state JSON overflows its buffer.
 // Check the fields the UI reads by hand so zod stays out of the bundle.
+// Only the fields for the live readings and step list are required, so a
+// firmware that drifts from this UI's copy of the limits still shows the
+// temperature. isPlannable() decides whether the firing plan can be drawn.
 function isKilnState(value: unknown): value is KilnState {
 	if (typeof value !== "object" || value === null) {
 		return false;
@@ -21,7 +41,7 @@ function isKilnState(value: unknown): value is KilnState {
 	const schedule = state.schedule as Record<string, unknown> | null;
 	return (
 		typeof state.running === "boolean" &&
-		Number.isInteger(state.step) &&
+		Number.isSafeInteger(state.step) &&
 		(state.temperature === null || isNumber(state.temperature)) &&
 		isNumber(state.target_temperature) &&
 		typeof schedule === "object" &&
@@ -31,6 +51,26 @@ function isKilnState(value: unknown): value is KilnState {
 		schedule.steps.every(
 			(step) => Array.isArray(step) && step.length === 3 && step.every(isNumber)
 		)
+	);
+}
+
+/** Whether the firing's fields are complete and in range, so its plan, duration and finish can be worked out. */
+export function isPlannable({
+	running,
+	schedule,
+	start_temperature,
+	started_at,
+	step,
+}: KilnState) {
+	return (
+		running &&
+		schedule.steps.length > 0 &&
+		step >= 0 &&
+		step <= schedule.steps.length &&
+		Number.isSafeInteger(started_at) &&
+		started_at >= 0 &&
+		Number.isSafeInteger(start_temperature) &&
+		schedule.steps.every(validStep)
 	);
 }
 

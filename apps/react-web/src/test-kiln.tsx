@@ -8,6 +8,7 @@ import { render } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import type { Mock } from "vitest";
 import { vi } from "vitest";
+import heating from "../../../packages/contract/fixtures/state/heating-ramp.json";
 import idle from "../../../packages/contract/fixtures/state/idle.json";
 import { routes } from "./app";
 
@@ -113,8 +114,7 @@ export function fakeKiln(
 			if (url === "/kiln/state") {
 				return Promise.resolve(
 					Response.json({
-						...idle,
-						running: kiln.running,
+						...(kiln.running ? heating : idle),
 						temperature: kiln.temperature,
 					})
 				);

@@ -3,7 +3,13 @@ import { Crosshair, Info, Layers, Thermometer, WifiOff } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { useKilnState } from "@/lib/kiln-state";
+import { isPlannable, useKilnState } from "@/lib/kiln-state";
+import {
+	formatDuration,
+	remainingSeconds,
+	schedulePlot,
+} from "@/lib/schedule-plot";
+import { ScheduleProfile } from "./schedule-profile";
 
 function Temperature({
 	value,
@@ -43,11 +49,135 @@ function Temperature({
 	);
 }
 
-function Firing({ state }: { state?: KilnState }) {
-	const count = state?.schedule.steps.length ?? 0;
-	const finished = state?.running && state.step === count;
+// Within this the kiln is on plan: the setpoint ramps one tick at a time and
+// the two clocks can differ by a few seconds.
+const BEHIND_TOLERANCE = 60_000;
+
+function FinishTime({ at }: { at: Date }) {
+	return <time dateTime={at.toISOString()}>{at.toLocaleString()}</time>;
+}
+
+function FinishEstimate({
+	planned,
+	remaining,
+	updatedAt,
+}: {
+	planned: Date | null;
+	remaining: number;
+	updatedAt: number;
+}) {
+	if (!planned) {
+		return (
+			<p className="text-muted-foreground text-sm">
+				The kiln clock was not synced at the start of this firing. The estimated
+				finish and elapsed time are unavailable.
+			</p>
+		);
+	}
+	// The kiln can't finish before its setpoint has ramped through the rest of
+	// the schedule, so a slow kiln moves the finish past the plan.
+	const earliest = new Date(updatedAt + remaining * 1000);
+	if (updatedAt >= planned.getTime()) {
+		return (
+			<p>
+				Firing is taking longer than estimated.
+				{remaining > 0 ? (
+					<>
+						{" "}
+						Finish no earlier than <FinishTime at={earliest} />
+					</>
+				) : null}
+			</p>
+		);
+	}
+	if (earliest.getTime() > planned.getTime() + BEHIND_TOLERANCE) {
+		return (
+			<p>
+				Behind the plan · finish no earlier than <FinishTime at={earliest} />
+			</p>
+		);
+	}
 	return (
-		<Card>
+		<p>
+			Estimated finish · <FinishTime at={planned} />
+		</p>
+	);
+}
+
+function FiringPlan({
+	confirmed,
+	state,
+	updatedAt,
+}: {
+	confirmed: boolean;
+	state: KilnState;
+	updatedAt: number;
+}) {
+	const { schedule, start_temperature, started_at, step } = state;
+	const plot = schedulePlot(schedule.steps, start_temperature);
+	const duration = plot.durationSeconds;
+	const finished = step === schedule.steps.length;
+	const finish = new Date((started_at + duration) * 1000);
+	const timed = started_at > 0 && Number.isFinite(finish.getTime());
+	// A successful poll (including a 304) updates elapsed time. Failed
+	// requests leave both the reading and its timestamp unchanged. A cached
+	// reading from an earlier visit is too old to time the firing by.
+	const live = confirmed && !finished;
+	const elapsed = Math.max(0, (updatedAt - started_at * 1000) / 1000);
+	return (
+		<div className="grid min-w-0 gap-3">
+			<div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-sm tabular-nums">
+				<span>Estimated duration · {formatDuration(duration)}</span>
+				{live && duration > 0 ? (
+					<FinishEstimate
+						planned={timed ? finish : null}
+						remaining={remainingSeconds(
+							schedule.steps,
+							step,
+							start_temperature,
+							state.target_temperature
+						)}
+						updatedAt={updatedAt}
+					/>
+				) : null}
+			</div>
+			{duration > 0 ? (
+				<>
+					{timed && live ? (
+						<span className="text-sm tabular-nums">
+							Elapsed · {formatDuration(elapsed)}
+						</span>
+					) : null}
+					<ScheduleProfile
+						key={JSON.stringify([
+							started_at,
+							start_temperature,
+							schedule.steps,
+						])}
+						{...plot}
+						startedAt={timed ? started_at : undefined}
+					/>
+				</>
+			) : (
+				<p>Already at the target temperature with no hold.</p>
+			)}
+		</div>
+	);
+}
+
+function Firing({
+	confirmed,
+	state,
+	updatedAt,
+}: {
+	confirmed: boolean;
+	state?: KilnState;
+	updatedAt: number;
+}) {
+	const count = state?.schedule.steps.length ?? 0;
+	const finished = state?.running && state.step >= count;
+	return (
+		<Card className="min-w-0">
 			<CardHeader>
 				<CardTitle>
 					<h2 className="flex items-center gap-2">
@@ -67,6 +197,18 @@ function Firing({ state }: { state?: KilnState }) {
 								{finished ? "Finished" : `Step ${state.step + 1} of ${count}`}
 							</Badge>
 						</div>
+						{isPlannable(state) ? (
+							<FiringPlan
+								confirmed={confirmed}
+								state={state}
+								updatedAt={updatedAt}
+							/>
+						) : (
+							<p className="text-muted-foreground text-sm">
+								This UI can't draw the plan for this firing. The kiln sent
+								values outside the limits it knows.
+							</p>
+						)}
 						<ol aria-label="Schedule steps" className="divide-y border-t">
 							{state.schedule.steps.map(([ramp, target, hold], index) => (
 								<li
@@ -94,7 +236,7 @@ function Firing({ state }: { state?: KilnState }) {
 }
 
 export function Status() {
-	const { data, isError, isFetchedAfterMount } = useKilnState();
+	const { data, dataUpdatedAt, isError, isFetchedAfterMount } = useKilnState();
 	const state = data?.state;
 	// Cached readings and errors from an earlier visit say nothing about the
 	// kiln now, so only a request made since this page mounted sets the status.
@@ -142,7 +284,7 @@ export function Status() {
 					value={state?.running ? state.target_temperature : undefined}
 				/>
 			</div>
-			<Firing state={state} />
+			<Firing confirmed={confirmed} state={state} updatedAt={dataUpdatedAt} />
 		</>
 	);
 }

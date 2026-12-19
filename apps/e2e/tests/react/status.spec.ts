@@ -1,7 +1,11 @@
+import bisque from "../../../../packages/contract/fixtures/schedule-request/bisque.json" with {
+	type: "json",
+};
 import heating from "../../../../packages/contract/fixtures/state/heating-ramp.json" with {
 	type: "json",
 };
-import { expect, test } from "../fixtures";
+import { SIMULATOR_URL } from "../../servers";
+import { expect, test as it, test } from "../fixtures";
 
 test("navigates between Schedules and live simulator status", async ({
 	page,
@@ -107,4 +111,77 @@ test("runs on a device page with only the two external assets and preserves scro
 		)
 	).toBe(true);
 	expect([...new Set(requests)]).toEqual(["GET /kiln/state"]);
+});
+
+const LAST_ENDPOINT = /Step 3 · Hold end .*700 °C/u;
+
+test.describe("active simulator firing", () => {
+	it.use({ simulatorUrl: SIMULATOR_URL });
+
+	it("inspects the planned curve across live updates", async ({
+		request,
+		page,
+		statusPage,
+	}) => {
+		const response = await request.post(`${SIMULATOR_URL}/kiln/schedule`, {
+			data: bisque,
+		});
+		expect(response.ok()).toBe(true);
+		await statusPage.goto();
+		await expect(
+			page.getByRole("heading", { name: bisque.name })
+		).toBeVisible();
+		await expect(page.getByText("Step 1 of 3")).toBeVisible();
+		await expect(page.getByRole("time")).toBeVisible();
+		const chart = page.getByRole("slider", { name: "Schedule endpoints" });
+		await chart.press("End");
+		await expect(chart).toHaveAttribute("aria-valuetext", LAST_ENDPOINT);
+		const elapsed = page.getByText("Elapsed ·");
+		const initial = await elapsed.innerText();
+		await expect(elapsed).not.toHaveText(initial, { timeout: 12_000 });
+		await expect(chart).toBeFocused();
+		await expect(chart).toHaveAttribute("aria-valuetext", LAST_ENDPOINT);
+		expect(
+			await page.evaluate(
+				() => document.documentElement.scrollWidth <= window.innerWidth
+			)
+		).toBe(true);
+	});
+});
+
+test("labels overnight firings with local dates and times", async ({
+	page,
+}) => {
+	const { startedAt, start, firstHour, finish } = await page.evaluate(() => {
+		const clock = new Intl.DateTimeFormat(undefined, {
+			day: "numeric",
+			month: "short",
+			hour: "2-digit",
+			minute: "2-digit",
+		});
+		const date = new Date(2026, 11, 19, 22, 30);
+		return {
+			startedAt: date.getTime() / 1000,
+			start: clock.format(date),
+			firstHour: clock.format(new Date(2026, 11, 19, 23)),
+			finish: clock.format(new Date(2026, 11, 20, 11, 9, 15)),
+		};
+	});
+	await page.route("**/kiln/state", (route) =>
+		route.fulfill({ json: { ...heating, started_at: startedAt } })
+	);
+	await page.goto("/#/status");
+	await expect(page.getByText("Local time")).toBeVisible();
+	const chart = page.getByRole("slider", { name: "Schedule endpoints" });
+	await expect(chart.getByText(firstHour, { exact: true })).toBeVisible();
+	await chart.press("Home");
+	await expect(chart).toHaveAttribute(
+		"aria-valuetext",
+		`Start · ${start} · 21 °C`
+	);
+	await chart.press("End");
+	await expect(chart).toHaveAttribute(
+		"aria-valuetext",
+		`Step 3 · Hold end · ${finish} · 700 °C`
+	);
 });
