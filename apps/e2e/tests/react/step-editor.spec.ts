@@ -396,7 +396,8 @@ test("keeps the active field in view when a short ramp first appears", async ({
 	await expect(target).toBeFocused();
 	await expect(target).toBeInViewport({ ratio: 1 });
 	const chart = page.getByRole("slider", { name: "Schedule endpoints" });
-	await expect(chart.getByText("0.36s")).toBeVisible();
+	// Distinct round labels, even under a second.
+	await expect(chart.getByText("0.3s", { exact: true })).toBeVisible();
 });
 
 test("focusing a short mobile form keeps both actions at the bottom", async ({

@@ -32,7 +32,10 @@ export function schedulePlot(
 	return { points, durationSeconds: seconds };
 }
 
-export function nearestEndpoint(points: readonly Endpoint[], seconds: number) {
+export function nearestEndpoint(
+	points: readonly { seconds: number }[],
+	seconds: number
+) {
 	for (const [index, point] of points.entries()) {
 		const next = points[index + 1];
 		if (!next || seconds <= (point.seconds + next.seconds) / 2) {
@@ -52,39 +55,118 @@ export function formatDuration(seconds: number) {
 		: `${minutes}m`;
 }
 
+const MINUTE = 60;
 const HOUR = 3600;
-const SHORT_INTERVALS = [1, 5, 10, 15, 30, 60, 300, 600, 900, 1800];
+const DAY = 86_400;
+// Round steps: clock minutes that divide an hour, then hours that divide a day.
+const TICK_STEPS = [
+	0.1,
+	0.2,
+	0.5,
+	1,
+	2,
+	5,
+	10,
+	15,
+	30,
+	MINUTE,
+	2 * MINUTE,
+	5 * MINUTE,
+	10 * MINUTE,
+	15 * MINUTE,
+	30 * MINUTE,
+	HOUR,
+	2 * HOUR,
+	3 * HOUR,
+	6 * HOUR,
+	12 * HOUR,
+	DAY,
+	2 * DAY,
+	7 * DAY,
+];
 
-/** Candidate ticks in elapsed seconds. Recharts skips evenly for narrower plots. */
-export function localTimeTicks(startedAt: number, duration: number) {
-	if (duration < 3) {
-		return;
-	}
-	const start = new Date(startedAt * 1000);
-	const offset = start.getMinutes() * 60 + start.getSeconds();
+/** Multiples of `step` from `offset`, up to `duration`. */
+function steppedTicks(offset: number, step: number, duration: number) {
 	const ticks: number[] = [];
-	if (duration > 48 * HOUR) {
-		// Bound the candidate count for long holds, keeping ticks on local hours across DST.
-		const hours = Math.ceil(duration / (48 * HOUR));
-		const tick = new Date(start);
-		tick.setHours(start.getHours() + (offset === 0 ? 0 : 1), 0, 0, 0);
-		while (tick.getTime() / 1000 <= startedAt + duration) {
-			ticks.push(tick.getTime() / 1000 - startedAt);
-			tick.setHours(tick.getHours() + hours);
+	for (let index = 0; ; index += 1) {
+		const seconds = Number((offset + index * step).toFixed(3));
+		if (seconds > duration) {
+			return ticks;
 		}
-		return ticks;
-	}
-	const interval =
-		duration >= 3 * HOUR
-			? HOUR
-			: (SHORT_INTERVALS.find(
-					(step) => step >= duration / 10 && (duration < 300 || step >= 60)
-				) ?? HOUR);
-	const first = (interval - (offset % interval)) % interval;
-	for (let seconds = first; seconds <= duration; seconds += interval) {
 		ticks.push(seconds);
 	}
+}
+
+/** Local hours divisible by `hours`, or midnights `hours / 24` days apart. */
+function hourTicks(startedAt: number, hours: number, duration: number) {
+	const tick = new Date(startedAt * 1000);
+	if (tick.getMinutes() || tick.getSeconds() || tick.getMilliseconds()) {
+		tick.setHours(tick.getHours() + 1, 0, 0, 0);
+	}
+	// Stepping one hour at a time follows DST.
+	while (tick.getHours() % Math.min(hours, 24)) {
+		tick.setHours(tick.getHours() + 1);
+	}
+	const ticks: number[] = [];
+	while (tick.getTime() / 1000 <= startedAt + duration) {
+		ticks.push(tick.getTime() / 1000 - startedAt);
+		if (hours < 24) {
+			tick.setHours(tick.getHours() + hours);
+		} else {
+			tick.setDate(tick.getDate() + hours / 24);
+		}
+	}
 	return ticks;
+}
+
+/** Smallest interval in seconds that a local time label can distinguish. */
+export function clockPrecision(duration: number) {
+	if (duration < 5) {
+		return 0.01;
+	}
+	return duration < 5 * MINUTE ? 1 : MINUTE;
+}
+
+/**
+ * At most `limit` axis ticks in elapsed seconds, on the smallest round step
+ * that fits. With `startedAt` they fall on whole local hours (or minutes,
+ * for firings too short to hold `limit` hours), following DST; without it,
+ * on whole multiples of the step from the start.
+ */
+export function timeTicks(duration: number, limit: number, startedAt?: number) {
+	const precision = startedAt === undefined ? 0 : clockPrecision(duration);
+	const step =
+		TICK_STEPS.find(
+			(candidate) =>
+				candidate >= precision && Math.floor(duration / candidate) + 1 <= limit
+		) ?? Math.ceil(duration / Math.max(1, limit - 1) / (7 * DAY)) * 7 * DAY;
+	if (startedAt === undefined) {
+		return steppedTicks(0, step, duration);
+	}
+	if (step >= HOUR) {
+		return hourTicks(startedAt, step / HOUR, duration);
+	}
+	// Steps under an hour divide it, so align to the local hour's marks.
+	const start = new Date(startedAt * 1000);
+	const into =
+		start.getMinutes() * MINUTE +
+		start.getSeconds() +
+		start.getMilliseconds() / 1000;
+	return steppedTicks((step - (into % step)) % step, step, duration);
+}
+
+/** Keep the seconds on sub-minute steps, even past the first minute. */
+export function elapsedTick(seconds: number) {
+	const hours = Math.floor(seconds / HOUR);
+	const minutes = Math.floor((seconds % HOUR) / MINUTE);
+	const rest = Number((seconds % MINUTE).toFixed(2));
+	return [
+		hours ? `${hours}h` : "",
+		minutes ? `${minutes}m` : "",
+		rest || seconds < MINUTE ? `${rest}s` : "",
+	]
+		.filter(Boolean)
+		.join(" ");
 }
 
 /**
