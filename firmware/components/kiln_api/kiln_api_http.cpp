@@ -153,6 +153,42 @@ void KilnApi::dispatch_request_(AsyncWebServerRequest *request) {
   request->url_to(url_buf);
   std::string_view url(url_buf);
   std::string_view path = url.substr(5);  // strip /kiln
+  if (path == "/schedules" || path.starts_with("/schedules/")) {
+    constexpr std::string_view prefix = "/schedules/";
+    constexpr std::string_view suffix = "/delete";
+    std::string_view id = path == "/schedules" ? std::string_view{} : path.substr(prefix.size());
+    const bool remove = id.ends_with(suffix);
+    if (remove)
+      id.remove_suffix(suffix.size());
+    if ((id.empty() && path != "/schedules") || id.find('/') != std::string_view::npos) {
+      request->send(404, "text/plain", "Not Found");
+      return;
+    }
+    if (request->method() == HTTP_OPTIONS) {
+      auto *response = request->beginResponse(204, "text/plain");
+      response->addHeader("Access-Control-Allow-Methods", "OPTIONS, POST");
+      response->addHeader("Access-Control-Allow-Headers", "*");
+      response->addHeader("Access-Control-Max-Age", "86400");
+      request->send(response);
+      return;
+    }
+    const bool post = request->method() == HTTP_POST;
+    if (!post && (remove || request->method() != HTTP_GET)) {
+      request->send(405, "text/plain", "Method Not Allowed");
+      return;
+    }
+    if (post && (body_too_large_ || body_.size() != body_total_ || request->contentLength() != body_total_))
+      body_.clear();
+    // Any mode but OFF leaves the heater enabled, even while the PID output
+    // is idle at the setpoint, so refuse flash writes. The simulator matches.
+    const bool busy = post && (runner_.running() || pending_mode_change_ ||
+                               kiln_->mode != climate::CLIMATE_MODE_OFF);
+    auto result = library_request(library_, id, remove, post ? &body_ : nullptr, busy);
+    auto *response = request->beginResponse(result.status, "application/json", result.body);
+    response->addHeader("Cache-Control", "no-store");
+    request->send(response);
+    return;
+  }
   if (path == "/schedule") {
     this->handle_schedule_request(request);
     return;

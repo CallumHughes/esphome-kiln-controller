@@ -140,8 +140,79 @@ export const ScheduleResponse = z.discriminatedUnion("status", [
 ]);
 export type ScheduleResponse = z.infer<typeof ScheduleResponse>;
 
+// The library has tighter limits than the existing firing endpoint.
+export const LIBRARY_LIMITS = {
+	schedules: 20,
+	steps: 40,
+	nameBytes: 64,
+} as const;
+export const LIBRARY_ERRORS = {
+	name: "schedule name must contain 1 to 64 UTF-8 bytes after trimming",
+	steps: "schedule must have at most 40 steps",
+	revision: "a positive revision is required",
+	duplicate: "schedule name already exists",
+	stale: "schedule revision has changed",
+	missing: "schedule not found",
+	full: "schedule library is full",
+	busy: "schedule library is read-only while firing",
+	storage: "schedule storage unavailable",
+} as const;
+
+const validName = (name: string) =>
+	name.length > 0 &&
+	!name.includes("\0") &&
+	name.isWellFormed() &&
+	new TextEncoder().encode(name).length <= LIBRARY_LIMITS.nameBytes;
+const revision = z
+	.number({ error: LIBRARY_ERRORS.revision })
+	.int({ error: LIBRARY_ERRORS.revision })
+	.min(1, { error: LIBRARY_ERRORS.revision })
+	.max(4_294_967_295, { error: LIBRARY_ERRORS.revision });
+const librarySteps = ScheduleRequest.shape.schedule.max(LIBRARY_LIMITS.steps, {
+	error: LIBRARY_ERRORS.steps,
+});
+export const LibraryCreateRequest = z.object(
+	{
+		name: ScheduleRequest.shape.name
+			.trim()
+			.refine(validName, { error: LIBRARY_ERRORS.name }),
+		schedule: librarySteps,
+	},
+	{ error: ERROR_REASONS.missingKey }
+);
+export const LibraryDeleteRequest = z.object(
+	{ revision },
+	{ error: LIBRARY_ERRORS.revision }
+);
+export const LibraryUpdateRequest = LibraryDeleteRequest.extend(
+	LibraryCreateRequest.shape
+);
+export type LibraryCreateRequest = z.infer<typeof LibraryCreateRequest>;
+export type LibraryUpdateRequest = z.infer<typeof LibraryUpdateRequest>;
+export type LibraryDeleteRequest = z.infer<typeof LibraryDeleteRequest>;
+
+const summary = z.strictObject({
+	id: z.string().min(1),
+	revision,
+	name: z.string().refine((name) => name === name.trim() && validName(name)),
+	step_count: z.int().min(1).max(LIBRARY_LIMITS.steps),
+});
+export const ScheduleLibrary = z.strictObject({
+	schedules: z.array(summary).max(LIBRARY_LIMITS.schedules),
+});
+export type ScheduleLibrary = z.infer<typeof ScheduleLibrary>;
+export const SavedSchedule = summary
+	.omit({ step_count: true })
+	.extend({ schedule: librarySteps });
+export type SavedSchedule = z.infer<typeof SavedSchedule>;
+
 // Exported as JSON Schema by scripts/generate-json-schema.ts.
 export const schemas = {
+	LibraryCreateRequest,
+	LibraryUpdateRequest,
+	LibraryDeleteRequest,
+	ScheduleLibrary,
+	SavedSchedule,
 	KilnState,
 	ScheduleRequest,
 	ScheduleStep,

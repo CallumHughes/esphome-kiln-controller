@@ -13,7 +13,7 @@ export function jsonSchemas(): Record<string, string> {
 	for (const [name, schema] of Object.entries(schemas)) {
 		const json = z.toJSONSchema(schema, {
 			target: "draft-07",
-			io: name === "ScheduleRequest" ? "input" : "output",
+			io: name.endsWith("Request") ? "input" : "output",
 		});
 		files[`${name}.json`] =
 			`${JSON.stringify({ title: name, ...json }, null, "\t")}\n`;

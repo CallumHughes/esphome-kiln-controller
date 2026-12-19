@@ -1,0 +1,261 @@
+[
+	{
+		"path": "",
+		"status": 200,
+		"response": {
+			"schedules": []
+		}
+	},
+	{
+		"path": "",
+		"request": {
+			"name": "  Bisque ",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		},
+		"status": 200,
+		"response": {
+			"id": "0-1",
+			"revision": 1,
+			"name": "Bisque",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		}
+	},
+	{
+		"path": "",
+		"status": 200,
+		"response": {
+			"schedules": [
+				{
+					"id": "0-1",
+					"revision": 1,
+					"name": "Bisque",
+					"step_count": 2
+				}
+			]
+		}
+	},
+	{
+		"path": "/0-1",
+		"status": 200,
+		"response": {
+			"id": "0-1",
+			"revision": 1,
+			"name": "Bisque",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		}
+	},
+	{
+		"path": "",
+		"request": {
+			"name": "Bisque",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		},
+		"status": 409,
+		"response": {
+			"status": "error",
+			"reason": "schedule name already exists"
+		}
+	},
+	{
+		"path": "",
+		"request": {
+			"name": "  ",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		},
+		"status": 422,
+		"response": {
+			"status": "error",
+			"reason": "schedule name must contain 1 to 64 UTF-8 bytes after trimming"
+		}
+	},
+	{
+		"path": "",
+		"request": {
+			"name": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		},
+		"status": 422,
+		"response": {
+			"status": "error",
+			"reason": "schedule name must contain 1 to 64 UTF-8 bytes after trimming"
+		}
+	},
+	{
+		"path": "",
+		"request": {
+			"name": "Bisque",
+			"schedule": [
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0],
+				[1, 2, 0]
+			]
+		},
+		"status": 422,
+		"response": {
+			"status": "error",
+			"reason": "schedule must have at most 40 steps"
+		}
+	},
+	{
+		"path": "",
+		"request": {
+			"name": "Bisque",
+			"schedule": [[1, 1401, 0]]
+		},
+		"status": 422,
+		"response": {
+			"status": "error",
+			"reason": "target temperature must be between 1 and 1400"
+		}
+	},
+	{
+		"path": "/0-1",
+		"request": {
+			"name": "Bisque",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		},
+		"status": 422,
+		"response": {
+			"status": "error",
+			"reason": "a positive revision is required"
+		}
+	},
+	{
+		"path": "/0-1",
+		"request": {
+			"id": "0-1",
+			"revision": 1,
+			"name": "Bisque",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		},
+		"status": 200,
+		"response": {
+			"id": "0-1",
+			"revision": 1,
+			"name": "Bisque",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		}
+	},
+	{
+		"path": "/0-1",
+		"request": {
+			"id": "0-1",
+			"revision": 1,
+			"name": "bisque",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		},
+		"status": 200,
+		"response": {
+			"id": "0-1",
+			"revision": 2,
+			"name": "bisque",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		}
+	},
+	{
+		"path": "/0-1",
+		"request": {
+			"id": "0-1",
+			"revision": 1,
+			"name": "Bisque",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		},
+		"status": 409,
+		"response": {
+			"status": "error",
+			"reason": "schedule revision has changed"
+		}
+	},
+	{
+		"path": "/0-1/delete",
+		"request": {
+			"revision": 1
+		},
+		"status": 409,
+		"response": {
+			"status": "error",
+			"reason": "schedule revision has changed"
+		}
+	},
+	{
+		"path": "/0-1/delete",
+		"request": {
+			"revision": 2
+		},
+		"status": 200,
+		"response": {
+			"status": "ok"
+		}
+	},
+	{
+		"path": "/0-1",
+		"status": 404,
+		"response": {
+			"status": "error",
+			"reason": "schedule not found"
+		}
+	},
+	{
+		"path": "",
+		"request": {
+			"name": "Bisque",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		},
+		"status": 200,
+		"response": {
+			"id": "0-2",
+			"revision": 1,
+			"name": "Bisque",
+			"schedule": [[9999, 1400, 43200], [50, 500, 0]]
+		}
+	},
+	{
+		"path": "/0-1/delete",
+		"request": {
+			"revision": 1
+		},
+		"status": 404,
+		"response": {
+			"status": "error",
+			"reason": "schedule not found"
+		}
+	}
+]

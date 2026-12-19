@@ -15,6 +15,8 @@ void KilnApi::setup() {
     ESP_LOGI(TAG, "Clock synchronized via NTP");
   });
 
+  if (!library_.load())
+    ESP_LOGE(TAG, "Schedule library unavailable");
   base_->add_handler(this);
 }
 

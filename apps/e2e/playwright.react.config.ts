@@ -14,7 +14,7 @@ export default defineConfig<KilnOptions>({
 	],
 	webServer: [
 		{
-			command: "pnpm --filter simulator exec tsx src/index.ts",
+			command: "pnpm --filter simulator exec tsx src/index.ts --memory",
 			url: `${SIMULATOR_URL}/kiln/state`,
 			env: { PORT: new URL(SIMULATOR_URL).port },
 		},

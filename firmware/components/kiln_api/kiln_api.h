@@ -5,7 +5,7 @@
 #include "esphome/components/web_server_base/web_server_base.h"
 #include "esphome/components/pid/pid_climate.h"
 #include "esphome/components/time/real_time_clock.h"
-#include "schedule_runner.h"
+#include "library_nvs.h"
 
 namespace esphome {
 namespace kiln_api {
@@ -60,6 +60,9 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   pid::PIDClimate *kiln_;
   time::RealTimeClock *time_;
   RequestHandler *handler_;
+
+  LibraryNvs storage_;
+  ScheduleLibrary library_{storage_};
 
   // request body, delivered through handleBody() before handleRequest()
   std::string body_;
