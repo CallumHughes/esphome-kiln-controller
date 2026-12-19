@@ -1,76 +1,55 @@
-import {
-	Activity,
-	ArrowRight,
-	CalendarDays,
-	Flame,
-	ListOrdered,
-} from "lucide-react";
-import type { NavLinkRenderProps } from "react-router";
-import { Link, NavLink, Route, Routes } from "react-router";
+import { Activity, Flame, ListOrdered } from "lucide-react";
+import { Link, Route, Routes, useLocation } from "react-router";
 import { buttonVariants } from "@/components/ui/button";
-import {
-	Empty,
-	EmptyContent,
-	EmptyDescription,
-	EmptyHeader,
-	EmptyMedia,
-	EmptyTitle,
-} from "@/components/ui/empty";
+import { ScheduleDetail } from "./schedule-detail";
+import { Schedules } from "./schedules";
 import { Status } from "./status";
 
+// Schedules stays active on a schedule's own page.
 const links = [
-	{ to: "/", label: "Schedules", icon: ListOrdered },
-	{ to: "/status", label: "Status", icon: Activity },
+	{
+		to: "/",
+		label: "Schedules",
+		icon: ListOrdered,
+		active: ["/", "/schedules/"],
+	},
+	{ to: "/status", label: "Status", icon: Activity, active: ["/status"] },
 ];
 
-function navigationClass({ isActive }: NavLinkRenderProps) {
+function navigationClass(isActive: boolean) {
 	return buttonVariants({
 		variant: isActive ? "default" : "ghost",
 		size: "lg",
-		className: "flex-1",
+		className: "h-11 flex-1 sm:h-9",
 	});
 }
 
 function Navigation() {
+	const { pathname } = useLocation();
 	return (
 		<nav
 			aria-label="Main"
 			className="bg-background fixed inset-x-0 bottom-0 z-10 flex gap-1 border-t p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:static sm:border-0 sm:p-0"
 		>
-			{links.map(({ to, label, icon: Icon }) => (
-				<NavLink className={navigationClass} end key={to} to={to}>
-					<Icon aria-hidden data-icon="inline-start" />
-					{label}
-				</NavLink>
-			))}
-		</nav>
-	);
-}
-
-function Schedules() {
-	return (
-		<>
-			<h1 className="text-3xl font-semibold tracking-tight">Schedules</h1>
-			<Empty className="border py-12 sm:py-20">
-				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<CalendarDays aria-hidden />
-					</EmptyMedia>
-					<EmptyTitle>
-						<h2>Schedule library coming soon</h2>
-					</EmptyTitle>
-					<EmptyDescription>
-						Use the existing controller to manage firing schedules. You can
-						monitor your kiln here.
-					</EmptyDescription>
-				</EmptyHeader>
-				<EmptyContent>
-					<Link className={buttonVariants()} to="/status">
-						View kiln status <ArrowRight aria-hidden data-icon="inline-end" />
+			{links.map(({ to, label, icon: Icon, active }) => {
+				const isActive = active.some((path) =>
+					path.endsWith("/") && path !== "/"
+						? pathname.startsWith(path)
+						: pathname === path
+				);
+				return (
+					<Link
+						aria-current={isActive ? "page" : undefined}
+						className={navigationClass(isActive)}
+						key={to}
+						to={to}
+					>
+						<Icon aria-hidden data-icon="inline-start" />
+						{label}
 					</Link>
-				</EmptyContent>
-			</Empty>
-		</>
+				);
+			})}
+		</nav>
 	);
 }
 
@@ -89,6 +68,7 @@ export function App() {
 			<main className="mx-auto grid max-w-5xl gap-6 px-5 pt-8 pb-32 sm:px-8 sm:py-12">
 				<Routes>
 					<Route element={<Schedules />} path="/" />
+					<Route element={<ScheduleDetail />} path="/schedules/:id" />
 					<Route element={<Status />} path="/status" />
 					<Route
 						element={

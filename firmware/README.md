@@ -46,7 +46,8 @@ Of course you could setup the network with Esphome as well [docs](https://esphom
 ## Schedule library
 
 The library lives on the controller. Saving, renaming and deleting schedules
-never start a firing. The original Svelte editor still uses browser storage.
+never start a firing. The React UI (`apps/react-web`) manages the library;
+the original Svelte editor still uses browser storage.
 Use the plural `/kiln/schedules` endpoints for the library. The singular
 `POST /kiln/schedule` starts a firing.
 
