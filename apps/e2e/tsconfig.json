@@ -1,6 +1,7 @@
 {
 	"extends": "@esphome-kiln-controller/config/tsconfig.base.json",
 	"compilerOptions": {
+		"lib": ["ESNext", "DOM"],
 		"noEmit": true
 	},
 	"include": ["*.ts", "tests/**/*.ts"]

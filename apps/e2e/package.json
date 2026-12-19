@@ -5,6 +5,7 @@
 	"scripts": {
 		"check-types": "tsc --noEmit",
 		"e2e": "VITE_KILN_URL=/ pnpm --filter web build && playwright test",
+		"e2e:react": "pnpm --filter react-web build && playwright test --config playwright.react.config.ts",
 		"e2e:ui": "pnpm run e2e --ui"
 	},
 	"devDependencies": {

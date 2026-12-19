@@ -33,7 +33,13 @@ jobs:
         run: pnpm build
       - name: UI output shape
         # ESPHome loads exactly these two files by URL
-        run: test -f apps/web/dist/index.js && test -f apps/web/dist/index.css
+        run: |
+          test -f apps/web/dist/index.js
+          test -f apps/web/dist/index.css
+          cd apps/react-web/dist
+          test -s index.js
+          test -s index.css
+          test -z "$(find . -type f ! -name '*.map' ! -path ./index.html ! -path ./index.js ! -path ./index.css -print)"
 
   e2e:
     runs-on: ubuntu-latest
@@ -62,6 +68,8 @@ jobs:
         run: pnpm --filter e2e exec playwright install-deps chromium
       - name: E2E
         run: pnpm e2e
+      - name: React E2E
+        run: pnpm e2e:react
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
         with:

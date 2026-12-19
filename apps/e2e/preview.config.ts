@@ -9,8 +9,13 @@ if (!target) {
 }
 
 export default defineConfig({
-	// serves ../web/dist
-	root: fileURLToPath(new URL("../web", import.meta.url)),
+	// Serve the selected production build with same-origin device endpoints.
+	root: fileURLToPath(
+		new URL(
+			process.env.REACT_PREVIEW ? "../react-web" : "../web",
+			import.meta.url
+		)
+	),
 	preview: {
 		host: "127.0.0.1",
 		strictPort: true,
