@@ -7,11 +7,18 @@ a web UI served from the device's own page.
 | ------------------------------------ | ----------------------------------------------------------------------------------------------- |
 | [`firmware`](firmware)               | ESPHome `kiln_api` external component (C++): the `/kiln/*` HTTP API and the firing control loop |
 | [`apps/web`](apps/web)               | Svelte 5 + Vite UI, loaded by the device from GitHub Pages (`index.js` / `index.css`)           |
-| [`apps/simulator`](apps/simulator)   | Hono app, to become a kiln simulator for hardware-free development (placeholder for now)        |
+| [`apps/react-web`](apps/react-web)   | React and shadcn/ui migration with read-only kiln status                                        |
+| [`apps/simulator`](apps/simulator)   | Hono kiln simulator for hardware-free development                                               |
 | [`packages/config`](packages/config) | Shared TypeScript config                                                                        |
 
 Start with the [firmware README](firmware/README.md) to flash a device, and the
 [UI README](apps/web/README.md) for local UI development and how the UI is deployed.
+
+## Browser support
+
+Both web UIs work in Chrome, Edge, Firefox and Safari if you've updated to a
+version released in the last two and a half years. We don't support devices
+that can't run a recent browser, such as iPads stuck on iPadOS 16 or 17.0.
 
 ## Development
 
@@ -20,6 +27,9 @@ Requires Node 26 (`.nvmrc`) and pnpm 12.
 ```bash
 pnpm install
 pnpm dev                # UI dev server; set apps/web/.env.local to proxy to your kiln
+pnpm dev:react          # React and simulator
+pnpm dev:react-web      # React alone, alongside an existing pnpm dev session
+pnpm e2e:react          # React production build in desktop and mobile Chromium
 pnpm build              # build every package
 pnpm check-types        # type-check every package
 pnpm check              # check formatting and lint with Ultracite (Biome)
@@ -28,6 +38,21 @@ pnpm firmware:compile   # esphome compile firmware/devices/example_kiln_api.yml 
 ```
 
 Firmware changes are ESPHome C++ and are not covered by Biome or the TypeScript checks.
+
+### React preview
+
+Run `pnpm dev:react` and open [Status](http://localhost:5174/#/status).
+The React app polls the simulator every five seconds while Status is open.
+To monitor a device instead, set `KILN_DEVICE_URL` in `apps/react-web/.env.local`
+and restart the dev server. The Schedules page is a placeholder. Use the
+existing Svelte UI to manage schedules.
+
+Run `pnpm --filter react-web test` for component tests. Before the first
+browser test, run `pnpm --filter e2e exec playwright install chromium`.
+`pnpm --filter react-web build` produces the device assets in
+`apps/react-web/dist`. GitHub Pages continues to publish the Svelte build.
+Follow [the React migration](https://github.com/CallumHughes/esphome-kiln-controller/issues/34)
+for the rollout and feature backlog.
 
 ## Credits
 

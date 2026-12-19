@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+:root {
+	--cream: #f2e9e1;
+	--mist: #d1ddd6;
+	--sage: #7f978a;
+	--periwinkle: #8ba2cd;
+	--navy: #2d4263;
+
+	--background: #f8f8f5;
+	--foreground: var(--navy);
+	--card: #fff;
+	--muted-foreground: #495668;
+	--border: #dce2e5;
+	--primary: var(--navy);
+	--primary-foreground: #fff;
+	--active-step: #91482e;
+	--accent: var(--periwinkle);
+	--accent-foreground: #14233b;
+	--success: #365945;
+	--destructive: #8b382a;
+	--destructive-surface: #f9e5df;
+	--radius: 0.75rem;
+	color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--background: #131e2d;
+		--foreground: #f2f5fa;
+		--card: #1e2d42;
+		--muted-foreground: #c3cfdc;
+		--border: #35475e;
+		--primary: #afc6f0;
+		--primary-foreground: #14233b;
+		--active-step: #f2aa89;
+		--success: var(--mist);
+		--destructive: #ffb5a3;
+		--destructive-surface: #482821;
+	}
+}
+
+@theme inline {
+	--color-background: var(--background);
+	--color-foreground: var(--foreground);
+	--color-card: var(--card);
+	--color-card-foreground: var(--foreground);
+	--color-navigation: var(--navy);
+	--color-navigation-foreground: var(--cream);
+	--color-sage: var(--sage);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-border: var(--border);
+	--color-primary: var(--primary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-accent-foreground: var(--accent-foreground);
+	--color-active-step: var(--active-step);
+	--color-accent: var(--accent);
+	--color-success: var(--success);
+	--color-destructive: var(--destructive);
+	--color-destructive-surface: var(--destructive-surface);
+	--radius-lg: var(--radius);
+}
+
+@layer base {
+	* {
+		border-color: var(--border);
+	}
+	body {
+		color: var(--foreground);
+		background: var(--background);
+	}
+	esp-app {
+		display: block;
+	}
+}

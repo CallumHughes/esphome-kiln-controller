@@ -29,6 +29,14 @@
           "source": "haydenbleasel/ultracite",
           "skills": ["ultracite"],
         },
+        {
+          "source": "shadcn/ui",
+          "skills": ["shadcn"],
+        },
+        {
+          "source": "vercel-labs/agent-skills",
+          "skills": ["vercel-react-best-practices", "vercel-composition-patterns"],
+        },
       ],
     },
   },

@@ -19,3 +19,12 @@ These follow the `playwright-e2e-conventions` skill from `CallumHughes/drop-watc
 - Use role, label or placeholder locators. If an element has no accessible name, add one in `apps/web` (an `aria-label`); don't fall back to CSS selectors.
 - No `waitForTimeout`. Status polls every 5 s, so give assertions that wait on kiln state a longer timeout.
 - Take error strings from `packages/contract` (`ERROR_REASONS`), not copies.
+
+## React migration
+
+`pnpm e2e:react` builds the React app and runs `tests/react` with
+`playwright.react.config.ts` on desktop and mobile Chromium. The preview uses
+port 4182. Run the Svelte and React suites sequentially as both start a
+simulator on port 3100. React uses `simulatorUrl: null` to skip the automatic
+cancel requests for its read-only tests. Keep the separate device-page test
+loading only the compiled JS and CSS from a second origin.
