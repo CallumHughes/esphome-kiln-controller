@@ -70,7 +70,7 @@ export function App() {
  */
 function SchedulePage() {
 	return (
-		<main className="mx-auto grid max-w-5xl gap-6 px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-8 sm:px-8 sm:py-12">
+		<main className="mx-auto flex min-h-dvh max-w-5xl flex-col gap-6 px-5 pt-[max(1rem,env(safe-area-inset-top))] sm:grid sm:min-h-0 sm:px-8 sm:py-12">
 			<Outlet />
 		</main>
 	);

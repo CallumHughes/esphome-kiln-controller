@@ -1,5 +1,6 @@
 import type { KilnState } from "@esphome-kiln-controller/contract";
 import { useQuery } from "@tanstack/react-query";
+import { useId } from "react";
 
 interface Reading {
 	etag: string | null;
@@ -64,4 +65,35 @@ export function useKilnState() {
 		refetchInterval: 5000,
 		networkMode: "always",
 	});
+}
+
+// Above this an idle kiln is still cooling from its last firing, so its
+// reading says nothing about where a later firing will start.
+const PREVIEW_AMBIENT_LIMIT = 50;
+
+// Scope the reading to the page, so saving a revision can remount the form
+// without changing the starting point. Status keeps its own polling query.
+// Only an idle kiln near room temperature gives the reading. A firing, hot or
+// unreachable kiln gives null, and the preview assumes room temperature.
+export function usePreviewTemperature() {
+	const page = useId();
+	const { data } = useQuery({
+		queryKey: ["preview-temperature", page],
+		queryFn: async ({ signal }) => {
+			const { state } = await readState(signal);
+			const { running, temperature } = state;
+			if (
+				running ||
+				temperature === null ||
+				temperature > PREVIEW_AMBIENT_LIMIT
+			) {
+				return null;
+			}
+			return Math.max(0, Math.round(temperature));
+		},
+		staleTime: "static",
+		retry: false,
+		networkMode: "always",
+	});
+	return data ?? null;
 }
