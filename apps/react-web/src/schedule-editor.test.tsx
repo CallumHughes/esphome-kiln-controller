@@ -549,18 +549,18 @@ test("previews the valid prefix even without a name and recovers after correctio
 	).toBeDefined();
 	type("Step 1 Ramp (°C/h)", "100");
 	type("Step 1 Target (°C)", "200");
-	expect(await screen.findByText("Assuming 0 °C")).toBeDefined();
+	expect(await screen.findByText("Assuming 20 °C")).toBeDefined();
 	press("Add step");
 	press("Add step");
 	type("Step 3 Target (°C)", "100");
-	expect(screen.getByText("Subtotal · Step 1 · 2h 0m")).toBeDefined();
+	expect(screen.getByText("Subtotal · Step 1 · 1h 48m")).toBeDefined();
 	type("Step 2 Target (°C)", "300");
-	expect(screen.getByText("Estimated duration · 5h 0m")).toBeDefined();
+	expect(screen.getByText("Estimated duration · 4h 48m")).toBeDefined();
 	type("Step 2 Hold (min)", "");
-	expect(screen.getByText("Subtotal · Step 1 · 2h 0m")).toBeDefined();
+	expect(screen.getByText("Subtotal · Step 1 · 1h 48m")).toBeDefined();
 	type("Step 1 Ramp (°C/h)", "0");
 	expect(screen.queryByRole("slider")).toBeNull();
-	expect(screen.queryByText("Subtotal · Step 1 · 2h 0m")).toBeNull();
+	expect(screen.queryByText("Subtotal · Step 1 · 1h 48m")).toBeNull();
 });
 
 test("uses one rounded reading across edits and saving a revision", async () => {
@@ -583,3 +583,24 @@ test("uses one rounded reading across edits and saving a revision", async () => 
 		kiln.requests.filter((request) => request === "GET /kiln/state")
 	).toHaveLength(1);
 });
+
+test.each([
+	{ running: true, temperature: 900, label: "Assuming 20 °C" },
+	{ running: false, temperature: 200, label: "Assuming 20 °C" },
+	{ running: false, temperature: 50, label: "Starting at 50 °C" },
+])(
+	"previews from $label when the kiln reads $temperature °C, running $running",
+	async ({ running, temperature, label }) => {
+		const kiln = fakeKiln([bisque]);
+		kiln.running = running;
+		kiln.temperature = temperature;
+		const { client } = await openSchedule();
+		await waitFor(() =>
+			expect(
+				client.getQueryCache().findAll({ queryKey: ["preview-temperature"] })[0]
+					?.state.status
+			).toBe("success")
+		);
+		expect(screen.getByText(label)).toBeDefined();
+	}
+);

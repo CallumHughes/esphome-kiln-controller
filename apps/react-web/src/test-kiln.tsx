@@ -25,6 +25,7 @@ export interface FakeKiln {
 	entries: Map<string, SavedSchedule>;
 	fetch: Mock<typeof fetch>;
 	requests: string[];
+	running: boolean;
 	temperature: number | null;
 }
 
@@ -98,6 +99,7 @@ export function fakeKiln(
 	const kiln: FakeKiln = {
 		entries,
 		temperature: 20,
+		running: false,
 		busy: false,
 		down: false,
 		requests: [],
@@ -110,7 +112,11 @@ export function fakeKiln(
 			}
 			if (url === "/kiln/state") {
 				return Promise.resolve(
-					Response.json({ ...idle, temperature: kiln.temperature })
+					Response.json({
+						...idle,
+						running: kiln.running,
+						temperature: kiln.temperature,
+					})
 				);
 			}
 			const { id, remove } = LIBRARY_PATH.exec(url)?.groups ?? {};

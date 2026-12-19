@@ -345,8 +345,8 @@ test("inspects schedule endpoints on a narrow phone or desktop", async ({
 	await page.route("**/kiln/state", (route) => route.fulfill({ status: 503 }));
 	const { id } = await saveBisque(page);
 	await page.goto(`/#/schedules/${id}`);
-	await expect(page.getByText("Assuming 0 °C")).toBeVisible();
-	await expect(page.getByText("Estimated duration · 8h 35m")).toBeVisible();
+	await expect(page.getByText("Assuming 20 °C")).toBeVisible();
+	await expect(page.getByText("Estimated duration · 8h 23m")).toBeVisible();
 	const chart = page.getByRole("slider", { name: "Schedule endpoints" });
 	await chart.scrollIntoViewIfNeeded();
 	const box = await chart.boundingBox();
@@ -361,20 +361,20 @@ test("inspects schedule endpoints on a narrow phone or desktop", async ({
 	}
 	await expect(chart).toHaveAttribute(
 		"aria-valuetext",
-		"Step 2 · Hold end · 8h 35m · 950 °C"
+		"Step 2 · Hold end · 8h 23m · 950 °C"
 	);
 	await chart.press("ArrowLeft");
 	await expect(chart).toHaveAttribute(
 		"aria-valuetext",
-		"Step 2 · Ramp end · 8h 20m · 950 °C"
+		"Step 2 · Ramp end · 8h 8m · 950 °C"
 	);
 	await chart.press("ArrowLeft");
 	await expect(
-		page.getByText("Step 1 · Ramp end · 6h 0m · 600 °C")
+		page.getByText("Step 1 · Ramp end · 5h 48m · 600 °C")
 	).toBeVisible();
 	await expect(chart).toHaveCSS("touch-action", "pan-y");
 	await page.getByLabel(TARGET(2)).fill("");
-	await expect(page.getByText("Subtotal · Step 1 · 6h 0m")).toBeVisible();
+	await expect(page.getByText("Subtotal · Step 1 · 5h 48m")).toBeVisible();
 	expect(
 		await page.evaluate(
 			() => document.documentElement.scrollWidth <= window.innerWidth
@@ -391,7 +391,7 @@ test("keeps the active field in view when a short ramp first appears", async ({
 	await page.goto("/#/new");
 	await page.getByLabel(RAMP(1)).fill("9999");
 	const target = page.getByLabel(TARGET(1));
-	await target.fill("1");
+	await target.fill("21");
 	await expect(page.getByText("Estimated duration · <1s")).toBeVisible();
 	await expect(target).toBeFocused();
 	await expect(target).toBeInViewport({ ratio: 1 });

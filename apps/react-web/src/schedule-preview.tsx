@@ -143,20 +143,24 @@ function Profile({ points, durationSeconds }: ReturnType<typeof schedulePlot>) {
 	);
 }
 
+// Room temperature, used when the kiln gives no usable reading.
+const ASSUMED_START_TEMPERATURE = 20;
+
 export function SchedulePreview({
 	steps,
 	errors,
-	startTemperature,
+	startTemperature: reading,
 }: {
 	steps: readonly DraftStep[];
 	errors: DraftErrors["steps"];
-	startTemperature: number;
+	startTemperature: number | null;
 }) {
 	const invalid = steps.findIndex(
 		(step) => Object.keys(errors[step.key] ?? {}).length > 0
 	);
 	const valid = invalid < 0 ? steps : steps.slice(0, invalid);
 	const schedule = toSchedule(valid);
+	const startTemperature = reading ?? ASSUMED_START_TEMPERATURE;
 	const plot = schedulePlot(schedule, startTemperature);
 	const expanded = plot.durationSeconds > 0;
 	// Completing or clearing the first step changes the height above the keypad.
@@ -181,9 +185,9 @@ export function SchedulePreview({
 								{label} · {formatDuration(plot.durationSeconds)}
 							</span>
 							<span>
-								{startTemperature
-									? `Starting at ${startTemperature} °C`
-									: "Assuming 0 °C"}
+								{reading === null
+									? `Assuming ${startTemperature} °C`
+									: `Starting at ${startTemperature} °C`}
 							</span>
 						</span>
 					) : (

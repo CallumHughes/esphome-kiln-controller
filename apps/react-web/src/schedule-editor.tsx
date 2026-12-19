@@ -354,7 +354,7 @@ export function ScheduleEditor({
 }: {
 	/** Shown instead of the generic request error, such as a stale revision. */
 	alert?: ReactNode;
-	startTemperature: number;
+	startTemperature: number | null;
 	initialName: string;
 	initialSteps: () => DraftStep[];
 	loadingLatest?: boolean;
