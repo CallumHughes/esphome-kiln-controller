@@ -6,6 +6,33 @@ interface Reading {
 	state: KilnState;
 }
 
+function isNumber(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+// ESPHome answers HTTP 200 with `{}` when the state JSON overflows its buffer.
+// Check the fields the UI reads by hand so zod stays out of the bundle.
+function isKilnState(value: unknown): value is KilnState {
+	if (typeof value !== "object" || value === null) {
+		return false;
+	}
+	const state = value as Record<string, unknown>;
+	const schedule = state.schedule as Record<string, unknown> | null;
+	return (
+		typeof state.running === "boolean" &&
+		Number.isInteger(state.step) &&
+		(state.temperature === null || isNumber(state.temperature)) &&
+		isNumber(state.target_temperature) &&
+		typeof schedule === "object" &&
+		schedule !== null &&
+		typeof schedule.name === "string" &&
+		Array.isArray(schedule.steps) &&
+		schedule.steps.every(
+			(step) => Array.isArray(step) && step.length === 3 && step.every(isNumber)
+		)
+	);
+}
+
 async function readState(
 	signal: AbortSignal,
 	previous?: Reading
@@ -21,7 +48,11 @@ async function readState(
 	if (!response.ok) {
 		throw new Error(`Kiln returned HTTP ${response.status}`);
 	}
-	return { state: await response.json(), etag: response.headers.get("ETag") };
+	const state: unknown = await response.json();
+	if (!isKilnState(state)) {
+		throw new Error("Kiln sent an incomplete state");
+	}
+	return { state, etag: response.headers.get("ETag") };
 }
 
 export function useKilnState() {

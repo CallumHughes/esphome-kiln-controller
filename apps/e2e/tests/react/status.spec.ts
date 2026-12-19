@@ -42,7 +42,8 @@ test("runs on a device page with only the two external assets and preserves scro
 		if (path === "/") {
 			return route.fulfill({
 				contentType: "text/html",
-				body: `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="${assets}/index.css"><esp-app></esp-app><script src="${assets}/index.js"></script>`,
+				// ESPHome 2026.12 build_index_html() output with css_url/js_url set; it has no viewport meta.
+				body: `<!DOCTYPE html><html><head><meta charset=UTF-8><link rel=icon href=data:><link rel=stylesheet href="${assets}/index.css"></head><body><esp-app></esp-app><script src="${assets}/index.js"></script></body></html>`,
 			});
 		}
 		requests.push(`${request.method()} ${path}`);
@@ -62,6 +63,10 @@ test("runs on a device page with only the two external assets and preserves scro
 	});
 	await page.goto(`${device}/#/status`);
 	await expect(page.getByText("312.5")).toBeVisible();
+	// Mobile browsers lay out at ~980px unless the UI adds a viewport meta tag.
+	expect(await page.evaluate(() => window.innerWidth)).toBe(
+		page.viewportSize()?.width
+	);
 	await expect(page.getByRole("heading", { name: "Status" })).toHaveCSS(
 		"font-weight",
 		"600"

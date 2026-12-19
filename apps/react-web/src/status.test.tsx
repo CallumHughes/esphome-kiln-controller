@@ -40,6 +40,7 @@ test("keeps the last reading across unchanged and failed requests, then recovers
 		.mockResolvedValueOnce(Response.json(heating, { headers: { ETag: '"1"' } }))
 		.mockResolvedValueOnce(new Response(null, { status: 304 }))
 		.mockResolvedValueOnce(new Response(null, { status: 500 }))
+		.mockResolvedValueOnce(Response.json({}))
 		.mockResolvedValueOnce(Response.json(idle));
 	const client = renderStatus(read);
 	expect(screen.getByText("Connecting…")).toBeDefined();
@@ -57,6 +58,12 @@ test("keeps the last reading across unchanged and failed requests, then recovers
 		"last known"
 	);
 	expect(screen.getByText("312.5")).toBeDefined();
+	// ESPHome sends 200 `{}` when the state JSON overflows.
+	await act(() => client.refetchQueries());
+	// Let the query's batched notification render before checking the page.
+	await act(() => new Promise((resolve) => setTimeout(resolve)));
+	expect(screen.getByRole("alert").textContent).toContain("last known");
+	expect(screen.getByText("Step 1 of 3")).toBeDefined();
 	await act(() => client.refetchQueries());
 	expect(await screen.findByText("Connected")).toBeDefined();
 	expect(screen.getByText("No schedule running")).toBeDefined();
