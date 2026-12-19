@@ -87,13 +87,17 @@ function Firing({ state }: { state?: KilnState }) {
 }
 
 export function Status() {
-	const { data, isError, isPending } = useKilnState();
+	const { data, isError, isFetchedAfterMount } = useKilnState();
 	const state = data?.state;
+	// Cached readings and errors from an earlier visit say nothing about the
+	// kiln now, so only a request made since this page mounted sets the status.
+	const confirmed = isFetchedAfterMount;
+	const disconnected = confirmed && isError;
 	let connection = "Connected";
-	if (isError) {
+	if (!confirmed) {
+		connection = state ? "Reconnecting…" : "Connecting…";
+	} else if (isError) {
 		connection = "Disconnected";
-	} else if (isPending) {
-		connection = "Connecting…";
 	}
 	return (
 		<>
@@ -102,8 +106,8 @@ export function Status() {
 				<span
 					className={cn(
 						"flex items-center gap-2 text-sm font-medium",
-						isPending ? "text-muted-foreground" : "text-success",
-						isError && "text-destructive"
+						confirmed ? "text-success" : "text-muted-foreground",
+						disconnected && "text-destructive"
 					)}
 					role="status"
 				>
@@ -111,7 +115,12 @@ export function Status() {
 					{connection}
 				</span>
 			</div>
-			{isError ? (
+			{!confirmed && state ? (
+				<p className="bg-muted text-muted-foreground rounded-lg p-4">
+					Showing the last known readings until the kiln responds.
+				</p>
+			) : null}
+			{disconnected ? (
 				<p
 					className="bg-destructive-surface text-destructive rounded-lg p-4"
 					role="alert"

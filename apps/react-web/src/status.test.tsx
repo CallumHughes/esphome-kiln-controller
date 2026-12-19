@@ -12,11 +12,11 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-function renderStatus(fetchMock: typeof fetch) {
+function renderStatus(
+	fetchMock: typeof fetch,
+	client = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
+) {
 	vi.stubGlobal("fetch", fetchMock);
-	const client = new QueryClient({
-		defaultOptions: { queries: { gcTime: 0 } },
-	});
 	render(
 		<QueryClientProvider client={client}>
 			<Status />
@@ -60,6 +60,30 @@ test("keeps the last reading across unchanged and failed requests, then recovers
 	await act(() => client.refetchQueries());
 	expect(await screen.findByText("Connected")).toBeDefined();
 	expect(screen.getByText("No schedule running")).toBeDefined();
+});
+
+test("marks cached readings as last known until a new request succeeds", async () => {
+	const client = renderStatus(
+		async () => Response.json(heating),
+		new QueryClient()
+	);
+	expect(await screen.findByText("Connected")).toBeDefined();
+	cleanup();
+	const { promise, resolve } = Promise.withResolvers<Response>();
+	renderStatus(() => promise, client);
+	expect(screen.getByText("Reconnecting…")).toBeDefined();
+	expect(screen.getByText("312.5")).toBeDefined();
+	expect(
+		screen.getByText("Showing the last known readings until the kiln responds.")
+	).toBeDefined();
+	await act(async () => resolve(Response.json(idle)));
+	expect(await screen.findByText("Connected")).toBeDefined();
+	expect(
+		screen.queryByText(
+			"Showing the last known readings until the kiln responds."
+		)
+	).toBeNull();
+	client.clear();
 });
 
 test("reports a failed initial request and stops polling after unmount", async () => {
