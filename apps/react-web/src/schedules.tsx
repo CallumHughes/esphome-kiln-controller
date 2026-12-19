@@ -9,9 +9,9 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link } from "react-router";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -31,7 +31,6 @@ import type { ScheduleSummary } from "@/lib/schedule-library";
 import { LIBRARY_LIMITS, useScheduleLibrary } from "@/lib/schedule-library";
 import type { ScheduleAction } from "./schedule-dialogs";
 import {
-	CreateScheduleDialog,
 	LoadError,
 	ScheduleActionDialogs,
 	touch,
@@ -143,28 +142,25 @@ function Loading() {
 }
 
 export function Schedules() {
-	const navigate = useNavigate();
 	const { data, error, isError, isFetching, isPending, refetch } =
 		useScheduleLibrary();
-	const [creating, setCreating] = useState(false);
 	const full = (data?.length ?? 0) >= LIBRARY_LIMITS.schedules;
 	// The empty state has its own Create button.
 	const empty = data?.length === 0;
-	const startCreating = useCallback(() => setCreating(true), []);
-	const openCreated = useCallback(
-		(id: string) => navigate(`/schedules/${encodeURIComponent(id)}`),
-		[navigate]
-	);
-	const createButton = (
-		<Button
-			className={touch}
-			disabled={isPending || full}
-			onClick={startCreating}
-		>
-			<Plus aria-hidden data-icon="inline-start" />
-			Create schedule
-		</Button>
-	);
+	// A link can't be disabled, so show a disabled button instead while the
+	// list loads or the library is full.
+	const createButton =
+		isPending || full ? (
+			<Button className={touch} disabled>
+				<Plus aria-hidden data-icon="inline-start" />
+				Create schedule
+			</Button>
+		) : (
+			<Link className={buttonVariants({ className: touch })} to="/new">
+				<Plus aria-hidden data-icon="inline-start" />
+				Create schedule
+			</Link>
+		);
 	const headerButton = empty ? null : createButton;
 	let content: ReactNode = isError ? null : <Loading />;
 	if (data?.length === 0) {
@@ -221,13 +217,6 @@ export function Schedules() {
 				</Alert>
 			) : null}
 			{content}
-			{creating ? (
-				<CreateScheduleDialog
-					onCreated={openCreated}
-					onOpenChange={setCreating}
-					open
-				/>
-			) : null}
 		</>
 	);
 }

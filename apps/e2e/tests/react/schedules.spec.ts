@@ -12,24 +12,23 @@ test("creates, renames, duplicates and deletes saved schedules", async ({
 	await page.goto("/#/");
 	await expect(page.getByText("No saved schedules")).toBeVisible();
 
-	await page.getByRole("button", { name: "Create schedule" }).click();
-	const create = page.getByRole("dialog", { name: "Create schedule" });
+	await page.getByRole("link", { name: "Create schedule" }).click();
+	const create = page.getByRole("form", { name: "Schedule" });
 	await create.getByRole("button", { name: "Save schedule" }).click();
 	await expect(create.getByText("Enter a name.")).toBeVisible();
 	await create.getByLabel("Name").fill("Bisque");
-	await create.getByLabel("Ramp (°C/h)").fill("100");
-	await create.getByLabel("Target (°C)").fill("950");
-	await create.getByLabel("Hold (min)").fill("15");
+	await create.getByLabel("Step 1 Ramp (°C/h)").fill("100");
+	await create.getByLabel("Step 1 Target (°C)").fill("950");
+	await create.getByLabel("Step 1 Hold (min)").fill("15");
 	await create.getByRole("button", { name: "Save schedule" }).click();
 	await expect(
 		page.getByRole("heading", { name: "Bisque", level: 1 })
 	).toBeVisible();
-	await expect(page.getByText("Target 950 °C")).toBeVisible();
+	await expect(create.getByLabel("Step 1 Target (°C)")).toHaveValue("950");
 
-	await page.getByRole("button", { name: "Rename" }).click();
-	const rename = page.getByRole("dialog", { name: "Rename schedule" });
-	await rename.getByLabel("Name").fill("Bisque 04");
-	await rename.getByRole("button", { name: "Rename" }).click();
+	// The schedule's page is its form, so renaming is editing the name.
+	await create.getByLabel("Name").fill("Bisque 04");
+	await create.getByRole("button", { name: "Save changes" }).click();
 	await expect(
 		page.getByRole("heading", { name: "Bisque 04", level: 1 })
 	).toBeVisible();
@@ -43,7 +42,7 @@ test("creates, renames, duplicates and deletes saved schedules", async ({
 	await expect(
 		page.getByRole("heading", { name: "Bisque 04 copy", level: 1 })
 	).toBeVisible();
-	await expect(page.getByText("Hold 15 min")).toBeVisible();
+	await expect(create.getByLabel("Step 1 Hold (min)")).toHaveValue("15");
 
 	// Going back from the copy must not retarget its confirmation to the original.
 	await page.getByRole("button", { name: "Delete" }).click();
@@ -59,13 +58,14 @@ test("creates, renames, duplicates and deletes saved schedules", async ({
 	await expect(list.getByRole("listitem")).toHaveCount(2);
 
 	// A name in use is refused before saving.
-	await page.getByRole("button", { name: "Create schedule" }).click();
+	await page.getByRole("link", { name: "Create schedule" }).click();
 	await create.getByLabel("Name").fill("Bisque 04");
 	await create.getByRole("button", { name: "Save schedule" }).click();
 	await expect(
 		create.getByText("A schedule with this name already exists.")
 	).toBeVisible();
-	await create.getByRole("button", { name: "Cancel" }).click();
+	await create.getByRole("link", { name: "Cancel" }).click();
+	await page.getByRole("button", { name: "Discard changes" }).click();
 
 	const remove = async () => {
 		await page
@@ -110,11 +110,12 @@ test("long unbroken names fit in each schedule dialog", async ({
 	});
 	expect(response.ok()).toBe(true);
 	await page.goto("/#/");
-	await page.getByRole("link", { name }).click();
 	const dialog = page.getByRole("dialog");
-	await page.getByRole("button", { name: "Rename" }).click();
+	await page.getByRole("button", { name: `More actions for ${name}` }).click();
+	await page.getByRole("menuitem", { name: "Rename" }).click();
 	await expectDialogFits(dialog);
 	await dialog.getByRole("button", { name: "Cancel" }).click();
+	await page.getByRole("link", { name }).click();
 	await page.getByRole("button", { name: "Duplicate" }).click();
 	await expectDialogFits(dialog);
 	await dialog.getByRole("button", { name: "Cancel" }).click();
@@ -129,11 +130,11 @@ test("saved schedules survive clearing browser data and appear in another browse
 	scheduleLibrary: _library,
 }) => {
 	await page.goto("/#/");
-	await page.getByRole("button", { name: "Create schedule" }).click();
-	const create = page.getByRole("dialog", { name: "Create schedule" });
+	await page.getByRole("link", { name: "Create schedule" }).click();
+	const create = page.getByRole("form", { name: "Schedule" });
 	await create.getByLabel("Name").fill("Shared glaze");
-	await create.getByLabel("Ramp (°C/h)").fill("200");
-	await create.getByLabel("Target (°C)").fill("1220");
+	await create.getByLabel("Step 1 Ramp (°C/h)").fill("200");
+	await create.getByLabel("Step 1 Target (°C)").fill("1220");
 	await create.getByRole("button", { name: "Save schedule" }).click();
 	await expect(
 		page.getByRole("heading", { name: "Shared glaze", level: 1 })
@@ -153,7 +154,7 @@ test("saved schedules survive clearing browser data and appear in another browse
 		const second = await other.newPage();
 		await second.goto("/#/");
 		await second.getByRole("link", { name: SHARED }).click();
-		await expect(second.getByText("Target 1220 °C")).toBeVisible();
+		await expect(second.getByLabel("Step 1 Target (°C)")).toHaveValue("1220");
 	} finally {
 		await other.close();
 	}

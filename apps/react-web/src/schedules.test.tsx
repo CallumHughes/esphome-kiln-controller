@@ -3,154 +3,27 @@ import type {
 	ScheduleStep,
 } from "@esphome-kiln-controller/contract";
 import { LIBRARY_ERRORS } from "@esphome-kiln-controller/contract";
-import {
-	onlineManager,
-	QueryClient,
-	QueryClientProvider,
-} from "@tanstack/react-query";
+import { onlineManager } from "@tanstack/react-query";
 import {
 	act,
 	cleanup,
 	fireEvent,
-	render,
 	screen,
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
-import type { Mock } from "vitest";
-import { afterEach, expect, test, vi } from "vitest";
-import { App } from "./app";
+import { afterEach, expect, test } from "vitest";
+import { error, fakeKiln, renderApp } from "./test-kiln";
 
 afterEach(() => {
 	cleanup();
 });
 
-const LIBRARY_PATH =
-	/^\/kiln\/schedules(?:\/(?<id>[^/]+))?(?<remove>\/delete)?$/u;
 const BISQUE = /Bisque/u;
-const STEP_RANGE = /Enter a whole number from 1 to/u;
+const STEP_RANGE = /Use 1 to/u;
 const FIRING = /The kiln is firing or heating/u;
 const CHANGED = /changed in another browser/u;
 const UNREACHABLE = /Could not reach the kiln/u;
-
-const error = (status: number, reason: string) =>
-	Response.json({ status: "error", reason }, { status });
-
-interface FakeKiln {
-	busy: boolean;
-	down: boolean;
-	entries: Map<string, SavedSchedule>;
-	fetch: Mock<typeof fetch>;
-	requests: string[];
-}
-
-/** A kiln library in memory, with the API's revision and name rules. */
-function fakeKiln(initial: Omit<SavedSchedule, "id" | "revision">[] = []) {
-	let next = 0;
-	const entries = new Map<string, SavedSchedule>();
-	const add = (name: string, schedule: ScheduleStep[]) => {
-		next += 1;
-		const saved = { id: `${next}-1`, revision: 1, name, schedule };
-		entries.set(saved.id, saved);
-		return saved;
-	};
-	for (const { name, schedule } of initial) {
-		add(name, schedule);
-	}
-	const clash = (name: string, id?: string) =>
-		[...entries.values()].some(
-			(entry) => entry.name === name && entry.id !== id
-		);
-
-	function read(id?: string): Response {
-		if (!id) {
-			return Response.json({
-				schedules: [...entries.values()].map(({ schedule, ...summary }) => ({
-					...summary,
-					step_count: schedule.length,
-				})),
-			});
-		}
-		const saved = entries.get(id);
-		return saved ? Response.json(saved) : error(404, LIBRARY_ERRORS.missing);
-	}
-
-	function write(
-		body: { name: string; revision?: number; schedule: ScheduleStep[] },
-		id?: string,
-		remove = false
-	): Response {
-		if (!id) {
-			return clash(body.name)
-				? error(409, LIBRARY_ERRORS.duplicate)
-				: Response.json(add(body.name, body.schedule));
-		}
-		const saved = entries.get(id);
-		if (!saved) {
-			return error(404, LIBRARY_ERRORS.missing);
-		}
-		if (saved.revision !== body.revision) {
-			return error(409, LIBRARY_ERRORS.stale);
-		}
-		if (remove) {
-			entries.delete(id);
-			return Response.json({ status: "ok" });
-		}
-		if (clash(body.name, id)) {
-			return error(409, LIBRARY_ERRORS.duplicate);
-		}
-		const updated = {
-			...saved,
-			revision: saved.revision + 1,
-			name: body.name,
-			schedule: body.schedule,
-		};
-		entries.set(id, updated);
-		return Response.json(updated);
-	}
-
-	const kiln: FakeKiln = {
-		entries,
-		busy: false,
-		down: false,
-		requests: [],
-		fetch: vi.fn<typeof fetch>((input, init) => {
-			const method = init?.method ?? "GET";
-			const url = String(input);
-			kiln.requests.push(`${method} ${url}`);
-			if (kiln.down) {
-				return Promise.reject(new TypeError("Failed to fetch"));
-			}
-			const { id, remove } = LIBRARY_PATH.exec(url)?.groups ?? {};
-			if (method === "GET") {
-				return Promise.resolve(read(id));
-			}
-			if (kiln.busy) {
-				return Promise.resolve(error(409, LIBRARY_ERRORS.busy));
-			}
-			return Promise.resolve(
-				write(JSON.parse(String(init?.body)), id, Boolean(remove))
-			);
-		}),
-	};
-	vi.stubGlobal("fetch", kiln.fetch);
-	return kiln;
-}
-
-function renderApp(path = "/") {
-	const client = new QueryClient({
-		defaultOptions: { queries: { gcTime: Number.POSITIVE_INFINITY } },
-	});
-	render(
-		<QueryClientProvider client={client}>
-			<MemoryRouter initialEntries={[path]}>
-				<App />
-			</MemoryRouter>
-		</QueryClientProvider>
-	);
-	return client;
-}
 
 const bisque: { name: string; schedule: ScheduleStep[] } = {
 	name: "Bisque",
@@ -185,33 +58,43 @@ test("lists saved schedules and opens one to show its steps", async () => {
 	expect(
 		await screen.findByRole("heading", { name: "Bisque", level: 1 })
 	).toBeDefined();
+	// The schedule's page is its form, with nothing to save until it changes.
 	const steps = screen.getByRole("list", { name: "Schedule steps" });
-	expect(within(steps).getAllByRole("listitem")[1]?.textContent).toBe(
-		"Step 2150 °C/hTarget 950 °CHold 15 min"
+	expect(within(steps).getAllByRole("listitem")).toHaveLength(2);
+	expect(screen.getByLabelText("Step 2 Ramp (°C/h)")).toHaveProperty(
+		"value",
+		"150"
 	);
+	expect(screen.getByLabelText("Step 2 Hold (min)")).toHaveProperty(
+		"value",
+		"15"
+	);
+	expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
 	expect(screen.getByRole("link", { name: "Schedules" })).toHaveProperty(
 		"ariaCurrent",
 		"page"
 	);
 });
 
-test("creates a schedule with one step without starting a firing", async () => {
+test("creates a schedule on its own page without starting a firing", async () => {
 	const kiln = fakeKiln();
 	renderApp();
 	await screen.findByText("No saved schedules");
-	fireEvent.click(screen.getByRole("button", { name: "Create schedule" }));
-	press("Save schedule");
-	expect(within(dialog()).getByText("Enter a name.")).toBeDefined();
-	expect(within(dialog()).getAllByText(STEP_RANGE)).toHaveLength(2);
-	type("Name", "  Candle ");
-	type("Ramp (°C/h)", "60");
-	type("Target (°C)", "120");
-	type("Hold (min)", "480");
-	press("Save schedule");
+	fireEvent.click(screen.getByRole("link", { name: "Create schedule" }));
+	const save = await screen.findByRole("button", { name: "Save schedule" });
+	fireEvent.click(save);
+	expect(screen.getByText("Enter a name.")).toBeDefined();
+	expect(screen.getAllByText(STEP_RANGE)).toHaveLength(2);
+	const input = (label: string) => screen.getByLabelText(label);
+	fireEvent.change(input("Name"), { target: { value: "  Candle " } });
+	fireEvent.change(input("Step 1 Ramp (°C/h)"), { target: { value: "60" } });
+	fireEvent.change(input("Step 1 Target (°C)"), { target: { value: "120" } });
+	fireEvent.change(input("Step 1 Hold (min)"), { target: { value: "480" } });
+	fireEvent.click(save);
 	expect(
 		await screen.findByRole("heading", { name: "Candle", level: 1 })
 	).toBeDefined();
-	expect(screen.getByText("Hold 480 min")).toBeDefined();
+	expect(input("Step 1 Hold (min)")).toHaveProperty("value", "480");
 	const writes = kiln.requests.filter((request) => request.startsWith("POST"));
 	expect(writes).toEqual(["POST /kiln/schedules"]);
 	const post = kiln.fetch.mock.calls.find(
@@ -304,7 +187,7 @@ test("refuses to overwrite a change made in another browser", async () => {
 
 test("a refresh cannot change which revision is confirmed for deletion", async () => {
 	const kiln = fakeKiln([bisque]);
-	const client = renderApp("/schedules/1-1");
+	const { client } = renderApp("/schedules/1-1");
 	fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
 	const alert = await screen.findByRole("alertdialog");
 	const updated = { ...bisque, id: "1-1", revision: 2, name: "New name" };
@@ -325,7 +208,7 @@ test("a refresh cannot change which revision is confirmed for deletion", async (
 test("duplicates the revision listed even when older steps are cached", async () => {
 	const kiln = fakeKiln([bisque]);
 	renderApp("/schedules/1-1");
-	await screen.findByText("2 steps");
+	await screen.findByRole("heading", { name: "Bisque", level: 1 });
 	const updated: SavedSchedule = {
 		id: "1-1",
 		revision: 2,
@@ -343,7 +226,7 @@ test("duplicates the revision listed even when older steps are cached", async ()
 
 test("refuses to duplicate a source changed while the dialog was open", async () => {
 	const kiln = fakeKiln([bisque]);
-	const client = renderApp("/schedules/1-1");
+	const { client } = renderApp("/schedules/1-1");
 	fireEvent.click(await screen.findByRole("button", { name: "Duplicate" }));
 	kiln.entries.set("1-1", {
 		...bisque,
@@ -360,7 +243,7 @@ test("refuses to duplicate a source changed while the dialog was open", async ()
 
 test("an offline rename fails without queuing a write on reconnect", async () => {
 	const kiln = fakeKiln([bisque]);
-	const client = renderApp();
+	const { client } = renderApp();
 	await screen.findByText("Bisque");
 	openMenu("Bisque", "Rename");
 	type("Name", "Offline edit");
@@ -382,7 +265,7 @@ test("an offline rename fails without queuing a write on reconnect", async () =>
 
 test("cancelling during a slow read prevents a later rename", async () => {
 	const kiln = fakeKiln([bisque]);
-	const client = renderApp();
+	const { client } = renderApp();
 	await screen.findByText("Bisque");
 	openMenu("Bisque", "Rename");
 	type("Name", "Cancelled edit");
@@ -448,9 +331,7 @@ test("offers a retry when the library can't be loaded", async () => {
 		await screen.findByText("Could not load saved schedules.")
 	).toBeDefined();
 	// Creating doesn't depend on the list having loaded.
-	expect(
-		screen.getByRole("button", { name: "Create schedule" })
-	).toHaveProperty("disabled", false);
+	expect(screen.getByRole("link", { name: "Create schedule" })).toBeDefined();
 	kiln.down = false;
 	act(() => {
 		fireEvent.click(screen.getByRole("button", { name: "Retry" }));

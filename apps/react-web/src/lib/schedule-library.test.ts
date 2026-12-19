@@ -21,7 +21,7 @@ import {
 
 const SHORTEN = /Shorten the name/u;
 const UNSUPPORTED = /unsupported/u;
-const WHOLE_NUMBER = /whole number/u;
+const STEP_RANGE = /^Use \d+ to \d+\.$/u;
 const UNREACHABLE = /Could not reach the kiln/u;
 
 afterEach(() => {
@@ -107,7 +107,7 @@ test("stepError applies the firing limits to whole numbers", () => {
 		["hold", "1.5"],
 		["hold", "-1"],
 	] as const) {
-		expect(stepError(field, value)).toMatch(WHOLE_NUMBER);
+		expect(stepError(field, value)).toMatch(STEP_RANGE);
 	}
 });
 

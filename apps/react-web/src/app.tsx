@@ -1,17 +1,19 @@
 import { Activity, Flame, ListOrdered } from "lucide-react";
-import { Link, Route, Routes, useLocation } from "react-router";
+import type { RouteObject } from "react-router";
+import { Link, Outlet, useLocation } from "react-router";
 import { buttonVariants } from "@/components/ui/button";
 import { ScheduleDetail } from "./schedule-detail";
+import { NewSchedule } from "./schedule-editor";
 import { Schedules } from "./schedules";
 import { Status } from "./status";
 
-// Schedules stays active on a schedule's own page.
+// Schedules stays active on a schedule's own pages and while creating one.
 const links = [
 	{
 		to: "/",
 		label: "Schedules",
 		icon: ListOrdered,
-		active: ["/", "/schedules/"],
+		active: ["/", "/new", "/schedules/"],
 	},
 	{ to: "/status", label: "Status", icon: Activity, active: ["/status"] },
 ];
@@ -66,29 +68,40 @@ export function App() {
 				</div>
 			</header>
 			<main className="mx-auto grid max-w-5xl gap-6 px-5 pt-8 pb-32 sm:px-8 sm:py-12">
-				<Routes>
-					<Route element={<Schedules />} path="/" />
-					<Route element={<ScheduleDetail />} path="/schedules/:id" />
-					<Route element={<Status />} path="/status" />
-					<Route
-						element={
-							<>
-								<h1 className="text-3xl font-semibold">Page not found</h1>
-								<Link
-									className={buttonVariants({
-										variant: "link",
-										className: "justify-self-start",
-									})}
-									to="/"
-								>
-									Back to schedules
-								</Link>
-							</>
-						}
-						path="*"
-					/>
-				</Routes>
+				<Outlet />
 			</main>
 		</>
 	);
 }
+
+function NotFound() {
+	return (
+		<>
+			<h1 className="text-3xl font-semibold">Page not found</h1>
+			<Link
+				className={buttonVariants({
+					variant: "link",
+					className: "justify-self-start",
+				})}
+				to="/"
+			>
+				Back to schedules
+			</Link>
+		</>
+	);
+}
+
+// A data router, so the editor can use useBlocker for unsaved edits.
+export const routes: RouteObject[] = [
+	{
+		element: <App />,
+		children: [
+			{ path: "/", element: <Schedules /> },
+			// Not /schedules/new: a saved schedule's id could be "new".
+			{ path: "/new", element: <NewSchedule /> },
+			{ path: "/schedules/:id", element: <ScheduleDetail /> },
+			{ path: "/status", element: <Status /> },
+			{ path: "*", element: <NotFound /> },
+		],
+	},
+];
