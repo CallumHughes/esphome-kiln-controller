@@ -10,7 +10,7 @@ Modifications and the combined repository by Callum Hughes.
 The complete commit history of both original repositories is preserved here,
 under firmware/ and apps/web/ respectively.
 
-The Card and button styles in apps/react-web/src/components/ui are adapted from
+The components in apps/react-web/src/components/ui and the Base Nova theme are adapted from
 https://github.com/shadcn-ui/ui under the following license.
 
 MIT License

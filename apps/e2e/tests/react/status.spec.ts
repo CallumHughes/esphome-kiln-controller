@@ -23,6 +23,30 @@ test("navigates between Schedules and live simulator status", async ({
 	await expect(page).toHaveURL("/#/");
 });
 
+test("highlights the active step in both system colour schemes", async ({
+	page,
+}) => {
+	await page.route("**/kiln/state", (route) =>
+		route.fulfill({ json: heating })
+	);
+	await page.emulateMedia({ colorScheme: "light" });
+	await page.goto("/#/status");
+	const steps = page
+		.getByRole("list", { name: "Schedule steps" })
+		.getByRole("listitem");
+	await expect(steps.first()).toHaveAttribute("aria-current", "step");
+	const backgrounds = () =>
+		steps.evaluateAll((rows) =>
+			rows.map((row) => getComputedStyle(row).backgroundColor)
+		);
+	const [lightActive, lightInactive] = await backgrounds();
+	expect(lightActive).not.toBe(lightInactive);
+	await page.emulateMedia({ colorScheme: "dark" });
+	const [darkActive, darkInactive] = await backgrounds();
+	expect(darkActive).not.toBe(darkInactive);
+	expect(darkActive).not.toBe(lightActive);
+});
+
 test("runs on a device page with only the two external assets and preserves scroll across polls", async ({
 	page,
 }) => {
