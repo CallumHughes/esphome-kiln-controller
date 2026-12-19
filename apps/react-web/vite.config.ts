@@ -63,6 +63,10 @@ export default defineConfig(({ command, mode, isPreview }) => {
 				},
 			},
 		},
-		test: { environment: "jsdom", unstubGlobals: true },
+		test: {
+			environment: "jsdom",
+			setupFiles: ["src/test-setup.ts"],
+			unstubGlobals: true,
+		},
 	};
 });

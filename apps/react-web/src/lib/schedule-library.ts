@@ -225,8 +225,11 @@ function refreshAfter(client: QueryClient, error: unknown, id?: string) {
 	}
 }
 
-function saved(client: QueryClient, schedule: SavedSchedule) {
-	client.setQueryData(scheduleKey(schedule.id), schedule);
+async function saved(client: QueryClient, schedule: SavedSchedule) {
+	// A read started before the write can still be returning the old revision.
+	const queryKey = scheduleKey(schedule.id);
+	await client.cancelQueries({ queryKey, exact: true });
+	client.setQueryData(queryKey, schedule);
 	client.invalidateQueries({ queryKey: libraryKey, exact: true });
 }
 
@@ -275,6 +278,27 @@ export function useRenameSchedule() {
 		networkMode: "always",
 	});
 	return { ...mutation, isReading };
+}
+
+/** Saves edited steps and name over the revision the user loaded. */
+export function useUpdateSchedule() {
+	const client = useQueryClient();
+	return useMutation({
+		mutationFn: (input: {
+			id: string;
+			revision: number;
+			name: string;
+			schedule: ScheduleStep[];
+		}) =>
+			checkedSave(path(input.id), {
+				revision: input.revision,
+				name: input.name,
+				schedule: input.schedule,
+			}),
+		onSuccess: (schedule) => saved(client, schedule),
+		onError: (error, input) => refreshAfter(client, error, input.id),
+		networkMode: "always",
+	});
 }
 
 export function useDeleteSchedule() {
@@ -341,17 +365,16 @@ export function copyName(name: string, existing: readonly ScheduleSummary[]) {
 
 export type StepField = keyof typeof STEP_LIMITS;
 
+const DIGITS = /^\d+$/u;
+
 /** Why `value` isn't a valid step field, or undefined. */
 export function stepError(field: StepField, value: string): string | undefined {
 	const { min, max } = STEP_LIMITS[field];
-	const number = Number(value);
-	if (
-		value.trim() === "" ||
-		!Number.isInteger(number) ||
-		number < min ||
-		number > max
-	) {
-		return `Enter a whole number from ${min} to ${max}.`;
+	const text = value.trim();
+	const number = Number(text);
+	// Digits only, so "1e3", "0x10" and "12.0" aren't read as numbers.
+	if (!DIGITS.test(text) || number < min || number > max) {
+		return `Use ${min} to ${max}.`;
 	}
 }
 
@@ -373,7 +396,7 @@ export function describeError(error: unknown) {
 		case LIBRARY_REASONS.busy:
 			return "The kiln is firing or heating, so saved schedules can't be changed. Try again when the kiln is off.";
 		case LIBRARY_REASONS.stale:
-			return "This schedule was changed in another browser. Close this dialog and check the latest version before trying again.";
+			return "This schedule was changed in another browser. Load the latest version before trying again.";
 		case LIBRARY_REASONS.missing:
 			return "This schedule was deleted in another browser.";
 		case LIBRARY_REASONS.full:

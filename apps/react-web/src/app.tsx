@@ -1,19 +1,15 @@
 import { Activity, Flame, ListOrdered } from "lucide-react";
-import { Link, Route, Routes, useLocation } from "react-router";
+import type { RouteObject } from "react-router";
+import { Link, Outlet, useLocation } from "react-router";
 import { buttonVariants } from "@/components/ui/button";
 import { ScheduleDetail } from "./schedule-detail";
+import { NewSchedule } from "./schedule-editor";
 import { Schedules } from "./schedules";
 import { Status } from "./status";
 
-// Schedules stays active on a schedule's own page.
 const links = [
-	{
-		to: "/",
-		label: "Schedules",
-		icon: ListOrdered,
-		active: ["/", "/schedules/"],
-	},
-	{ to: "/status", label: "Status", icon: Activity, active: ["/status"] },
+	{ to: "/", label: "Schedules", icon: ListOrdered },
+	{ to: "/status", label: "Status", icon: Activity },
 ];
 
 function navigationClass(isActive: boolean) {
@@ -31,12 +27,8 @@ function Navigation() {
 			aria-label="Main"
 			className="bg-background fixed inset-x-0 bottom-0 z-10 flex gap-1 border-t p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:static sm:border-0 sm:p-0"
 		>
-			{links.map(({ to, label, icon: Icon, active }) => {
-				const isActive = active.some((path) =>
-					path.endsWith("/") && path !== "/"
-						? pathname.startsWith(path)
-						: pathname === path
-				);
+			{links.map(({ to, label, icon: Icon }) => {
+				const isActive = pathname === to;
 				return (
 					<Link
 						aria-current={isActive ? "page" : undefined}
@@ -66,29 +58,57 @@ export function App() {
 				</div>
 			</header>
 			<main className="mx-auto grid max-w-5xl gap-6 px-5 pt-8 pb-32 sm:px-8 sm:py-12">
-				<Routes>
-					<Route element={<Schedules />} path="/" />
-					<Route element={<ScheduleDetail />} path="/schedules/:id" />
-					<Route element={<Status />} path="/status" />
-					<Route
-						element={
-							<>
-								<h1 className="text-3xl font-semibold">Page not found</h1>
-								<Link
-									className={buttonVariants({
-										variant: "link",
-										className: "justify-self-start",
-									})}
-									to="/"
-								>
-									Back to schedules
-								</Link>
-							</>
-						}
-						path="*"
-					/>
-				</Routes>
+				<Outlet />
 			</main>
 		</>
 	);
 }
+
+/**
+ * A schedule's own pages fill the screen: no header or navigation, just the
+ * page's back link and, while editing, its Save bar at the bottom.
+ */
+function SchedulePage() {
+	return (
+		<main className="mx-auto grid max-w-5xl gap-6 px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-8 sm:px-8 sm:py-12">
+			<Outlet />
+		</main>
+	);
+}
+
+function NotFound() {
+	return (
+		<>
+			<h1 className="text-3xl font-semibold">Page not found</h1>
+			<Link
+				className={buttonVariants({
+					variant: "link",
+					className: "justify-self-start",
+				})}
+				to="/"
+			>
+				Back to schedules
+			</Link>
+		</>
+	);
+}
+
+// A data router, so the editor can use useBlocker for unsaved edits.
+export const routes: RouteObject[] = [
+	{
+		element: <App />,
+		children: [
+			{ path: "/", element: <Schedules /> },
+			{ path: "/status", element: <Status /> },
+			{ path: "*", element: <NotFound /> },
+		],
+	},
+	{
+		element: <SchedulePage />,
+		children: [
+			// Not /schedules/new: a saved schedule's id could be "new".
+			{ path: "/new", element: <NewSchedule /> },
+			{ path: "/schedules/:id", element: <ScheduleDetail /> },
+		],
+	},
+];

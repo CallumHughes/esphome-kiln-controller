@@ -1,5 +1,5 @@
 import { CircleAlert, RotateCw, WifiOff } from "lucide-react";
-import type { ChangeEvent, FormEvent, ReactNode } from "react";
+import type { ChangeEvent, FocusEvent, FormEvent, ReactNode } from "react";
 import { useCallback, useId, useState } from "react";
 import {
 	Alert,
@@ -28,22 +28,18 @@ import {
 } from "@/components/ui/dialog";
 import {
 	Field,
-	FieldDescription,
 	FieldError,
 	FieldGroup,
 	FieldLabel,
-	FieldLegend,
-	FieldSet,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import type { ScheduleSummary, StepField } from "@/lib/schedule-library";
+import { advanceOnEnter } from "@/lib/form-focus";
+import type { ScheduleSummary } from "@/lib/schedule-library";
 import {
 	copyName,
 	describeError,
 	isDuplicateName,
 	nameError,
-	STEP_LIMITS,
-	stepError,
 	useCreateSchedule,
 	useDeleteSchedule,
 	useRenameSchedule,
@@ -58,7 +54,7 @@ interface DialogProps {
 	open: boolean;
 }
 
-function RequestError({ error }: { error: unknown }) {
+export function RequestError({ error }: { error: unknown }) {
 	if (!error || isDuplicateName(error)) {
 		return null;
 	}
@@ -119,7 +115,7 @@ export function useActionHandler(
 }
 
 // The kiln's refusal of a name in use, until the name is changed.
-function kilnNameError(
+export function kilnNameError(
 	mutation: { error: unknown; variables?: { name: string } },
 	name: string
 ) {
@@ -129,18 +125,26 @@ function kilnNameError(
 		: undefined;
 }
 
-function NameField({
+export function NameField({
+	advance = false,
 	error,
-	label = "Name",
+	id: givenId,
+	label = "Schedule name",
+	onBlur,
 	onChange,
 	value,
 }: {
+	/** Enter moves on to the next field instead of submitting. */
+	advance?: boolean;
 	error?: string;
+	id?: string;
 	label?: string;
+	onBlur?: (event: FocusEvent<HTMLInputElement>) => void;
 	onChange: (event: ChangeEvent<HTMLInputElement>) => void;
 	value: string;
 }) {
-	const id = useId();
+	const generatedId = useId();
+	const id = givenId ?? generatedId;
 	return (
 		<Field data-invalid={Boolean(error)}>
 			<FieldLabel htmlFor={id}>{label}</FieldLabel>
@@ -149,10 +153,12 @@ function NameField({
 				aria-invalid={Boolean(error)}
 				autoComplete="off"
 				className={touch}
-				enterKeyHint="done"
+				data-advance={advance || undefined}
+				enterKeyHint={advance ? "next" : "done"}
 				id={id}
-				name="name"
+				onBlur={onBlur}
 				onChange={onChange}
+				onKeyDown={advance ? advanceOnEnter : undefined}
 				value={value}
 			/>
 			<FieldError id={`${id}-error`}>{error}</FieldError>
@@ -161,63 +167,13 @@ function NameField({
 }
 
 /** Name state shared by the create, rename and duplicate forms. */
-function useNameInput(initial: string | (() => string)) {
+export function useNameInput(initial: string | (() => string)) {
 	const [name, setName] = useState(initial);
 	const onChange = useCallback(
 		(event: ChangeEvent<HTMLInputElement>) => setName(event.target.value),
 		[]
 	);
 	return [name, onChange] as const;
-}
-
-const STEP_FIELDS: { field: StepField; label: string; unit: string }[] = [
-	{ field: "ramp", label: "Ramp", unit: "°C/h" },
-	{ field: "target", label: "Target", unit: "°C" },
-	{ field: "hold", label: "Hold", unit: "min" },
-];
-
-function StepInput({
-	error,
-	field,
-	label,
-	onChange,
-	unit,
-	value,
-}: {
-	error?: string;
-	field: StepField;
-	label: string;
-	onChange: (event: ChangeEvent<HTMLInputElement>) => void;
-	unit: string;
-	value: string;
-}) {
-	const id = useId();
-	const { min, max } = STEP_LIMITS[field];
-	return (
-		<Field data-invalid={Boolean(error)}>
-			<FieldLabel htmlFor={id}>
-				{label} ({unit})
-			</FieldLabel>
-			<Input
-				aria-describedby={error ? `${id}-hint ${id}-error` : `${id}-hint`}
-				aria-invalid={Boolean(error)}
-				className={`${touch} tabular-nums`}
-				id={id}
-				inputMode="numeric"
-				max={max}
-				min={min}
-				name={field}
-				onChange={onChange}
-				step={1}
-				type="number"
-				value={value}
-			/>
-			<FieldDescription id={`${id}-hint`}>
-				{min}–{max}
-			</FieldDescription>
-			<FieldError id={`${id}-error`}>{error}</FieldError>
-		</Field>
-	);
 }
 
 function FormDialog({
@@ -282,82 +238,6 @@ function FormDialog({
 				</form>
 			</DialogContent>
 		</Dialog>
-	);
-}
-
-type StepValues = Record<StepField, string>;
-
-/** A name and the first step. The multi-step editor arrives with #40. */
-export function CreateScheduleDialog({
-	onCreated,
-	...props
-}: DialogProps & { onCreated: (id: string) => void }) {
-	const existing = useScheduleLibrary().data ?? [];
-	const create = useCreateSchedule();
-	const [name, onNameChange] = useNameInput("");
-	const [step, setStep] = useState<StepValues>({
-		ramp: "",
-		target: "",
-		hold: "0",
-	});
-	const onStepChange = useCallback((event: ChangeEvent<HTMLInputElement>) => {
-		const { name: field, value } = event.target;
-		setStep((current) => ({ ...current, [field]: value }));
-	}, []);
-	const [checked, setChecked] = useState(false);
-	const errors = {
-		name: nameError(name, existing) ?? kilnNameError(create, name),
-		ramp: stepError("ramp", step.ramp),
-		target: stepError("target", step.target),
-		hold: stepError("hold", step.hold),
-	};
-	const invalid = Object.values(errors).some(Boolean);
-	const { mutate } = create;
-	const submit = useCallback(() => {
-		setChecked(true);
-		if (invalid) {
-			return;
-		}
-		mutate(
-			{
-				name: name.trim(),
-				schedule: [[Number(step.ramp), Number(step.target), Number(step.hold)]],
-			},
-			{ onSuccess: (saved) => onCreated(saved.id) }
-		);
-	}, [invalid, mutate, name, onCreated, step]);
-	return (
-		<FormDialog
-			{...props}
-			description="Saving stores the schedule on the kiln. It doesn't start a firing."
-			error={create.error}
-			onSubmit={submit}
-			pending={create.isPending}
-			submit="Save schedule"
-			title="Create schedule"
-		>
-			<NameField
-				error={checked ? errors.name : undefined}
-				onChange={onNameChange}
-				value={name}
-			/>
-			<FieldSet>
-				<FieldLegend variant="label">Step 1</FieldLegend>
-				<div className="grid gap-4 sm:grid-cols-3 sm:gap-3">
-					{STEP_FIELDS.map(({ field, label, unit }) => (
-						<StepInput
-							error={checked ? errors[field] : undefined}
-							field={field}
-							key={field}
-							label={label}
-							onChange={onStepChange}
-							unit={unit}
-							value={step[field]}
-						/>
-					))}
-				</div>
-			</FieldSet>
-		</FormDialog>
 	);
 }
 
