@@ -159,3 +159,57 @@ test("saved schedules survive clearing browser data and appear in another browse
 		await other.close();
 	}
 });
+
+test("previews CSV locally and saves only the reviewed steps", async ({
+	page,
+	scheduleLibrary: _library,
+}) => {
+	const writes: string[] = [];
+	page.on("request", (request) => {
+		if (request.method() === "POST") {
+			writes.push(new URL(request.url()).pathname);
+		}
+	});
+	await page.goto("/#/new");
+	await page.getByLabel("Schedule name").fill("Imported");
+	await page.getByLabel("Step 1 Ramp (°C/h)").fill("10");
+	await page.getByRole("button", { name: "Import CSV" }).click();
+	await page.getByLabel("CSV text").fill("200,900,0");
+	await page.getByRole("button", { name: "Import steps" }).click();
+	await expect(page.getByLabel("Step 1 Ramp (°C/h)")).toHaveValue("200");
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await page.getByRole("button", { name: "Import CSV" }).click();
+	const dialog = page.getByRole("dialog", { name: "Import CSV" });
+	await expectDialogFits(dialog);
+	const csv = dialog.getByLabel("CSV text");
+	await csv.fill("100,600");
+	await dialog.getByRole("button", { name: "Import steps" }).click();
+	await expect(dialog.getByRole("alert")).toContainText("Row 1");
+	const chooser = page.waitForEvent("filechooser");
+	await dialog.getByRole("button", { name: "Upload CSV file" }).click();
+	await (await chooser).setFiles({
+		name: "steps.csv",
+		mimeType: "text/csv",
+		buffer: Buffer.from("ramp,target,hold\n100,600,0\n150,950,15"),
+	});
+	await expect(csv).toHaveValue("ramp,target,hold\n100,600,0\n150,950,15");
+	await dialog.getByRole("button", { name: "Import steps" }).click();
+	const target = page.getByLabel("Step 2 Target (°C)");
+	await expect(target).toHaveValue("950");
+	await expect(
+		page.getByRole("heading", { name: "Steps", level: 2 })
+	).toBeFocused();
+	await expect(
+		page.getByText("Imported 2 steps. Review before saving.")
+	).toBeAttached();
+	await target.fill("975");
+	expect(writes).toEqual([]);
+	await page.getByRole("button", { name: "Save schedule" }).click();
+	const heading = page.getByRole("heading", { name: "Imported", level: 1 });
+	await expect(heading).toBeVisible();
+	await page.reload();
+	await expect(heading).toBeVisible();
+	await expect(target).toHaveValue("975");
+	await expect(page.getByLabel("Step 1 Ramp (°C/h)")).toHaveValue("100");
+	expect(writes).toEqual(["/kiln/schedules"]);
+});

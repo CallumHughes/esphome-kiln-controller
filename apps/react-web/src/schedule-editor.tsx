@@ -57,6 +57,7 @@ import {
 	RequestError,
 	touch,
 } from "./schedule-dialogs";
+import { ScheduleImport } from "./schedule-import";
 import { stepCount } from "./schedules";
 import { useUnsavedChanges } from "./unsaved-changes";
 
@@ -79,6 +80,9 @@ interface EditorMutation {
 	variables?: { name: string };
 }
 
+// Number inputs blank out imported text that isn't an HTML floating-point number.
+const INPUT_NUMBER = /^-?(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/u;
+
 function StepInput({
 	error,
 	field,
@@ -97,6 +101,11 @@ function StepInput({
 	value: string;
 }) {
 	const { min, max } = STEP_LIMITS[field];
+	const invalidText =
+		error &&
+		value &&
+		!(INPUT_NUMBER.test(value) && Number.isFinite(Number(value)));
+	const message = invalidText ? `“${value}” is invalid. ${error}` : error;
 	const { label, unit } = FIELD_TEXT[field];
 	return (
 		<Field className="min-w-0 gap-1.5" data-invalid={Boolean(error)}>
@@ -123,13 +132,13 @@ function StepInput({
 				onWheel={stopWheelStepping}
 				step={1}
 				type="number"
-				value={value}
+				value={invalidText ? "" : value}
 			/>
 			<FieldDescription className="text-xs" id={`${id}-hint`}>
 				{min}–{max}
 			</FieldDescription>
-			<FieldError className="text-xs" id={`${id}-error`}>
-				{error}
+			<FieldError className="text-xs wrap-anywhere" id={`${id}-error`}>
+				{message}
 			</FieldError>
 		</Field>
 	);
@@ -427,6 +436,29 @@ export function ScheduleEditor({
 		[]
 	);
 
+	const onImport = useCallback(
+		(next: DraftStep[]) => {
+			setSteps(next);
+			setTouched((current) => {
+				const ids = new Set(
+					next.flatMap((step) =>
+						STEP_FIELDS.map((field) => `${idPrefix}-${step.key}-${field}`)
+					)
+				);
+				const nameField = `${idPrefix}-name`;
+				if (current.has(nameField)) {
+					ids.add(nameField);
+				}
+				return ids;
+			});
+			setAnnouncement(
+				`Imported ${stepCount(next.length)}. Review before saving.`
+			);
+			focusNext.current = `${idPrefix}-steps`;
+		},
+		[idPrefix]
+	);
+
 	const onAdd = useCallback(() => {
 		const next = addStep(steps);
 		const added = next.at(-1);
@@ -523,6 +555,13 @@ export function ScheduleEditor({
 			// On a phone the Save bar is fixed over the page: leave room for it.
 			style={{ "--save-bar": `${saveBarHeight}px` } as CSSProperties}
 		>
+			{mode === "create" ? (
+				<NewScheduleHeader
+					libraryFull={saveDisabled}
+					onImport={onImport}
+					pending={pending}
+				/>
+			) : null}
 			{checked && problems > 0 ? (
 				<Alert variant="destructive">
 					<CircleAlert aria-hidden />
@@ -544,7 +583,11 @@ export function ScheduleEditor({
 				/>
 				<section aria-labelledby={`${idPrefix}-steps`} className="grid gap-3">
 					<div className="flex items-baseline justify-between gap-2">
-						<h2 className="text-lg font-semibold" id={`${idPrefix}-steps`}>
+						<h2
+							className="text-lg font-semibold"
+							id={`${idPrefix}-steps`}
+							tabIndex={-1}
+						>
 							Steps
 						</h2>
 						<span className="text-muted-foreground text-sm tabular-nums">
@@ -649,6 +692,41 @@ export function BackLink({
 	);
 }
 
+function NewScheduleHeader({
+	libraryFull,
+	pending,
+	onImport,
+}: {
+	libraryFull: boolean;
+	pending: boolean;
+	onImport: (steps: DraftStep[]) => void;
+}) {
+	return (
+		<>
+			<header className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-2">
+				<h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+					New schedule
+				</h1>
+				<ScheduleImport disabled={pending} onImport={onImport} />
+				<p className="text-muted-foreground col-span-2 sm:col-span-1">
+					Saving stores the schedule on the kiln. It doesn't start a firing.
+				</p>
+			</header>
+			{libraryFull ? (
+				<Alert role="note">
+					<AlertTitle>
+						The library is full ({LIBRARY_LIMITS.schedules} of{" "}
+						{LIBRARY_LIMITS.schedules}).
+					</AlertTitle>
+					<AlertDescription>
+						Delete a schedule before saving another.
+					</AlertDescription>
+				</Alert>
+			) : null}
+		</>
+	);
+}
+
 const firstStep = () => [blankStep()];
 
 const schedulePath = (id: string) => `/schedules/${encodeURIComponent(id)}`;
@@ -674,21 +752,6 @@ export function NewSchedule() {
 	return (
 		<>
 			<BackLink />
-			<h1 className="text-3xl font-semibold tracking-tight">New schedule</h1>
-			<p className="text-muted-foreground -mt-4">
-				Saving stores the schedule on the kiln. It doesn't start a firing.
-			</p>
-			{full ? (
-				<Alert role="note">
-					<AlertTitle>
-						The library is full ({LIBRARY_LIMITS.schedules} of{" "}
-						{LIBRARY_LIMITS.schedules}).
-					</AlertTitle>
-					<AlertDescription>
-						Delete a schedule before saving another.
-					</AlertDescription>
-				</Alert>
-			) : null}
 			<ScheduleEditor
 				initialName=""
 				initialSteps={firstStep}
