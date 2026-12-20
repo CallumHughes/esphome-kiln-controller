@@ -27,7 +27,6 @@ function fixture(path: string): unknown {
 	return JSON.parse(readFileSync(new URL(path, fixtureDir), "utf8"));
 }
 
-const ETAG = /^"\d+"$/u;
 const NOW = 1_766_000_000;
 
 function setup(options: { temperature?: number } = {}) {
@@ -51,21 +50,20 @@ function setup(options: { temperature?: number } = {}) {
 }
 
 describe("GET /kiln/state", () => {
-	it("idle matches the contract, with an ETag and CORS header", async () => {
+	it("idle matches the contract, with a CORS header and no ETag", async () => {
 		const { app } = setup({ temperature: 21.25 });
 		const res = await app.request("/kiln/state");
 		expect(res.status).toBe(200);
 		expect(res.headers.get("Content-Type")).toBe("application/json");
-		expect(res.headers.get("ETag")).toMatch(ETAG);
+		expect(res.headers.get("ETag")).toBeNull();
 		expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
 		expect(await res.json()).toEqual(fixture("state/idle.json"));
 	});
 
-	it("never answers 304, even when the ETag matches", async () => {
+	it("ignores If-None-Match, as the firmware can't send 304", async () => {
 		const { app } = setup();
-		const etag = (await app.request("/kiln/state")).headers.get("ETag") ?? "";
 		const res = await app.request("/kiln/state", {
-			headers: { "If-None-Match": etag },
+			headers: { "If-None-Match": "*" },
 		});
 		expect(res.status).toBe(200);
 		KilnState.parse(await res.json());

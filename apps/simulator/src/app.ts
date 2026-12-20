@@ -3,8 +3,8 @@
 //
 // - Paths, JSON shapes, reason strings and limits come from packages/contract.
 // - web_server_idf only sends 200/204/400/401/404/409/422; anything else
-//   goes out as 500. So the firmware's 405s arrive as 500 and there is never a
-//   304 (the ETag header is sent, If-None-Match is ignored).
+//   goes out as 500. So the firmware's 405s arrive as 500. /kiln/state sends
+//   no ETag and never 304.
 // - web_server_base adds `Access-Control-Allow-Origin: *` to every response.
 import {
 	ERROR_REASONS,
@@ -70,7 +70,6 @@ export function createApp(
 		if (c.req.method !== "GET") {
 			return methodNotAllowed(c);
 		}
-		c.header("ETag", `"${kiln.stateEtag}"`);
 		return json(c, JSON.stringify(kiln.state()), 200);
 	});
 

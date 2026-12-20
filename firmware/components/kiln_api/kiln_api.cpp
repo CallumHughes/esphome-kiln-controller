@@ -89,7 +89,6 @@ void KilnApi::reset_progress() {
   this->pending_mode_change_ = false;
   this->pending_mode_countdown_ = 0;
   this->kiln_->target_temperature = 0;
-  this->state_etag_++;
 }
 
 FiringEnd KilnApi::finish_progress_(FiringOutcome outcome) {
@@ -116,7 +115,6 @@ void KilnApi::fault_shutdown(const char *reason) {
     // a just-posted schedule's HEAT must not land after the shutdown
     this->pending_mode_change_ = false;
     this->pending_mode_countdown_ = 0;
-    this->state_etag_++;
   }
   if (this->kiln_->mode != climate::CLIMATE_MODE_OFF) {
     ESP_LOGW(TAG, "Fault: %s. Heater off", reason);
@@ -234,9 +232,6 @@ void KilnApi::update() {
     this->end_firing_(ended);
     return;
   }
-
-  // invalidate ETag (temperature changes each second)
-  this->state_etag_++;
 
   switch (event) {
     case ScheduleRunner::Event::HOLD_STARTED: {

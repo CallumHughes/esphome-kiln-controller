@@ -218,7 +218,7 @@ test("a poll started before opening the dialog cannot enable Start", async () =>
 	// consumer already fetching the shared state when Start is pressed.
 	const poll = client.prefetchQuery({
 		queryKey: kilnStateKey,
-		queryFn: async () => ({ state: await earlier.promise, etag: null }),
+		queryFn: async () => ({ state: await earlier.promise }),
 	});
 	const read = vi.fn(() => fresh.promise);
 	kiln.fetch.mockImplementationOnce(read);

@@ -123,11 +123,11 @@ function useFiringMutation<T>(
 			}
 			if (kind === "resume" && !error) {
 				// Keep the last temperature across Status remounts. Require a
-				// full reading before showing the firing again, even with ETags.
+				// full reading before showing the firing again.
 				void client.cancelQueries({ queryKey: kilnStateKey });
 				client.setQueryData<Reading>(
 					kilnStateKey,
-					(previous) => previous && { ...previous, resumed: true, etag: null }
+					(previous) => previous && { ...previous, resumed: true }
 				);
 				void client.invalidateQueries({ queryKey: kilnStateKey });
 				return;

@@ -39,11 +39,6 @@ export default defineConfig(({ command, mode, isPreview }) => {
 					target: target || "http://localhost:3000/",
 					changeOrigin: true,
 					rewrite: (path) => path.replace(apiPrefix, ""),
-					configure(proxy) {
-						proxy.on("proxyReq", (request) =>
-							request.removeHeader("if-none-match")
-						);
-					},
 				},
 			},
 		},

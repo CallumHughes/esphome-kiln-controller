@@ -131,8 +131,6 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   std::string schedule_name = "";
   // the schedule's steps, current step, hold and start temperature
   ScheduleRunner runner_;
-  // monotonic counter incremented on every state change, used for ETag generation
-  uint32_t state_etag_ = 0;
   // pending mode change to be applied on the main loop task
   bool pending_mode_change_ = false;
   climate::ClimateMode pending_mode_ = climate::CLIMATE_MODE_OFF;

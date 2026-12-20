@@ -4,7 +4,6 @@
 #include "kiln_api.h"
 #include "esphome.h"
 #include "json_contract.h"
-#include <cinttypes>
 #include <cmath>
 
 namespace esphome {
@@ -28,19 +27,14 @@ void KilnApi::handle_state_request(AsyncWebServerRequest *request) {
     request->send(405, "text/plain", "Method Not Allowed");
     return;
   }
-  // No 304 short-circuit, even when If-None-Match matches. web_server_idf maps
-  // only a fixed set of status codes and sends 500 for anything else, and 304 is
-  // unmapped in every release to date, so a conditional GET would answer 500 and
-  // the client would read it as a dead API. The ETag header stays so the
-  // short-circuit can be restored if 304 is ever mapped.
+  // No ETag and no 304. web_server_idf sends 500 for any status code it
+  // doesn't map, and 304 is unmapped. A version counter also couldn't validate
+  // the reading: an idle kiln's temperature, opening guidance, recovery and
+  // last firing all change without a state change.
   std::unique_lock<std::mutex> lock(control_mutex_);
-  char etag[16];
-  snprintf(etag, sizeof(etag), "\"%" PRIu32 "\"", this->state_etag_);
   std::string state_json = this->get_state();
   lock.unlock();
-  AsyncWebServerResponse *response = request->beginResponse(200, "application/json", state_json);
-  response->addHeader("ETag", etag);
-  request->send(response);
+  request->send(request->beginResponse(200, "application/json", state_json));
 }
 
 void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {

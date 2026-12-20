@@ -63,8 +63,6 @@ export class SimulatedKiln {
 
 	scheduleName = "";
 	startedAt = 0;
-	// bumped on every state change, for the ETag header
-	stateEtag = 0;
 
 	// the firing checkpoint, which survives powerCut() like flash
 	readonly store = new FiringStore();
@@ -287,7 +285,6 @@ export class SimulatedKiln {
 		this.#pendingModeChange = false;
 		this.#pendingModeCountdown = 0;
 		this.targetTemperature = 0;
-		this.stateEtag += 1;
 	}
 
 	// POST /kiln/schedule once the request is valid (handle_schedule_request)
@@ -346,7 +343,6 @@ export class SimulatedKiln {
 		} else if (this.pendingModeChange) {
 			this.#pendingModeChange = false;
 			this.#pendingModeCountdown = 0;
-			this.stateEtag += 1;
 		}
 		if (this.mode !== "OFF") {
 			this.log("W", `Fault: ${reason}. Heater off`);
@@ -472,8 +468,6 @@ export class SimulatedKiln {
 			this.#endFiring(ended, "completed");
 			return event;
 		}
-
-		this.stateEtag += 1;
 
 		// The device also logs the ramp and the hold countdown at debug level
 		// every tick. They're left out here: at SIM_SPEED they'd flood the console.

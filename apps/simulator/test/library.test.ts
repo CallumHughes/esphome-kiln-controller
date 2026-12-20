@@ -73,7 +73,6 @@ test("library operations leave idle and active firing state untouched", async ()
 	expect(kiln.pendingModeChange).toBe(false);
 	const verify = async () => {
 		const state = kiln.state();
-		const etag = kiln.stateEtag;
 		expect((await app.request(root)).status).toBe(200);
 		expect((await app.request(`${root}/0-1`)).status).toBe(200);
 		const results = await Promise.all(
@@ -83,7 +82,6 @@ test("library operations leave idle and active firing state untouched", async ()
 		);
 		expect(results.map((r) => r.status)).toEqual([409, 409, 409]);
 		expect(kiln.state()).toEqual(state);
-		expect(kiln.stateEtag).toBe(etag);
 	};
 	kiln.startSchedule("running", [[100, 900, 10]]);
 	await verify();
