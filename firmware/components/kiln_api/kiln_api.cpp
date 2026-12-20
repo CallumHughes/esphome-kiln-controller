@@ -85,6 +85,7 @@ void KilnApi::reset_progress() {
 }
 
 void KilnApi::fault_shutdown(const char *reason) {
+  std::lock_guard<std::mutex> lock(control_mutex_);
   uint32_t ended = 0;
   if (this->runner_.running()) {
     ESP_LOGW(TAG, "Fault: %s. Cancelled schedule %s, shutdown kiln", reason, this->schedule_name.c_str());
@@ -164,6 +165,7 @@ std::string KilnApi::get_state() {
 
 // controlloop, called every second
 void KilnApi::update() {
+  std::lock_guard<std::mutex> lock(control_mutex_);
   // The heater stays off while an interrupted firing awaits review, even if
   // Home Assistant asks for HEAT.
   if (this->firing_store_.has_pending_end() || this->firing_store_.has_interrupted()) {

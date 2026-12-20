@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mutex>
 #include "esphome/core/component.h"
 #include "esphome/core/automation.h"
 #include "esphome/components/web_server_base/web_server_base.h"
@@ -53,20 +54,25 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   // handle /state request (replaces SSE - clients poll this)
   void handle_state_request(AsyncWebServerRequest *request);
 
-  // return json to sent as event
+  // safety stop from the main loop (e.g. a YAML failsafe lambda): end any
+  // running schedule and switch the heater off now, not through pending_mode_
+  void fault_shutdown(const char *reason);
+
+ protected:
+  // Hold across runner and store transitions, including shutdown through
+  // end persistence. Always acquire before the store lock. Never send HTTP
+  // responses while holding it.
+  std::mutex control_mutex_;
+
+  // Called with control_mutex_ held
   std::string get_state();
 
   // reset kiln to ready state
   void reset_progress();
 
-  // safety stop from the main loop (e.g. a YAML failsafe lambda): end any
-  // running schedule and switch the heater off now, not through pending_mode_
-  void fault_shutdown(const char *reason);
-
   // set PID climate mode
   void set_kiln_mode(climate::ClimateMode mode);
 
- protected:
   // route a request to the matching /kiln endpoint handler
   void dispatch_request_(AsyncWebServerRequest *request);
   // unix seconds, or 0 while the clock isn't synced

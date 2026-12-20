@@ -45,8 +45,8 @@ struct Controller {
   // KilnApi::setup(): heater off, the store read back
   void boot() {
     heating = false;
-    kiln.reset_progress();
-    kiln.shut_down = false;
+    kiln = Kiln{ScheduleRunner{}, kiln.current_temperature};
+    name.clear();
     firing_id = 0;
     resumes = 0;
     store = std::make_unique<FiringStore>(storage);

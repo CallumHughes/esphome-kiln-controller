@@ -109,7 +109,7 @@ class FiringStore {
   bool recorded(uint32_t id) const;
   // Save the progress of firing `progress.id`. Does nothing unless recorded().
   bool checkpoint(FiringProgress progress);
-  // Verify the incremented resume count before releasing the firing.
+  // Verify both copies of the incremented resume count before releasing the firing.
   bool resume(uint32_t id, uint32_t now, float temperature);
   // Cancel a running firing, retry a failed stop or discard an interruption.
   bool cancel(uint32_t running_id, uint32_t now, float peak_temperature);
@@ -120,6 +120,7 @@ class FiringStore {
   bool end(uint32_t id, FiringOutcome outcome, uint32_t ended_at, float peak_temperature);
 
  protected:
+  bool load_();
   bool checkpoint_(FiringProgress progress);
   bool end_(FiringEnd end);
   // not running as recorded, under review or awaiting its end: nothing of
@@ -130,6 +131,7 @@ class FiringStore {
   RecordStorage &storage_;
   mutable std::mutex mutex_;
   bool ready_ = false;
+  bool cancel_pending_read_ = false;
   uint32_t next_id_ = 1;
   uint32_t next_sequence_ = 1;
   // the running firing whose snapshot is saved, or 0

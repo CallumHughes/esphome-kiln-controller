@@ -53,7 +53,7 @@ function float32ForJson(x: number): number {
 }
 
 export class SimulatedKiln {
-	readonly runner = new ScheduleRunner();
+	runner = new ScheduleRunner();
 	readonly model: ThermalModel;
 	// climate.current_temperature / target_temperature / mode
 	currentTemperature: number;
@@ -354,8 +354,7 @@ export class SimulatedKiln {
 		}
 		this.#clockOffset += seconds;
 		this.resetProgress();
-		this.scheduleName = "";
-		this.runner.reset();
+		this.runner = new ScheduleRunner();
 		this.mode = "OFF";
 		this.resetReason = resetReason;
 		this.store.load();

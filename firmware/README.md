@@ -269,9 +269,11 @@ Storage failures affect recovery as follows:
   without checkpoints and can't be recovered. It still has an id. Nothing of
   it is on flash, so stopping it writes no end record and can't fail, and a
   later boot may reuse its id.
-- If a routine checkpoint fails, the next one tries again. Resume requires a
-  verified checkpoint with the incremented resume count before enabling heat.
-  If it fails, the heater stays off and the firing remains under review.
+- If a routine checkpoint fails, the next one tries again. Resume requires
+  verified writes of both progress copies with the incremented count before
+  enabling heat. This keeps the limit in force if either copy is damaged.
+  A failed write leaves the heater off and the firing under review. A reboot
+  after only one write succeeded may count that attempt as a resume.
 - Cancel, completion, fault shutdown and discard stop heating and write the
   end record. If the write fails, the controller erases both progress copies
   and verifies their absence. A surviving snapshot without progress may
@@ -281,7 +283,10 @@ Storage failures affect recovery as follows:
   runner. A failed discard also returns 500 and keeps the firing under review.
   Retry cancel before resetting, as a surviving checkpoint may still resume.
 - A read error or a record from newer firmware disables firing records
-  entirely. They are never overwritten.
+  until cancel can read and understand all records. Cancel retries the read
+  and discards any interruption it finds. While the records remain unreadable,
+  cancel still stops the runner but returns 500 and blocks new starts until
+  a successful retry. Unknown formats are never overwritten.
 
 ### Automatic recovery: not enabled
 

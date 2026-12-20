@@ -37,6 +37,9 @@ logged firing records its firmware commit, so this is still owed:
     that a hold climbs back and then holds for the time left.
   - Cut the power straight after `POST /kiln/schedule/cancel` returns. No
     recovery should be offered.
+  - Send cancel as a schedule completes and during a fault shutdown. Check
+    that a successful response survives reboot, and that a subsequent start
+    gets its own id and checkpoint.
   - Cut again after a resume. Recovery should be refused with `repeated_resets`.
   - Check `/kiln/state`'s `id`: at least 1 while firing, the same as
     `recovery.id` during review and after the resume, and 0 after cancel.

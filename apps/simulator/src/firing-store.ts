@@ -137,13 +137,16 @@ export class FiringStore {
 			return false;
 		}
 		this.#recorded = id;
-		this.checkpoint({
+		const resumed = {
 			...progress,
 			savedAt: now,
 			targetTemperature: temperature,
 			temperature,
 			resumes: progress.resumes + 1,
-		});
+		};
+		// Both progress copies must carry the new count before heating.
+		this.checkpoint(resumed);
+		this.checkpoint(resumed);
 		this.#interrupted = null;
 		return true;
 	}

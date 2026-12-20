@@ -291,6 +291,7 @@ describe("recovery after a power cut", () => {
 		expect(state).toMatchObject({
 			id: 0,
 			running: false,
+			start_temperature: 0,
 			target_temperature: 0,
 			schedule: { name: "", steps: [] },
 		});

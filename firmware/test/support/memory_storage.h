@@ -12,6 +12,7 @@ struct MemoryStorage : RecordStorage {
   // CORRUPT: the write lands with a flipped bit and reports success.
   enum class Fault { NONE, FULL, INTERRUPT, CORRUPT, READ_ERROR } fault = Fault::NONE;
   unsigned writes = 0;
+  size_t fail_write_key = SIZE_MAX;
   size_t fail_erase_key = SIZE_MAX;
 
   Read read(size_t key, RecordBytes &bytes) override {
@@ -25,7 +26,7 @@ struct MemoryStorage : RecordStorage {
 
   bool write(size_t key, const RecordBytes &bytes) override {
     ++writes;
-    if (fault == Fault::FULL)
+    if (fault == Fault::FULL || key == fail_write_key)
       return false;
     records[key] = bytes;
     if (fault == Fault::INTERRUPT) {

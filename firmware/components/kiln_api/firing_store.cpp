@@ -143,11 +143,16 @@ bool decode_end(const RecordBytes &bytes, FiringEnd &end) {
 
 bool FiringStore::load() {
   std::lock_guard<std::mutex> lock(mutex_);
+  next_id_ = 1;
+  return load_();
+}
+
+bool FiringStore::load_() {
   ready_ = false;
+  cancel_pending_read_ = false;
   interrupted_.reset();
   last_end_.reset();
   pending_end_.reset();
-  next_id_ = 1;
   next_sequence_ = 1;
   recorded_ = 0;
   progress_copy_ = 1;
@@ -198,7 +203,7 @@ bool FiringStore::load() {
     return false;
   // the next checkpoint overwrites the older (or damaged) copy
   progress_copy_ = progress[1] && (!progress[0] || progress[1]->sequence > progress[0]->sequence) ? 1 : 0;
-  next_id_ = newest + 1;
+  next_id_ = std::max(next_id_, newest + 1);
 
   // A damaged end record could belong to the newest snapshot, so offer
   // nothing rather than risk restarting a firing that was stopped.
@@ -238,7 +243,7 @@ bool FiringStore::has_interrupted() const {
 
 bool FiringStore::has_pending_end() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return pending_end_.has_value();
+  return cancel_pending_read_ || pending_end_.has_value();
 }
 
 std::optional<FiringEnd> FiringStore::last_end() const {
@@ -300,7 +305,9 @@ bool FiringStore::resume(uint32_t id, uint32_t now, float temperature) {
   progress.target_temperature = temperature;
   progress.temperature = temperature;
   ++progress.resumes;
-  if (!checkpoint_(progress))
+  // Either copy can become the fallback after a reset. Replace and verify
+  // both before allowing heat so neither can refund a successful resume.
+  if (!checkpoint_(progress) || !checkpoint_(progress))
     return false;
   interrupted_.reset();
   recorded_ = id;
@@ -309,6 +316,12 @@ bool FiringStore::resume(uint32_t id, uint32_t now, float temperature) {
 
 bool FiringStore::cancel(uint32_t running_id, uint32_t now, float peak_temperature) {
   std::lock_guard<std::mutex> lock(mutex_);
+  // A failed boot read can hide a recoverable firing. Re-read before
+  // acknowledging even an idle cancel, preserving ids issued this boot.
+  if (!ready_ && !load_()) {
+    cancel_pending_read_ = true;
+    return false;
+  }
   if (pending_end_)
     return end_(*pending_end_);
   if (interrupted_) {

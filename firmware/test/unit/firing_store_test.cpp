@@ -208,6 +208,24 @@ TEST_CASE("resuming keeps the firing's id and stops offering it") {
   CHECK(firing->progress->hold_remaining == 600);
 }
 
+TEST_CASE("either surviving progress copy enforces the resume limit") {
+  test::Controller controller;
+  REQUIRE(controller.start({{3600, 800, 10}}));
+  const auto id = controller.firing_id;
+  controller.boot();
+  CHECK(controller.kiln.runner.start_temperature() == 0);
+  REQUIRE(controller.resume(id) == nullptr);
+  SUBCASE("first copy damaged") { controller.storage.records.at(FIRING_PROGRESS_KEY).back() ^= 1; }
+  SUBCASE("second copy damaged") { controller.storage.records.at(FIRING_PROGRESS_KEY + 1).back() ^= 1; }
+  controller.boot();
+  const auto review = controller.review();
+  REQUIRE(review);
+  REQUIRE(review->reasons.size() == 1);
+  CHECK(review->reasons.front() == REPEATED_RESETS);
+  CHECK(controller.resume(id) != nullptr);
+  CHECK_FALSE(controller.heating);
+}
+
 TEST_CASE("resume requires a verified checkpoint before heating") {
   test::Controller controller;
   REQUIRE(controller.start({{3600, 800, 10}}));
@@ -227,6 +245,53 @@ TEST_CASE("resume requires a verified checkpoint before heating") {
   controller.boot();
   REQUIRE(controller.review());
   CHECK_FALSE(controller.review()->eligible());
+}
+
+TEST_CASE("resume stays off if only the first progress copy was updated") {
+  test::Controller c;
+  REQUIRE(c.start({{3600, 800, 10}}));
+  const auto id = c.firing_id;
+  c.boot();
+  // Resume writes the unused key first, then replaces the initial checkpoint.
+  c.storage.fail_write_key = c.storage.records.count(FIRING_PROGRESS_KEY) ? FIRING_PROGRESS_KEY : FIRING_PROGRESS_KEY + 1;
+  CHECK(c.resume(id) != nullptr);
+  CHECK_FALSE(c.heating);
+  CHECK_FALSE(c.kiln.runner.running());
+  CHECK(c.interrupted_id() == id);
+  c.storage.fail_write_key = SIZE_MAX;
+  REQUIRE(c.resume(id) == nullptr);
+  c.boot();
+  REQUIRE(c.review());
+  CHECK_FALSE(c.review()->eligible());
+}
+
+TEST_CASE("failed completion and fault stops block starts until cancel persists the original outcome") {
+  test::Controller c;
+  REQUIRE(c.start({{3600, 20, 0}}));
+  const auto id = c.firing_id;
+  c.checkpoint();
+  c.storage.fault = MemoryStorage::Fault::FULL;
+  c.storage.fail_erase_key = FIRING_PROGRESS_KEY;
+  auto outcome = FiringOutcome::COMPLETED;
+  SUBCASE("completion") {
+    REQUIRE(c.update() == test::Event::STEP_ADVANCED);
+    REQUIRE(c.update() == test::Event::FINISHED);
+  }
+  SUBCASE("fault shutdown") {
+    outcome = FiringOutcome::FAULT;
+    c.fault();
+  }
+  CHECK_FALSE(c.heating);
+  CHECK(c.store->has_pending_end());
+  CHECK_FALSE(c.start({{3600, 800, 10}}));
+  CHECK_FALSE(c.cancel());
+  c.storage.fault = MemoryStorage::Fault::NONE;
+  REQUIRE(c.cancel());
+  c.boot();
+  REQUIRE(c.store->last_end());
+  CHECK(c.store->last_end()->id == id);
+  CHECK(c.store->last_end()->outcome == outcome);
+  CHECK_FALSE(c.review());
 }
 
 TEST_CASE("failed stop stays retryable when either progress copy survives") {
@@ -491,7 +556,6 @@ TEST_CASE("records from newer firmware, or unreadable storage, disable the store
   CHECK_FALSE(store.load());
   CHECK_FALSE(store.ready());
   CHECK_FALSE(store.has_interrupted());
-  storage.fault = MemoryStorage::Fault::NONE;
   const auto before = storage.records;
   const unsigned writes = storage.writes;
   // firings are still numbered, from 1 on every boot, but never recorded
@@ -500,9 +564,25 @@ TEST_CASE("records from newer firmware, or unreadable storage, disable the store
   CHECK_FALSE(store.recorded(id));
   CHECK_FALSE(store.checkpoint(progress_of(id)));
   CHECK(store.end(id, FiringOutcome::CANCELLED, 0, 0));
-  CHECK(store.cancel(store.begin(bisque()), 0, 0));
+  CHECK_FALSE(store.cancel(store.begin(bisque()), 0, 0));
+  CHECK(store.has_pending_end());
   CHECK(storage.writes == writes);
   CHECK(storage.records == before);
+}
+
+TEST_CASE("cancel retries an unreadable boot before acknowledging a stop") {
+  test::Controller c;
+  REQUIRE(c.start({{3600, 800, 10}}));
+  c.storage.fault = MemoryStorage::Fault::READ_ERROR;
+  FiringStore reboot(c.storage);
+  REQUIRE_FALSE(reboot.load());
+  CHECK_FALSE(reboot.cancel(0, c.clock(), 0));
+  CHECK(reboot.has_pending_end());
+  c.storage.fault = MemoryStorage::Fault::NONE;
+  REQUIRE(offered(c.storage));
+  CHECK(reboot.cancel(0, c.clock(), 0));
+  CHECK_FALSE(reboot.has_pending_end());
+  CHECK_FALSE(offered(c.storage));
 }
 
 TEST_CASE("records round-trip and reject what doesn't fit") {
@@ -615,12 +695,12 @@ TEST_CASE("with the firing records disabled, firings still have ids") {
   REQUIRE(c.start(SCHEDULE));
   CHECK(c.state_id() == 1);
   ramp_to(c, model, 150.0f);
-  // stopping succeeds: there's nothing on flash to invalidate
+  // Cancel can now verify the store is empty. Keep ids unique this boot.
   CHECK(c.cancel());
+  CHECK(c.storage.writes == writes);
   REQUIRE(c.start(SCHEDULE));
   CHECK(c.state_id() == 2);
+  CHECK(c.store->recorded(2));
   c.fault();
   CHECK_FALSE(c.store->has_pending_end());
-  // nothing is written: the store never overwrites what it couldn't read
-  CHECK(c.storage.writes == writes);
 }

@@ -33,9 +33,11 @@ void KilnApi::handle_state_request(AsyncWebServerRequest *request) {
   // unmapped in every release to date, so a conditional GET would answer 500 and
   // the client would read it as a dead API. The ETag header stays so the
   // short-circuit can be restored if 304 is ever mapped.
+  std::unique_lock<std::mutex> lock(control_mutex_);
   char etag[16];
   snprintf(etag, sizeof(etag), "\"%" PRIu32 "\"", this->state_etag_);
   std::string state_json = this->get_state();
+  lock.unlock();
   AsyncWebServerResponse *response = request->beginResponse(200, "application/json", state_json);
   response->addHeader("ETag", etag);
   request->send(response);
@@ -49,13 +51,16 @@ void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
     response->addHeader("Access-Control-Max-Age", "86400");
     request->send(response);
   } else if (request->method() == HTTP_POST) {
+    std::unique_lock<std::mutex> lock(control_mutex_);
     ESP_LOGI(TAG, "Cancelled schedule %s, shutdown kiln", this->schedule_name.c_str());
     const uint32_t ended = this->firing_id_;
     this->reset_progress();
     this->pending_mode_ = climate::CLIMATE_MODE_OFF;
     this->pending_mode_change_ = true;
     // Stop even if flash fails, but acknowledge only a durable stop.
-    if (!this->firing_store_.cancel(ended, this->now_(), this->peak_temperature_)) {
+    const bool stopped = this->firing_store_.cancel(ended, this->now_(), this->peak_temperature_);
+    lock.unlock();
+    if (!stopped) {
       ESP_LOGE(TAG, "Couldn't persist firing stop. Retry cancel");
       request->send(request->beginResponse(500, "application/json", error_response(END_FAILED_REASON)));
       return;
@@ -110,7 +115,9 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
 
     // never replace a running firing: the client must cancel it first (#29).
     // Checked after validation, so an invalid schedule still gets its reason.
+    std::unique_lock<std::mutex> lock(control_mutex_);
     if (this->runner_.running()) {
+      lock.unlock();
       AsyncWebServerResponse *err =
           request->beginResponse(409, "application/json", error_response(SCHEDULE_RUNNING_REASON));
       request->send(err);
@@ -118,12 +125,14 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     }
 
     if (this->firing_store_.has_pending_end()) {
+      lock.unlock();
       request->send(request->beginResponse(500, "application/json", error_response(END_FAILED_REASON)));
       return;
     }
 
     // an interrupted firing must be resumed or discarded first
     if (this->firing_store_.has_interrupted()) {
+      lock.unlock();
       AsyncWebServerResponse *err =
           request->beginResponse(409, "application/json", error_response(RECOVERY_PENDING_REASON));
       request->send(err);
@@ -151,6 +160,7 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     this->pending_mode_ = climate::CLIMATE_MODE_HEAT;
     this->pending_mode_countdown_ = 2;
     this->pending_mode_change_ = true;
+    lock.unlock();
     AsyncWebServerResponse *response = request->beginResponse(200, "application/json", OK_RESPONSE);
     request->send(response);
   } else {  // unsupported method
@@ -188,12 +198,15 @@ void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
     refuse(422, RECOVERY_ID_REASON);
     return;
   }
+  std::unique_lock<std::mutex> lock(control_mutex_);
   auto firing = this->firing_store_.interrupted();
   if (!firing) {
+    lock.unlock();
     refuse(409, RECOVERY_NONE_REASON);
     return;
   }
   if (firing->snapshot.id != id) {
+    lock.unlock();
     refuse(409, RECOVERY_CHANGED_REASON);
     return;
   }
@@ -201,6 +214,7 @@ void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
   const uint32_t now = this->now_();
   if (!check_recovery(*firing, now, current, this->recovery_limits_).eligible() ||
       !this->firing_store_.resume(id, now, current)) {
+    lock.unlock();
     refuse(409, RECOVERY_UNAVAILABLE_REASON);
     return;
   }
@@ -221,6 +235,7 @@ void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
   this->pending_mode_ = climate::CLIMATE_MODE_HEAT;
   this->pending_mode_countdown_ = 2;
   this->pending_mode_change_ = true;
+  lock.unlock();
   request->send(request->beginResponse(200, "application/json", OK_RESPONSE));
 }
 
@@ -287,8 +302,10 @@ void KilnApi::dispatch_request_(AsyncWebServerRequest *request) {
       body_.clear();
     // Any mode but OFF leaves the heater enabled, even while the PID output
     // is idle at the setpoint, so refuse flash writes. The simulator matches.
+    std::unique_lock<std::mutex> lock(control_mutex_);
     const bool busy = post && (runner_.running() || pending_mode_change_ ||
                                kiln_->mode != climate::CLIMATE_MODE_OFF);
+    lock.unlock();
     auto result = library_request(library_, id, remove, post ? &body_ : nullptr, busy);
     auto *response = request->beginResponse(result.status, "application/json", result.body);
     response->addHeader("Cache-Control", "no-store");
