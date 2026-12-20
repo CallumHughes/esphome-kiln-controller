@@ -1,4 +1,5 @@
 {
+	"id": 3,
 	"running": true,
 	"step": 1,
 	"started_at": 1797600000,
@@ -8,5 +9,6 @@
 	"schedule": {
 		"name": "bisque",
 		"steps": [[80, 600, 0], [150, 1000, 15], [150, 700, 30]]
-	}
+	},
+	"recovery": null
 }

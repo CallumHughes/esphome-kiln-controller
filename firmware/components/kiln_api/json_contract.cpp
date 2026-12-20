@@ -9,10 +9,17 @@ namespace kiln_api {
 
 const char *const SENSOR_NOT_READY_REASON = "temperature sensor not ready";
 const char *const SCHEDULE_RUNNING_REASON = "schedule already running";
+const char *const END_FAILED_REASON = "could not persist firing stop, retry cancel";
 const char *const INVALID_BODY_REASON = "invalid or missing JSON body";
 const char *const MISSING_KEY_REASON = "missing name or schedule key in JSON";
 const char *const NAME_REASON = "name must be a string";
 const char *const STEP_LENGTH_REASON = "each step must have exactly 3 values [ramp, target, hold]";
+
+const char *const RECOVERY_PENDING_REASON = "interrupted firing awaiting review";
+const char *const RECOVERY_ID_REASON = "id must be the interrupted firing's id";
+const char *const RECOVERY_NONE_REASON = "no interrupted firing";
+const char *const RECOVERY_CHANGED_REASON = "interrupted firing has changed";
+const char *const RECOVERY_UNAVAILABLE_REASON = "recovery not available";
 
 const char *const OK_RESPONSE = "{\"status\": \"ok\"}";
 
@@ -22,6 +29,7 @@ std::string error_response(const std::string &reason) {
 }
 
 void write_state(JsonObject root, const KilnStateView &state) {
+  root["id"] = state.id;
   root["step"] = state.step;
   root["running"] = state.running;
   root["started_at"] = state.started_at;
@@ -30,6 +38,39 @@ void write_state(JsonObject root, const KilnStateView &state) {
   root["target_temperature"] = state.target_temperature;
   root["schedule"]["name"] = state.schedule_name;
   root["schedule"]["steps"] = state.steps;
+  if (!state.recovery) {
+    root["recovery"] = nullptr;
+    return;
+  }
+  const InterruptedFiring &firing = state.recovery->firing;
+  const RecoveryCheck &check = state.recovery->check;
+  JsonObject recovery = root["recovery"].to<JsonObject>();
+  recovery["id"] = firing.snapshot.id;
+  recovery["schedule"]["name"] = firing.snapshot.name;
+  recovery["schedule"]["steps"] = firing.snapshot.steps;
+  recovery["started_at"] = firing.snapshot.started_at;
+  recovery["start_temperature"] = firing.snapshot.start_temperature;
+  if (firing.progress) {
+    const FiringProgress &progress = *firing.progress;
+    JsonObject checkpoint = recovery["checkpoint"].to<JsonObject>();
+    checkpoint["step"] = progress.step;
+    checkpoint["phase"] = progress.phase == FiringPhase::HOLD ? "hold" : "ramp";
+    checkpoint["hold_remaining"] = progress.hold_remaining;
+    checkpoint["target_temperature"] = progress.target_temperature;
+    checkpoint["temperature"] = progress.temperature;
+    checkpoint["saved_at"] = progress.saved_at;
+  } else {
+    recovery["checkpoint"] = nullptr;
+  }
+  if (check.offline_seconds)
+    recovery["offline_seconds"] = *check.offline_seconds;
+  else
+    recovery["offline_seconds"] = nullptr;
+  recovery["reset_reason"] = reset_reason_name(state.recovery->reset_reason);
+  recovery["eligible"] = check.eligible();
+  JsonArray reasons = recovery["reasons"].to<JsonArray>();
+  for (const char *reason : check.reasons)
+    reasons.add(reason);
 }
 
 namespace {
@@ -88,6 +129,17 @@ std::optional<std::string> parse_schedule_request(JsonObject body, ScheduleReque
   }
   out.name = name.as<std::string>();
   out.steps = std::move(steps);
+  return std::nullopt;
+}
+
+std::optional<std::string> parse_resume_request(JsonObject body, uint32_t &id) {
+  JsonVariantConst value = body["id"];
+  if (!value.is<double>())
+    return RECOVERY_ID_REASON;
+  double number = value.as<double>();
+  if (std::trunc(number) != number || number < 1 || number > UINT32_MAX)
+    return RECOVERY_ID_REASON;
+  id = static_cast<uint32_t>(number);
   return std::nullopt;
 }
 

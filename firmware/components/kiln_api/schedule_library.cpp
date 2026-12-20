@@ -6,6 +6,10 @@
 
 namespace esphome::kiln_api {
 namespace {
+using record::append;
+using record::checksum;
+using record::framed;
+using record::number;
 
 // ECMAScript trim whitespace, matching the shared contract.
 bool whitespace(uint32_t c) {
@@ -14,40 +18,8 @@ bool whitespace(uint32_t c) {
          c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff;
 }
 
-uint32_t checksum(const RecordBytes &bytes) {
-  uint32_t crc = UINT32_MAX;
-  for (uint8_t byte : bytes) {
-    crc ^= byte;
-    for (int bit = 0; bit < 8; ++bit)
-      crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320U : 0U);
-  }
-  return ~crc;
-}
-
-// Little endian. Only the encoded bytes go to flash, never compiler padding.
-void append(RecordBytes &bytes, uint32_t value, unsigned width) {
-  for (unsigned i = 0; i < width; ++i)
-    bytes.push_back(static_cast<uint8_t>(value >> (8 * i)));
-}
-
-uint32_t number(const RecordBytes &bytes, size_t offset, unsigned width) {
-  uint32_t value = 0;
-  for (unsigned i = 0; i < width; ++i)
-    value |= uint32_t(bytes[offset + i]) << (8 * i);
-  return value;
-}
-
+// The framing in record_codec.h tells another format from a damaged copy.
 constexpr uint8_t FORMAT = 1;
-
-// Every format, present and future, starts with its format byte and ends with
-// this CRC over the rest. That framing tells a newer record, which must never
-// be overwritten, from a damaged copy, which its sibling replaces.
-bool framed(const RecordBytes &bytes) {
-  if (bytes.size() < 5)
-    return false;
-  const RecordBytes body(bytes.begin(), bytes.end() - 4);
-  return number(bytes, bytes.size() - 4, 4) == checksum(body);
-}
 
 RecordBytes encode(const SavedSchedule &entry) {
   RecordBytes bytes;
@@ -61,7 +33,7 @@ RecordBytes encode(const SavedSchedule &entry) {
   for (const auto &step : entry.steps)
     for (int value : step)
       append(bytes, value, 2);
-  append(bytes, checksum(bytes), 4);
+  record::seal(bytes);
   return bytes;
 }
 
@@ -135,9 +107,9 @@ bool ScheduleLibrary::load() {
     for (unsigned copy = 0; copy < 2; ++copy) {
       RecordBytes bytes;
       auto result = storage_.read(2 * i + copy, bytes);
-      if (result == LibraryStorage::Read::MISSING)
+      if (result == RecordStorage::Read::MISSING)
         continue;
-      if (result == LibraryStorage::Read::ERROR)
+      if (result == RecordStorage::Read::ERROR)
         return false;
       if (framed(bytes) && bytes.front() != FORMAT)
         return false;  // Never overwrite a newer format on downgrade.
@@ -195,7 +167,7 @@ LibraryResult ScheduleLibrary::save(std::string_view id, SavedSchedule candidate
   const size_t key = 2 * slot + copy;
   const auto bytes = encode(candidate);
   RecordBytes check;
-  if (!storage_.write(key, bytes) || storage_.read(key, check) != LibraryStorage::Read::FOUND || check != bytes) {
+  if (!storage_.write(key, bytes) || storage_.read(key, check) != RecordStorage::Read::FOUND || check != bytes) {
     // A commit error can leave the new record durable. Reconcile before
     // accepting another revision instead of trusting the old RAM copy.
     load();

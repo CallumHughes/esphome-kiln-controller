@@ -179,3 +179,11 @@ time:
 kiln_api:
   id: kiln_controller  # the thermocouple failsafe calls it by this id
   time_id: sntp_time
+  # After a reset or power cut, an interrupted firing waits, heater off, for
+  # the operator to resume or discard it. Resuming is refused outside these
+  # limits (the defaults are shown). See "Firing recovery" in firmware/README.md.
+  # recovery:
+  #   max_outage: 60min
+  #   max_temperature_drop: 150
+  #   max_temperature_rise: 25
+  #   max_resumes: 1

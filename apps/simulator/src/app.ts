@@ -9,6 +9,8 @@
 import {
 	ERROR_REASONS,
 	LIBRARY_ERRORS,
+	RESET_REASONS,
+	ResumeRequest,
 	ScheduleRequest,
 	scheduleRequestError,
 } from "@esphome-kiln-controller/contract";
@@ -157,6 +159,10 @@ export function createApp(
 		if (kiln.runner.running) {
 			return json(c, errorResponse(ERROR_REASONS.scheduleRunning), 409);
 		}
+		// An interrupted firing must be resumed or discarded first.
+		if (kiln.recoveryPending) {
+			return json(c, errorResponse(ERROR_REASONS.recoveryPending), 409);
+		}
 		const request = ScheduleRequest.parse(parsed);
 		kiln.startSchedule(request.name, request.schedule);
 		return json(c, OK_RESPONSE, 200);
@@ -173,11 +179,67 @@ export function createApp(
 		return json(c, OK_RESPONSE, 200);
 	});
 
+	app.all("/kiln/recovery/resume", async (c) => {
+		if (c.req.method === "OPTIONS") {
+			return corsPreflight(c);
+		}
+		if (c.req.method !== "POST") {
+			return methodNotAllowed(c);
+		}
+		const body = bodyDelivered(c.req.header("Content-Type"))
+			? await c.req.text()
+			: "";
+		if (body === "" || Buffer.byteLength(body) >= MAX_BODY_SIZE) {
+			return json(c, errorResponse(ERROR_REASONS.invalidBody), 400);
+		}
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(body);
+		} catch {
+			parsed = undefined;
+		}
+		const request = ResumeRequest.safeParse(parsed);
+		if (!request.success) {
+			return json(c, errorResponse(ERROR_REASONS.recoveryId), 422);
+		}
+		const refusal = kiln.resume(request.data.id);
+		if (refusal) {
+			return json(c, errorResponse(refusal), 409);
+		}
+		return json(c, OK_RESPONSE, 200);
+	});
+
 	app.all("/kiln/*", (c) => c.text("Not Found", 404));
+
+	// Simulator only, not part of the device's API: cut the power for
+	// `outage_seconds` (default 60), then boot with `reset_reason`.
+	app.post("/sim/power-cut", async (c) => {
+		let input: { outage_seconds?: unknown; reset_reason?: unknown } = {};
+		try {
+			input = (await c.req.json()) ?? {};
+		} catch {
+			input = {};
+		}
+		const seconds = input.outage_seconds ?? 60;
+		const reason = input.reset_reason ?? "power_on";
+		if (
+			!Number.isSafeInteger(seconds) ||
+			(seconds as number) < 0 ||
+			(seconds as number) > 7 * 24 * 3600 ||
+			!RESET_REASONS.includes(reason as (typeof RESET_REASONS)[number])
+		) {
+			return c.text(
+				`outage_seconds must be 0 to 604800 and reset_reason one of ${RESET_REASONS.join(", ")}`,
+				400
+			);
+		}
+		kiln.powerCut(seconds as number, reason as (typeof RESET_REASONS)[number]);
+		return c.json({ status: "ok" });
+	});
 
 	app.get("/", (c) =>
 		c.text(
-			"Kiln simulator. The API is under /kiln/ (state, schedules, schedule, schedule/cancel)."
+			"Kiln simulator. The API is under /kiln/ (state, schedules, schedule, schedule/cancel, recovery/resume). POST /sim/power-cut {outage_seconds, reset_reason} simulates a power cut."
 		)
 	);
 

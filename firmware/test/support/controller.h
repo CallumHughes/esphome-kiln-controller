@@ -1,0 +1,190 @@
+#pragma once
+
+// A stand-in for what KilnApi does around the FiringStore: checkpoints,
+// firing ends, the review after a reset and resuming. Keep it in step with
+// kiln_api.cpp and kiln_api_http.cpp. apps/simulator/src/kiln.ts does the same.
+
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "firing_recovery.h"
+#include "firing_store.h"
+#include "support/harness.h"
+#include "support/memory_storage.h"
+
+namespace test {
+
+using namespace esphome::kiln_api;
+
+struct Controller {
+  // KilnApi's CHECKPOINT_INTERVAL
+  static constexpr int CHECKPOINT_INTERVAL = 60;
+
+  MemoryStorage storage;
+  std::unique_ptr<FiringStore> store;
+  Kiln kiln;
+  RecoveryLimits limits;
+  // unix seconds; 0 while the clock isn't synced
+  uint32_t now = 1797600000;
+  bool clock_synced = true;
+  // the climate's mode: true for HEAT
+  bool heating = false;
+  std::string name;
+  uint32_t firing_id = 0;
+  uint8_t resumes = 0;
+  float peak = 0;
+  int countdown = 0;
+
+  Controller() { boot(); }
+
+  uint32_t clock() const { return clock_synced ? now : 0; }
+
+  // KilnApi::setup(): heater off, the store read back
+  void boot() {
+    heating = false;
+    kiln = Kiln{ScheduleRunner{}, kiln.current_temperature};
+    name.clear();
+    firing_id = 0;
+    resumes = 0;
+    store = std::make_unique<FiringStore>(storage);
+    REQUIRE(store->load());
+  }
+
+  // POST /kiln/schedule once the request is valid; false for a 409
+  bool start(std::vector<ScheduleStep> steps, std::string schedule = "test") {
+    if (kiln.runner.running() || store->has_pending_end() || store->has_interrupted())
+      return false;
+    kiln.start(std::move(steps));
+    name = std::move(schedule);
+    peak = kiln.current_temperature;
+    resumes = 0;
+    firing_id = store->begin({0, clock(), kiln.runner.start_temperature(), name, kiln.runner.steps()});
+    if (store->recorded(firing_id))
+      checkpoint();
+    heating = true;
+    return true;
+  }
+
+  // KilnApi::checkpoint_()
+  void checkpoint() {
+    const int step = kiln.runner.current_step();
+    if (!store->recorded(firing_id) || std::isnan(kiln.current_temperature) || step >= (int) kiln.runner.steps().size())
+      return;
+    countdown = CHECKPOINT_INTERVAL;
+    FiringProgress progress;
+    progress.id = firing_id;
+    progress.step = step;
+    const int hold = kiln.hold_to_save();
+    progress.phase = hold > 0 ? FiringPhase::HOLD : FiringPhase::RAMP;
+    progress.hold_remaining = hold;
+    progress.target_temperature = kiln.target_temperature;
+    progress.temperature = kiln.current_temperature;
+    progress.peak_temperature = peak;
+    progress.saved_at = clock();
+    progress.resumes = resumes;
+    store->checkpoint(progress);
+  }
+
+  void end(FiringOutcome outcome) {
+    const uint32_t id = firing_id;
+    firing_id = 0;
+    kiln.reset_progress();
+    heating = false;
+    if (id)
+      store->end(id, outcome, clock(), peak);
+  }
+
+  // KilnApi::update()
+  Event update() {
+    if (store->has_pending_end() || store->has_interrupted()) {
+      heating = false;
+      return Event::NONE;
+    }
+    if (!kiln.runner.running())
+      return Event::NONE;
+    const Event event = kiln.update();
+    if (event == Event::FINISHED) {
+      end(FiringOutcome::COMPLETED);
+      return event;
+    }
+    if (kiln.current_temperature > peak)
+      peak = kiln.current_temperature;
+    if (event != Event::NONE || --countdown <= 0)
+      checkpoint();
+    return event;
+  }
+
+  // POST /kiln/schedule/cancel: stops a firing and discards one under review
+  bool cancel() {
+    const uint32_t id = firing_id;
+    firing_id = 0;
+    kiln.reset_progress();
+    heating = false;
+    return store->cancel(id, clock(), peak);
+  }
+
+  // KilnApi::fault_shutdown()
+  void fault() { end(FiringOutcome::FAULT); }
+
+  // what /kiln/state reports for the firing under review
+  std::optional<RecoveryCheck> review() const {
+    auto firing = store->interrupted();
+    if (!firing)
+      return std::nullopt;
+    return check_recovery(*firing, clock(), kiln.current_temperature, limits);
+  }
+
+  // POST /kiln/recovery/resume: nullptr when accepted, else the refusal
+  const char *resume(uint32_t id) {
+    auto firing = store->interrupted();
+    if (!firing)
+      return "no interrupted firing";
+    if (firing->snapshot.id != id)
+      return "interrupted firing has changed";
+    if (!check_recovery(*firing, clock(), kiln.current_temperature, limits).eligible() ||
+        !store->resume(id, clock(), kiln.current_temperature))
+      return "recovery not available";
+    const FiringProgress &progress = *firing->progress;
+    kiln.resume(firing->snapshot.steps, firing->snapshot.start_temperature, progress.step,
+                progress.phase == FiringPhase::HOLD ? progress.hold_remaining : -1);
+    name = firing->snapshot.name;
+    firing_id = id;
+    resumes = progress.resumes + 1;
+    peak = progress.peak_temperature;
+    countdown = CHECKPOINT_INTERVAL;
+    heating = true;
+    return nullptr;
+  }
+
+  // /kiln/state's id: the firing's while running, else 0
+  uint32_t state_id() const { return kiln.runner.running() ? firing_id : 0; }
+
+  // the interrupted firing's id, or 0
+  uint32_t interrupted_id() const {
+    auto firing = store->interrupted();
+    return firing ? firing->snapshot.id : 0;
+  }
+
+  // one second: the control loop, then the kiln's physics with the heater
+  // on only in HEAT
+  Event tick(const ThermalModel &model) {
+    const Event event = update();
+    kiln.current_temperature = model.step(kiln.current_temperature, heating ? kiln.target_temperature : 0.0f);
+    ++now;
+    return event;
+  }
+
+  // the power is off for `seconds`: RAM is lost and the kiln cools, then the
+  // controller boots again
+  void power_cut(int seconds, const ThermalModel &model) {
+    for (int i = 0; i < seconds; i++)
+      kiln.current_temperature = model.step(kiln.current_temperature, 0.0f);
+    now += seconds;
+    boot();
+  }
+};
+
+}  // namespace test

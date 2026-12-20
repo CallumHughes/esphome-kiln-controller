@@ -43,7 +43,8 @@ export default defineConfig({
 		{
 			command: "pnpm --filter simulator exec tsx src/index.ts --memory",
 			url: `${SIMULATOR_URL}/kiln/state`,
-			env: { PORT: new URL(SIMULATOR_URL).port },
+			// Status compares the simulator’s firing start time with the browser clock.
+			env: { PORT: new URL(SIMULATOR_URL).port, SIM_SPEED: "1" },
 		},
 		preview(UI_PORT, SIMULATOR_URL),
 		// A second preview of the same build, proxied to a port nothing listens on.

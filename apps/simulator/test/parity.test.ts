@@ -1,4 +1,5 @@
-// The TS port of ScheduleRunner is tested with the C++ tests' scenarios. This
+// The TS ports of ScheduleRunner and check_recovery() are tested with the C++
+// tests' scenarios. This
 // checks every TEST_CASE and SUBCASE in the C++ files has a test of the same
 // name in its TS port, so a scenario added on one side shows up on the other.
 import { readFileSync } from "node:fs";
@@ -11,6 +12,8 @@ const ports = {
 		"apps/simulator/test/schedule-runner.test.ts",
 	"firmware/test/simulation/firing_simulation_test.cpp":
 		"apps/simulator/test/firing-simulation.test.ts",
+	"firmware/test/unit/firing_recovery_test.cpp":
+		"apps/simulator/test/firing-recovery.test.ts",
 };
 
 function read(path: string) {

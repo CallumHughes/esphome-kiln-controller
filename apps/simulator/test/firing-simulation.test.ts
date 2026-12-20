@@ -1,7 +1,10 @@
 // Port of firmware/test/simulation/firing_simulation_test.cpp: whole firings,
 // the thermal model driving the runner one second at a time, with the target
 // path checked against the schedule. Same case names (test/parity.test.ts).
-import { expect, test } from "vitest";
+import { describe, expect, it, test } from "vitest";
+import { DEFAULT_RECOVERY_LIMITS } from "../src/firing-recovery";
+import type { FiringOutcome } from "../src/firing-store";
+import { CHECKPOINT_INTERVAL, SimulatedKiln } from "../src/kiln";
 import type { Step } from "./support/harness";
 import { Event, Kiln, ThermalModel } from "./support/harness";
 
@@ -214,4 +217,285 @@ test("starting a firing in a hot kiln cools to the first target", () => {
 	expect(step.endedAt).toBeGreaterThanOrEqual(
 		Math.trunc((250 * 3600) / 200) + 5 * 60 - 1
 	);
+});
+
+// ---- power cuts: SimulatedKiln plays Controller (support/controller.h in the
+// firmware tests), running the checkpoints, review and resume around the
+// same kiln ----
+
+// 600 °C/h to 300 with a 10 minute hold, then a controlled cool to 200
+const RECOVERY_SCHEDULE: Step[] = [
+	[600, 300, 10],
+	[300, 200, 0],
+];
+const MAX_TICKS = 24 * 3600;
+const START = 1_797_600_000;
+
+function recoverable(
+	options: ConstructorParameters<typeof SimulatedKiln>[0] = {}
+) {
+	const kiln = new SimulatedKiln({ now: () => START, ...options });
+	kiln.startSchedule("test", RECOVERY_SCHEDULE);
+	return kiln;
+}
+
+// tick until `done` or the firing finishes; the ticks it took
+function runUntil(kiln: SimulatedKiln, done: () => boolean): number {
+	for (let t = 1; t <= MAX_TICKS; t += 1) {
+		if (kiln.tick() === Event.FINISHED || done()) {
+			return t;
+		}
+	}
+	throw new Error("ran out of ticks");
+}
+
+function runToEnd(kiln: SimulatedKiln): number {
+	let finished = false;
+	return runUntil(kiln, () => {
+		finished = finished || !kiln.runner.running;
+		return finished;
+	});
+}
+
+function interruptedId(kiln: SimulatedKiln): number {
+	return kiln.store.interrupted?.snapshot.id ?? 0;
+}
+
+function review(kiln: SimulatedKiln) {
+	return kiln.state().recovery;
+}
+
+// cut the power, then resume as the operator would after checking the
+// review. What the review offered, and what resuming did.
+function cutAndResume(kiln: SimulatedKiln, seconds: number) {
+	kiln.powerCut(seconds);
+	const heatingAfterBoot = kiln.mode !== "OFF";
+	const eligible = review(kiln)?.eligible;
+	const refusal = kiln.resume(interruptedId(kiln));
+	return {
+		heatingAfterBoot,
+		eligible,
+		refusal,
+		heating: kiln.pendingModeChange,
+		stillOffered: review(kiln) !== null,
+	};
+}
+
+const RESUMED = {
+	heatingAfterBoot: false,
+	eligible: true,
+	refusal: undefined,
+	heating: true,
+	stillOffered: false,
+};
+
+test("a power cut during a heating ramp resumes and completes", () => {
+	const kiln = recoverable();
+	runUntil(kiln, () => kiln.targetTemperature >= 150);
+	const before = kiln.currentTemperature;
+	expect(cutAndResume(kiln, 120)).toEqual(RESUMED);
+	expect(kiln.runner.currentStep).toBe(0);
+	// the ramp carries on from where the kiln cooled to
+	expect(kiln.targetTemperature).toBeLessThan(before);
+
+	let holdTicks = 0;
+	for (let t = 0; t < MAX_TICKS && kiln.runner.running; t += 1) {
+		kiln.tick();
+		holdTicks += kiln.runner.remainingHold >= 0 ? 1 : 0;
+	}
+	expect(kiln.runner.running).toBe(false);
+	// the hold hadn't begun, so it runs in full (less its last tick, as in fire())
+	expect(holdTicks).toBe(10 * 60 - 1);
+	expect(kiln.store.lastEnd?.outcome).toBe("completed");
+});
+
+test("a power cut during a hold resumes with what was left of the hold", () => {
+	const kiln = recoverable();
+	runUntil(kiln, () => kiln.runner.remainingHold === 10 * 60 - 300);
+	const left = kiln.runner.remainingHold;
+	kiln.powerCut(300);
+	const firing = kiln.store.interrupted;
+	const progress = firing?.progress;
+	if (!(firing && progress)) {
+		throw new Error("no checkpoint to resume");
+	}
+	expect(progress.phase).toBe("hold");
+	// at most one checkpoint interval of the hold is lost, never gained
+	const saved = progress.holdRemaining;
+	expect(saved).toBeGreaterThanOrEqual(left);
+	expect(saved).toBeLessThanOrEqual(left + CHECKPOINT_INTERVAL);
+	// the kiln cooled while the power was off
+	expect(kiln.currentTemperature).toBeLessThan(295);
+
+	expect(kiln.resume(firing.snapshot.id)).toBeUndefined();
+	// climbs back to the hold's target first, then holds for what was saved
+	let climbing = 0;
+	let holding = 0;
+	let holdStartedAt = -1;
+	let temperatureAtHold = Number.NaN;
+	for (let t = 0; t < MAX_TICKS && kiln.runner.currentStep === 0; t += 1) {
+		const before = kiln.currentTemperature;
+		if (kiln.tick() === Event.HOLD_STARTED) {
+			holdStartedAt = t;
+			temperatureAtHold = before;
+		}
+		if (holdStartedAt < 0) {
+			climbing += 1;
+		} else {
+			holding += 1;
+		}
+	}
+	expect(temperatureAtHold).toBeGreaterThanOrEqual(300);
+	expect(climbing).toBeGreaterThan(60);
+	expect(holding).toBe(saved);
+	expect(runToEnd(kiln)).toBeGreaterThan(0);
+	expect(kiln.store.lastEnd?.outcome).toBe("completed");
+});
+
+test("a power cut during a cooling ramp resumes and completes", () => {
+	const kiln = recoverable();
+	runUntil(
+		kiln,
+		() => kiln.runner.currentStep === 1 && kiln.targetTemperature <= 260
+	);
+	expect(cutAndResume(kiln, 600)).toEqual(RESUMED);
+	expect(kiln.runner.currentStep).toBe(1);
+	expect(kiln.targetTemperature).toBe(kiln.currentTemperature);
+	expect(runToEnd(kiln)).toBeGreaterThan(0);
+	expect(kiln.store.lastEnd?.outcome).toBe("completed");
+});
+
+test("simulated seconds before a cut and during review count toward max_outage", () => {
+	const kiln = new SimulatedKiln({
+		limits: { ...DEFAULT_RECOVERY_LIMITS, maxOutage: 3600 },
+	});
+	kiln.startSchedule("test", RECOVERY_SCHEDULE);
+	for (let i = 0; i < 10; i += 1) {
+		kiln.tick();
+	}
+	kiln.powerCut(20);
+	expect(review(kiln)?.offline_seconds).toBe(30);
+	for (let i = 0; i < 3570; i += 1) {
+		kiln.tick();
+	}
+	expect(review(kiln)?.offline_seconds).toBe(3600);
+	expect(review(kiln)?.eligible).toBe(true);
+	kiln.tick();
+	expect(review(kiln)?.reasons).toEqual(["outage_too_long"]);
+	expect(kiln.resume(interruptedId(kiln))).toBe("recovery not available");
+});
+
+test("an outage longer than max_outage can't be resumed", () => {
+	const limits = { ...DEFAULT_RECOVERY_LIMITS, maxTemperatureDrop: 1400 };
+	const kiln = recoverable({ limits });
+	runUntil(kiln, () => kiln.runner.remainingHold > 0);
+	kiln.powerCut(limits.maxOutage + 120);
+	expect(review(kiln)?.reasons).toEqual(["outage_too_long"]);
+	expect(kiln.resume(interruptedId(kiln))).toBe("recovery not available");
+	expect(kiln.mode).toBe("OFF");
+	// discard it, and a new firing can start
+	kiln.cancel();
+	expect(review(kiln)).toBeNull();
+	expect(kiln.store.lastEnd?.outcome).toBe("discarded");
+	kiln.startSchedule("test", RECOVERY_SCHEDULE);
+	expect(kiln.runner.running).toBe(true);
+});
+
+test("a second reset after resuming can't be resumed", () => {
+	const kiln = recoverable();
+	runUntil(kiln, () => kiln.targetTemperature >= 100);
+	expect(cutAndResume(kiln, 30)).toEqual(RESUMED);
+	runUntil(kiln, () => kiln.targetTemperature >= 150);
+	kiln.powerCut(30);
+	expect(review(kiln)?.reasons).toEqual(["repeated_resets"]);
+	expect(kiln.resume(interruptedId(kiln))).toBe("recovery not available");
+});
+
+describe("a firing that ended leaves nothing to recover", () => {
+	it.each<[string, FiringOutcome, (kiln: SimulatedKiln) => void]>([
+		[
+			"completed",
+			"completed",
+			(kiln) => expect(runToEnd(kiln)).toBeGreaterThan(0),
+		],
+		["cancelled", "cancelled", (kiln) => kiln.cancel()],
+		["fault shutdown", "fault", (kiln) => kiln.faultShutdown("test")],
+	])("%s", (_, outcome, end) => {
+		const kiln = recoverable();
+		runUntil(kiln, () => kiln.targetTemperature >= 100);
+		end(kiln);
+		kiln.tick();
+		expect(kiln.mode).toBe("OFF");
+		kiln.powerCut(10);
+		expect(review(kiln)).toBeNull();
+		expect(kiln.store.lastEnd?.outcome).toBe(outcome);
+		expect(kiln.store.lastEnd?.peakTemperature).toBeGreaterThanOrEqual(100);
+		expect(kiln.resume(1)).toBe("no interrupted firing");
+	});
+});
+
+test("without a synced clock a firing can't be resumed", () => {
+	let clock = 0;
+	const kiln = recoverable({ now: () => clock });
+	runUntil(kiln, () => kiln.targetTemperature >= 100);
+	kiln.powerCut(30);
+	expect(review(kiln)?.reasons).toEqual(["time_unavailable"]);
+	// syncing now doesn't help: the checkpoint has no time to compare with
+	clock = START;
+	expect(review(kiln)?.reasons).toEqual(["time_unavailable"]);
+});
+
+test("the heater stays off while a firing awaits review", () => {
+	const kiln = recoverable();
+	runUntil(kiln, () => kiln.targetTemperature >= 100);
+	kiln.powerCut(30);
+	const afterBoot = kiln.currentTemperature;
+	// something else (Home Assistant) asks for heat; the control loop reverts it
+	kiln.mode = "HEAT";
+	for (let t = 0; t < 600; t += 1) {
+		kiln.tick();
+	}
+	expect(kiln.mode).toBe("OFF");
+	expect(kiln.currentTemperature).toBeLessThan(afterBoot);
+	expect(kiln.runner.running).toBe(false);
+});
+
+test("a new firing is refused until the interrupted one is resumed or discarded", () => {
+	// SimulatedKiln.startSchedule() is past the HTTP checks, so this asks
+	// the same question createApp() does
+	const kiln = recoverable();
+	runUntil(kiln, () => kiln.targetTemperature >= 100);
+	kiln.powerCut(30);
+	expect(kiln.recoveryPending).toBe(true);
+	expect(kiln.runner.running).toBe(false);
+	// a stale id is refused too
+	expect(kiln.resume(interruptedId(kiln) + 1)).toBe(
+		"interrupted firing has changed"
+	);
+	kiln.cancel();
+	expect(kiln.recoveryPending).toBe(false);
+});
+
+test("a resumed firing keeps its id", () => {
+	const kiln = new SimulatedKiln({ now: () => START });
+	expect(kiln.state().id).toBe(0);
+	kiln.startSchedule("test", RECOVERY_SCHEDULE);
+	const { id } = kiln.state();
+	expect(id).toBeGreaterThan(0);
+	runUntil(kiln, () => kiln.runner.remainingHold >= 0);
+	kiln.powerCut(60);
+	expect(kiln.state().id).toBe(0);
+	expect(interruptedId(kiln)).toBe(id);
+	expect(kiln.resume(id)).toBeUndefined();
+	expect(kiln.state().id).toBe(id);
+	// the resume itself is saved under the same id
+	kiln.powerCut(10);
+	expect(interruptedId(kiln)).toBe(id);
+	expect(kiln.store.interrupted?.progress?.resumes).toBe(1);
+	kiln.cancel();
+	expect(kiln.state().id).toBe(0);
+	expect(kiln.store.lastEnd?.id).toBe(id);
+	// the next firing gets a new id
+	kiln.startSchedule("test", RECOVERY_SCHEDULE);
+	expect(kiln.state().id).toBe(id + 1);
 });

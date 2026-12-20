@@ -39,10 +39,20 @@ void ScheduleRunner::start(std::vector<ScheduleStep> steps, float current_temp) 
   this->steps_ = std::move(steps);
 }
 
+void ScheduleRunner::resume(std::vector<ScheduleStep> steps, int start_temperature, int step, int hold_left) {
+  this->reset();
+  this->start_temperature_ = start_temperature;
+  this->steps_ = std::move(steps);
+  this->current_step_ = step;
+  this->resumed_hold_ = hold_left > 0 ? hold_left : -1;
+}
+
 void ScheduleRunner::reset() {
   this->steps_.clear();
   this->current_step_ = 0;
   this->remaining_hold_ = -1;
+  this->return_heating_.reset();
+  this->resumed_hold_ = -1;
 }
 
 // Note what it does, as the tests pin it:
@@ -69,6 +79,13 @@ ScheduleRunner::Event ScheduleRunner::tick(float current_temp, float &target_tem
   float ramp_start =
       (current_step_ == 0) ? (float) this->start_temperature_ : (float) this->steps_[current_step_ - 1][1];
   bool heating_step = target >= ramp_start;
+  if (this->resumed_hold_ > 0) {
+    // The initial setpoint is the reading at resume. Keep that direction
+    // even once the setpoint reaches the target ahead of the kiln.
+    if (!this->return_heating_.has_value())
+      this->return_heating_ = target >= target_temp;
+    heating_step = *this->return_heating_;
+  }
 
   // if cooling cycle, negate ramp_calculated
   if (!heating_step) {
@@ -96,8 +113,10 @@ ScheduleRunner::Event ScheduleRunner::tick(float current_temp, float &target_tem
     // or a fast ramp would hold (or carry on) up to one tick's ramp short.
     target_temp = new_target;
     if (hold > 0) {
-      // set seconds to hold (hold is validated <= 43200 minutes, so hold * 60 <= 2592000, safe for int)
-      this->remaining_hold_ = hold * 60;
+      // set seconds to hold (hold is validated <= 43200 minutes, so hold * 60 <= 2592000, safe for int),
+      // or what was left of it when a resumed firing was interrupted
+      this->remaining_hold_ = this->resumed_hold_ > 0 ? this->resumed_hold_ : hold * 60;
+      this->resumed_hold_ = -1;
       event = Event::HOLD_STARTED;
     } else {
       // move to next step, no hold

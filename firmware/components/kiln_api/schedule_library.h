@@ -1,5 +1,6 @@
 #pragma once
 
+#include "record_codec.h"
 #include "schedule_runner.h"
 #include <cstdint>
 #include <string_view>
@@ -25,14 +26,6 @@ struct SavedSchedule {
   std::string id(size_t slot) const;
 };
 
-using RecordBytes = std::vector<uint8_t>;
-class LibraryStorage {
- public:
-  enum class Read { MISSING, FOUND, ERROR };
-  virtual Read read(size_t key, RecordBytes &bytes) = 0;
-  virtual bool write(size_t key, const RecordBytes &bytes) = 0;
-  virtual ~LibraryStorage() = default;
-};
 
 enum class LibraryResult { OK, MISSING, STALE, DUPLICATE, FULL, STORAGE };
 
@@ -40,7 +33,7 @@ enum class LibraryResult { OK, MISSING, STALE, DUPLICATE, FULL, STORAGE };
 // control loop never reads or mutates this cache.
 class ScheduleLibrary {
  public:
-  explicit ScheduleLibrary(LibraryStorage &storage) : storage_(storage) {}
+  explicit ScheduleLibrary(RecordStorage &storage) : storage_(storage) {}
   bool load();
   bool ready() const { return ready_; }
   const auto &entries() const { return entries_; }
@@ -50,7 +43,7 @@ class ScheduleLibrary {
   LibraryResult save(std::string_view id, SavedSchedule candidate, size_t &slot);
 
  protected:
-  LibraryStorage &storage_;
+  RecordStorage &storage_;
   std::array<SavedSchedule, LIBRARY_CAPACITY> entries_{};
   std::array<unsigned, LIBRARY_CAPACITY> copies_{};
   bool ready_ = false;

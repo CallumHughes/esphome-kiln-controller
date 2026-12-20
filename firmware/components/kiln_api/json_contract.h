@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "firing_recovery.h"
 #include "json_converters.h"
 #include "schedule_library.h"
 
@@ -20,18 +21,37 @@ namespace kiln_api {
 // schedule_runner.cpp, in step with ERROR_REASONS in packages/contract.
 extern const char *const SENSOR_NOT_READY_REASON;
 extern const char *const SCHEDULE_RUNNING_REASON;
+extern const char *const END_FAILED_REASON;
 extern const char *const INVALID_BODY_REASON;
 extern const char *const MISSING_KEY_REASON;
 extern const char *const NAME_REASON;
 extern const char *const STEP_LENGTH_REASON;
+// POST /kiln/schedule while an interrupted firing awaits review
+extern const char *const RECOVERY_PENDING_REASON;
+// POST /kiln/recovery/resume
+extern const char *const RECOVERY_ID_REASON;
+extern const char *const RECOVERY_NONE_REASON;
+extern const char *const RECOVERY_CHANGED_REASON;
+extern const char *const RECOVERY_UNAVAILABLE_REASON;
 
 // Body of a 200 from POST /kiln/schedule and POST /kiln/schedule/cancel.
 extern const char *const OK_RESPONSE;
 // Body of a rejected POST /kiln/schedule.
 std::string error_response(const std::string &reason);
 
+// An interrupted firing as /kiln/state reports it: the KilnState schema's
+// `recovery`.
+struct RecoveryView {
+  const InterruptedFiring &firing;
+  const RecoveryCheck &check;
+  ResetReason reset_reason;
+};
+
 // What GET /kiln/state reports. Field for field, the KilnState schema.
 struct KilnStateView {
+  // the firing's id while running, 0 when idle. A resumed firing keeps the
+  // id its recovery had.
+  uint32_t id;
   bool running;
   int step;
   time_t started_at;
@@ -41,6 +61,8 @@ struct KilnStateView {
   float target_temperature;
   const std::string &schedule_name;
   const std::vector<ScheduleStep> &steps;
+  // null when there's no interrupted firing to review
+  const RecoveryView *recovery;
 };
 
 void write_state(JsonObject root, const KilnStateView &state);
@@ -60,6 +82,10 @@ struct ScheduleRequest {
 // reason rather than being truncated or read as 0. `body` is null when the JSON isn't an
 // object, as json::parse_json() passes it.
 std::optional<std::string> parse_schedule_request(JsonObject body, ScheduleRequest &out);
+
+// Read a POST /kiln/recovery/resume body, {"id": <firing id>}. Returns the
+// reason it's rejected, or nullopt with `id` set.
+std::optional<std::string> parse_resume_request(JsonObject body, uint32_t &id);
 
 struct LibraryResponse {
   int status;

@@ -17,6 +17,7 @@ export const LIMITS = {
 // The `reason` strings the firmware sends back, byte for byte (json_contract.cpp
 // and schedule_runner.cpp).
 export const ERROR_REASONS = {
+	endFailed: "could not persist firing stop, retry cancel",
 	sensorNotReady: "temperature sensor not ready",
 	// POST /kiln/schedule while another schedule runs: cancel it first
 	scheduleRunning: "schedule already running",
@@ -28,6 +29,14 @@ export const ERROR_REASONS = {
 	ramp: "ramp must be between 1 and 9999 (deg/h)",
 	target: "target temperature must be between 1 and 1400",
 	hold: "hold must be between 0 and 43200 minutes",
+	// POST /kiln/schedule while an interrupted firing awaits review: resume
+	// or discard (POST /kiln/schedule/cancel) it first
+	recoveryPending: "interrupted firing awaiting review",
+	// POST /kiln/recovery/resume
+	recoveryId: "id must be the interrupted firing's id",
+	recoveryNone: "no interrupted firing",
+	recoveryChanged: "interrupted firing has changed",
+	recoveryUnavailable: "recovery not available",
 } as const;
 
 export type ErrorReason = (typeof ERROR_REASONS)[keyof typeof ERROR_REASONS];
@@ -87,10 +96,119 @@ export function scheduleRequestError(body: unknown): string | undefined {
 	return ScheduleRequest.safeParse(body).error?.issues[0]?.message;
 }
 
+// Why an interrupted firing can't be resumed (check_recovery() in
+// firing_recovery.cpp), in the order the firmware reports them.
+export const RECOVERY_REASONS = [
+	// no checkpoint of the firing survived intact
+	"checkpoint_damaged",
+	// no thermocouple reading
+	"sensor_not_ready",
+	// the clock isn't synced, or wasn't when the checkpoint was saved
+	"time_unavailable",
+	// longer offline than the device's max_outage
+	"outage_too_long",
+	// cooled more than max_temperature_drop since the checkpoint
+	"temperature_dropped",
+	// warmed more than max_temperature_rise with the heater off
+	"temperature_rose",
+	// already resumed max_resumes times
+	"repeated_resets",
+] as const;
+export type RecoveryReason = (typeof RECOVERY_REASONS)[number];
+
+// esp_reset_reason(), as reset_reason_name() in firing_recovery.cpp names it.
+export const RESET_REASONS = [
+	"unknown",
+	"power_on",
+	"brownout",
+	"panic",
+	"watchdog",
+	"software",
+	"external",
+] as const;
+export type ResetReason = (typeof RESET_REASONS)[number];
+
+const unixSeconds = z.int().min(0).max(4_294_967_295);
+
+// A firing a reset or power cut interrupted, awaiting the operator's review.
+// The heater stays off until it's resumed (POST /kiln/recovery/resume) or
+// discarded (POST /kiln/schedule/cancel).
+export const Recovery = z
+	.strictObject({
+		// the firing's id, sent back to resume it
+		id: z.int().min(1).max(4_294_967_295),
+		// copied when the firing started; library edits don't change it
+		schedule: z.strictObject({
+			name: z.string(),
+			steps: z.array(ScheduleStep).min(1),
+		}),
+		// as in KilnState: 0 when NTP wasn't synced
+		started_at: unixSeconds,
+		start_temperature: z.int(),
+		// the last progress saved, or null if none survived intact
+		checkpoint: z
+			.strictObject({
+				step: z.int().nonnegative(),
+				// "hold" once the step's hold had begun
+				phase: z.enum(["ramp", "hold"]),
+				// seconds of hold left; 0 while ramping
+				hold_remaining: z
+					.int()
+					.min(0)
+					.max(LIMITS.hold.max * 60),
+				target_temperature: z.number(),
+				temperature: z.number(),
+				// unix seconds; 0 when NTP wasn't synced
+				saved_at: unixSeconds,
+			})
+			.nullable(),
+		// seconds since the checkpoint; null without a synced clock
+		offline_seconds: unixSeconds.nullable(),
+		// why the controller last started
+		reset_reason: z.enum(RESET_REASONS),
+		// whether POST /kiln/recovery/resume would be accepted now
+		eligible: z.boolean(),
+		reasons: z.array(z.enum(RECOVERY_REASONS)),
+	})
+	.refine((r) => r.eligible === (r.reasons.length === 0), {
+		error: "eligible must be true exactly when reasons is empty",
+	})
+	.refine(
+		(r) => (r.checkpoint === null) === r.reasons.includes("checkpoint_damaged"),
+		{
+			error:
+				"checkpoint_damaged must be reported exactly when checkpoint is null",
+		}
+	)
+	.refine(
+		(r) => r.checkpoint === null || r.checkpoint.step < r.schedule.steps.length,
+		{ error: "checkpoint.step must be within schedule.steps" }
+	);
+export type Recovery = z.infer<typeof Recovery>;
+
+// Body of POST /kiln/recovery/resume: the id of the firing the operator
+// reviewed, so a firing that changed in the meantime is refused. Not strict.
+export const ResumeRequest = z.object(
+	{
+		id: z
+			.number({ error: ERROR_REASONS.recoveryId })
+			.int({ error: ERROR_REASONS.recoveryId })
+			.min(1, { error: ERROR_REASONS.recoveryId })
+			.max(4_294_967_295, { error: ERROR_REASONS.recoveryId }),
+	},
+	{ error: ERROR_REASONS.recoveryId }
+);
+export type ResumeRequest = z.infer<typeof ResumeRequest>;
+
 // Response of GET /kiln/state, as built by write_state() in json_contract.cpp.
 // Strict: an unknown field is a contract change, not something to ignore.
 export const KilnState = z
 	.strictObject({
+		// the firing's id while running, 0 when idle. The firmware numbers every
+		// firing, whether or not it could be saved for recovery. Unique within a
+		// boot, and across boots while the controller's firing records work. A
+		// resumed firing keeps the id its recovery had.
+		id: z.int().min(0).max(4_294_967_295),
 		// true while a schedule is loaded
 		running: z.boolean(),
 		// index into schedule.steps; equals steps.length for the one tick between
@@ -114,6 +232,14 @@ export const KilnState = z
 			// [] when idle
 			steps: z.array(ScheduleStep),
 		}),
+		// an interrupted firing awaiting review, or null
+		recovery: Recovery.nullable(),
+	})
+	.refine((s) => s.running === s.id > 0, {
+		error: "id must be at least 1 exactly while running, and 0 when idle",
+	})
+	.refine((s) => s.recovery === null || !s.running, {
+		error: "recovery must be null while a schedule runs",
 	})
 	.refine((s) => s.running === s.schedule.steps.length > 0, {
 		error: "running must be true exactly when schedule.steps is not empty",
@@ -123,12 +249,15 @@ export const KilnState = z
 	});
 export type KilnState = z.infer<typeof KilnState>;
 
-// 200 from POST /kiln/schedule and POST /kiln/schedule/cancel.
+// 200 from POST /kiln/schedule, POST /kiln/schedule/cancel and
+// POST /kiln/recovery/resume.
 export const OkResponse = z.strictObject({ status: z.literal("ok") });
 export type OkResponse = z.infer<typeof OkResponse>;
 
-// Sent with HTTP 409 (sensor not ready, or a schedule already running), 400
-// (body not delivered whole) or 422 (not a valid schedule). `reason` is one of ERROR_REASONS today, but clients
+// Sent with HTTP 409 (sensor not ready, a schedule already running, an
+// interrupted firing awaiting review, or a resume refused), 400 (body not
+// delivered whole), 422 (invalid schedule or resume request) or 500 (could
+// not persist a stop). `reason` is one of ERROR_REASONS today, but clients
 // should show any string they get, whatever the status.
 export const ErrorResponse = z.strictObject({
 	status: z.literal("error"),
@@ -218,6 +347,7 @@ export const schemas = {
 	KilnState,
 	ScheduleRequest,
 	ScheduleStep,
+	ResumeRequest,
 	OkResponse,
 	ErrorResponse,
 } as const;

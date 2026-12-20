@@ -2,10 +2,26 @@
 // does around the ScheduleRunner, with the PID climate replaced by a mode, a
 // target and the thermal model. Keep it in step with kiln_api.cpp and
 // kiln_api_http.cpp.
-import type { KilnState } from "@esphome-kiln-controller/contract";
+import type {
+	ERROR_REASONS,
+	KilnState,
+	ResetReason,
+} from "@esphome-kiln-controller/contract";
+import type { RecoveryLimits } from "./firing-recovery";
+import { checkRecovery, DEFAULT_RECOVERY_LIMITS } from "./firing-recovery";
+import type { FiringOutcome } from "./firing-store";
+import { FiringStore } from "./firing-store";
 import type { Step } from "./schedule-runner";
 import { Event, ScheduleRunner } from "./schedule-runner";
 import { ThermalModel } from "./thermal-model";
+
+// seconds between checkpoints while firing (CHECKPOINT_INTERVAL in kiln_api.cpp)
+export const CHECKPOINT_INTERVAL = 60;
+
+type ResumeRefusal =
+	| typeof ERROR_REASONS.recoveryNone
+	| typeof ERROR_REASONS.recoveryChanged
+	| typeof ERROR_REASONS.recoveryUnavailable;
 
 const f32 = Math.fround;
 
@@ -15,8 +31,9 @@ export type LogListener = (level: LogLevel, message: string) => void;
 export type ClimateMode = "OFF" | "HEAT";
 
 export interface SimulatedKilnOptions {
+	limits?: RecoveryLimits;
 	model?: ThermalModel;
-	// unix seconds, for started_at. Return 0 to act as if NTP never synced.
+	// Unix epoch at simulator start. Return 0 to act as if NTP never synced.
 	now?: () => number;
 	// starting kiln temperature in °C; NaN is a sensor with no reading yet
 	temperature?: number;
@@ -36,7 +53,7 @@ function float32ForJson(x: number): number {
 }
 
 export class SimulatedKiln {
-	readonly runner = new ScheduleRunner();
+	runner = new ScheduleRunner();
 	readonly model: ThermalModel;
 	// climate.current_temperature / target_temperature / mode
 	currentTemperature: number;
@@ -48,6 +65,18 @@ export class SimulatedKiln {
 	// bumped on every state change, for the ETag header
 	stateEtag = 0;
 
+	// the firing checkpoint, which survives powerCut() like flash
+	readonly store = new FiringStore();
+	readonly limits: RecoveryLimits;
+	resetReason: ResetReason = "power_on";
+	// the running firing's id in the store
+	#firingId = 0;
+	#resumes = 0;
+	#peak = 0;
+	#checkpointCountdown = 0;
+	// Simulated seconds since startup, including time without power.
+	#clockOffset = 0;
+
 	#pendingModeChange = false;
 	#pendingMode: ClimateMode = "OFF";
 	#pendingModeCountdown = 0;
@@ -57,11 +86,21 @@ export class SimulatedKiln {
 	constructor({
 		model = new ThermalModel(),
 		temperature = model.ambient,
-		now = () => Math.floor(Date.now() / 1000),
+		now,
+		limits = DEFAULT_RECOVERY_LIMITS,
 	}: SimulatedKilnOptions = {}) {
 		this.model = model;
 		this.currentTemperature = f32(temperature);
-		this.#now = now;
+		const epoch = Math.floor(Date.now() / 1000);
+		this.#now = now ?? (() => epoch);
+		this.limits = limits;
+		this.store.load();
+	}
+
+	// unix seconds, or 0 while the clock isn't synced (now() returns 0)
+	now(): number {
+		const base = this.#now();
+		return base ? base + this.#clockOffset : 0;
 	}
 
 	onLog(listener: LogListener): () => void {
@@ -79,9 +118,50 @@ export class SimulatedKiln {
 		return this.#pendingModeChange;
 	}
 
+	// what GET /kiln/state reports for an interrupted firing
+	#recovery(): KilnState["recovery"] {
+		const firing = this.store.interrupted;
+		if (!firing) {
+			return null;
+		}
+		const check = checkRecovery(
+			firing,
+			this.now(),
+			this.currentTemperature,
+			this.limits
+		);
+		const { snapshot, progress } = firing;
+		return {
+			id: snapshot.id,
+			schedule: {
+				name: snapshot.name,
+				steps: snapshot.steps.map((s) => [s[0], s[1], s[2]]),
+			},
+			started_at: snapshot.startedAt,
+			start_temperature: snapshot.startTemperature,
+			checkpoint: progress && {
+				step: progress.step,
+				phase: progress.phase,
+				hold_remaining: progress.holdRemaining,
+				target_temperature: float32ForJson(progress.targetTemperature),
+				temperature: float32ForJson(progress.temperature),
+				saved_at: progress.savedAt,
+			},
+			offline_seconds: check.offlineSeconds,
+			reset_reason: this.resetReason,
+			eligible: check.reasons.length === 0,
+			reasons: check.reasons,
+		} as KilnState["recovery"];
+	}
+
+	get recoveryPending(): boolean {
+		return this.store.interrupted !== null;
+	}
+
 	// GET /kiln/state, in write_state()'s key order
 	state(): KilnState {
 		return {
+			id: this.runner.running ? this.#firingId : 0,
 			step: this.runner.currentStep,
 			running: this.runner.running,
 			started_at: this.startedAt,
@@ -95,11 +175,49 @@ export class SimulatedKiln {
 				name: this.scheduleName,
 				steps: this.runner.steps.map((s) => [s[0], s[1], s[2]]),
 			},
+			recovery: this.#recovery(),
 		} as KilnState;
+	}
+
+	// KilnApi::checkpoint_()
+	#checkpoint(): void {
+		const step = this.runner.currentStep;
+		if (
+			!this.store.recorded(this.#firingId) ||
+			Number.isNaN(this.currentTemperature) ||
+			step >= this.runner.steps.length
+		) {
+			return;
+		}
+		this.#checkpointCountdown = CHECKPOINT_INTERVAL;
+		const hold =
+			this.runner.remainingHold < 0
+				? this.runner.resumedHold
+				: this.runner.remainingHold;
+		this.store.checkpoint({
+			id: this.#firingId,
+			step,
+			phase: hold > 0 ? "hold" : "ramp",
+			holdRemaining: Math.max(hold, 0),
+			targetTemperature: this.targetTemperature,
+			temperature: this.currentTemperature,
+			peakTemperature: this.#peak,
+			savedAt: this.now(),
+			resumes: this.#resumes,
+		});
+	}
+
+	// KilnApi::end_firing_()
+	#endFiring(id: number, outcome: FiringOutcome): void {
+		if (id) {
+			this.store.end(id, outcome, this.now(), this.#peak);
+		}
 	}
 
 	// KilnApi::reset_progress()
 	resetProgress(): void {
+		this.#firingId = 0;
+		this.#resumes = 0;
 		this.runner.reset();
 		this.scheduleName = "";
 		this.startedAt = 0;
@@ -117,22 +235,148 @@ export class SimulatedKiln {
 		this.runner.start(steps, this.targetTemperature);
 		this.scheduleName = name;
 		this.log("I", `Starting schedule ${name}, heating kiln`);
-		this.startedAt = this.#now();
+		this.startedAt = this.now();
+		this.#peak = this.currentTemperature;
+		this.#firingId = this.store.begin({
+			name,
+			startedAt: this.startedAt,
+			startTemperature: this.runner.startTemperature,
+			steps: this.runner.steps.map((s) => [s[0], s[1], s[2]] as const),
+		});
+		this.#checkpoint();
 		this.#pendingMode = "HEAT";
 		this.#pendingModeCountdown = 2;
 		this.#pendingModeChange = true;
 	}
 
-	// POST /kiln/schedule/cancel (handle_cancel_request)
+	// POST /kiln/schedule/cancel (handle_cancel_request). Also discards an
+	// interrupted firing awaiting review.
 	cancel(): void {
 		this.log("I", `Cancelled schedule ${this.scheduleName}, shutdown kiln`);
+		const ended = this.#firingId;
 		this.resetProgress();
 		this.#pendingMode = "OFF";
 		this.#pendingModeChange = true;
+		this.#endFiring(ended, "cancelled");
+		const firing = this.store.interrupted;
+		if (firing) {
+			this.log("I", `Discarded interrupted firing ${firing.snapshot.name}`);
+			this.store.end(
+				firing.snapshot.id,
+				"discarded",
+				this.now(),
+				firing.progress?.peakTemperature ?? 0
+			);
+		}
+	}
+
+	// KilnApi::fault_shutdown()
+	faultShutdown(reason: string): void {
+		let ended = 0;
+		if (this.runner.running) {
+			this.log(
+				"W",
+				`Fault: ${reason}. Cancelled schedule ${this.scheduleName}, shutdown kiln`
+			);
+			ended = this.#firingId;
+			this.resetProgress();
+			// biome-ignore lint/suspicious/noUnnecessaryConditions: Biome reads the field's initial false as its type; start and cancel set it.
+		} else if (this.#pendingModeChange) {
+			this.#pendingModeChange = false;
+			this.#pendingModeCountdown = 0;
+			this.stateEtag += 1;
+		}
+		if (this.mode !== "OFF") {
+			this.log("W", `Fault: ${reason}. Heater off`);
+			this.mode = "OFF";
+		}
+		this.#endFiring(ended, "fault");
+	}
+
+	// POST /kiln/recovery/resume once the body is valid
+	// (handle_resume_request): undefined when accepted, else the refusal
+	resume(id: number): ResumeRefusal | undefined {
+		const firing = this.store.interrupted;
+		if (!firing) {
+			return "no interrupted firing";
+		}
+		if (firing.snapshot.id !== id) {
+			return "interrupted firing has changed";
+		}
+		const current = this.currentTemperature;
+		const now = this.now();
+		const check = checkRecovery(firing, now, current, this.limits);
+		if (
+			check.reasons.length > 0 ||
+			!firing.progress ||
+			!this.store.resume(id, now, current)
+		) {
+			return "recovery not available";
+		}
+		const { progress, snapshot } = firing;
+		this.resetProgress();
+		this.targetTemperature = current;
+		this.runner.resume(
+			snapshot.steps,
+			snapshot.startTemperature,
+			progress.step,
+			progress.phase === "hold" ? progress.holdRemaining : -1
+		);
+		this.scheduleName = snapshot.name;
+		this.startedAt = snapshot.startedAt;
+		this.#firingId = id;
+		this.#resumes = progress.resumes + 1;
+		this.#peak = progress.peakTemperature;
+		this.log(
+			"I",
+			`Resuming schedule ${snapshot.name} at step ${progress.step}, heating kiln`
+		);
+		this.#checkpointCountdown = CHECKPOINT_INTERVAL;
+		this.#pendingMode = "HEAT";
+		this.#pendingModeCountdown = 2;
+		this.#pendingModeChange = true;
+		return undefined;
+	}
+
+	// The power is off for `seconds`: RAM is lost, the kiln cools with the
+	// heater off and the clock runs on, then the controller boots again
+	// (KilnApi::setup()). The firing records survive, as flash does.
+	powerCut(seconds: number, resetReason: ResetReason = "power_on"): void {
+		this.log("W", `Power cut for ${seconds} s`);
+		if (!Number.isNaN(this.currentTemperature)) {
+			for (let i = 0; i < seconds; i += 1) {
+				this.currentTemperature = this.model.step(
+					this.currentTemperature,
+					0,
+					false
+				);
+			}
+		}
+		this.#clockOffset += seconds;
+		this.resetProgress();
+		this.runner = new ScheduleRunner();
+		this.mode = "OFF";
+		this.resetReason = resetReason;
+		this.store.load();
+		const firing = this.store.interrupted;
+		if (firing) {
+			this.log(
+				"W",
+				`Firing ${firing.snapshot.name} was interrupted (reset reason: ${resetReason}). Heater off until it's resumed or discarded`
+			);
+		}
 	}
 
 	// KilnApi::update(), the 1 s control loop
 	update(): Event {
+		// the heater stays off while an interrupted firing awaits review
+		if (this.recoveryPending) {
+			if (this.mode !== "OFF") {
+				this.log("W", "Heater kept off: an interrupted firing awaits review");
+				this.mode = "OFF";
+			}
+			return Event.NONE;
+		}
 		if (this.pendingModeChange) {
 			if (this.#pendingModeCountdown > 0) {
 				this.#pendingModeCountdown -= 1;
@@ -156,9 +400,14 @@ export class SimulatedKiln {
 				"I",
 				`Shutdown kiln: current_step=${step} schedule_size=${this.runner.steps.length}`
 			);
+			const ended = this.#firingId;
 			this.resetProgress();
 			this.mode = "OFF";
+			this.#endFiring(ended, "completed");
 			return event;
+		}
+		if (!Number.isNaN(current) && current > this.#peak) {
+			this.#peak = current;
 		}
 
 		this.stateEtag += 1;
@@ -190,6 +439,13 @@ export class SimulatedKiln {
 		if (target !== this.targetTemperature) {
 			this.targetTemperature = target;
 		}
+		// as `event != NONE || --countdown <= 0` in kiln_api.cpp
+		if (event === Event.NONE) {
+			this.#checkpointCountdown -= 1;
+		}
+		if (event !== Event.NONE || this.#checkpointCountdown <= 0) {
+			this.#checkpoint();
+		}
 		return event;
 	}
 
@@ -203,6 +459,7 @@ export class SimulatedKiln {
 				this.mode === "HEAT"
 			);
 		}
+		this.#clockOffset += 1;
 		return event;
 	}
 }
