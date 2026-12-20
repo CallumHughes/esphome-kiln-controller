@@ -10,6 +10,7 @@ import {
 import { afterEach, expect, test, vi } from "vitest";
 import heating from "../../../packages/contract/fixtures/state/heating-ramp.json";
 import idle from "../../../packages/contract/fixtures/state/idle.json";
+import recovery from "../../../packages/contract/fixtures/state/recovery-eligible-hold.json";
 import { kilnStateKey } from "./lib/kiln-state";
 import type { FakeKiln } from "./test-kiln";
 import { fakeKiln, renderApp } from "./test-kiln";
@@ -409,30 +410,46 @@ test("Status stops a firing only after confirmation", async () => {
 	);
 });
 
-const unsynced = { ...heating, started_at: 0 };
+// Firmware from before firing ids (#55) sends none.
+// JSON leaves out the undefined id.
+const legacy = { ...heating, id: undefined };
+const unsynced = { ...legacy, started_at: 0 };
 
 test.each([
 	["ends", heating, idle],
 	[
-		"restarts with the same schedule",
+		"is followed by another with the same schedule",
 		heating,
-		{ ...heating, started_at: heating.started_at + 1 },
+		{ ...heating, id: heating.id + 1 },
 	],
 	[
-		"changes name",
+		"is interrupted",
 		heating,
-		{ ...heating, schedule: { ...heating.schedule, name: "Glaze" } },
-	],
-	[
-		"changes steps without a synced clock",
-		unsynced,
 		{
-			...unsynced,
-			schedule: { ...heating.schedule, steps: bisque.schedule },
+			...idle,
+			recovery: { ...recovery.recovery, id: heating.id },
 		},
 	],
 	[
-		"changes start temperature without a synced clock",
+		"restarts with the same schedule, without firing ids",
+		legacy,
+		{ ...legacy, started_at: legacy.started_at + 1 },
+	],
+	[
+		"changes name, without firing ids",
+		legacy,
+		{ ...legacy, schedule: { ...legacy.schedule, name: "Glaze" } },
+	],
+	[
+		"changes steps without a synced clock or firing ids",
+		unsynced,
+		{
+			...unsynced,
+			schedule: { ...legacy.schedule, steps: bisque.schedule },
+		},
+	],
+	[
+		"changes start temperature without a synced clock or firing ids",
 		unsynced,
 		{ ...unsynced, start_temperature: unsynced.start_temperature + 1 },
 	],
@@ -611,4 +628,49 @@ test("Status reports a stop it couldn't confirm", async () => {
 	fireEvent.click(dialogButton("Stop firing"));
 	expect(await within(dialog()).findByText(UNCONFIRMED_STOP)).toBeDefined();
 	expect(kiln.running).toBe(true);
+});
+
+test("a stop the kiln couldn't record can be retried after the firing ends", async () => {
+	const kiln = fakeKiln();
+	kiln.running = true;
+	kiln.endFailures = 1;
+	renderApp("/status");
+	await screen.findByText("Step 1 of 3");
+	fireEvent.click(screen.getByRole("button", { name: "Stop firing" }));
+	await screen.findByRole("alertdialog");
+	fireEvent.click(dialogButton("Stop firing"));
+	expect(
+		await within(dialog()).findByText(
+			"The heater is off, but the kiln couldn't record that the firing stopped.",
+			{ exact: false }
+		)
+	).toBeDefined();
+	// The reading now says idle, but the cancel still has to be retried.
+	await screen.findByText("No schedule running");
+	fireEvent.click(dialogButton("Stop firing"));
+	await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+	expect(cancels(kiln)).toHaveLength(2);
+	expect(kiln.endPending).toBe(false);
+});
+
+test("a start refused until the last stop is recorded offers to stop it again", async () => {
+	const kiln = fakeKiln([bisque]);
+	kiln.endPending = true;
+	await openStart();
+	await waitFor(() =>
+		expect(dialogButton("Start firing").disabled).toBe(false)
+	);
+	fireEvent.click(dialogButton("Start firing"));
+	expect(
+		await within(dialog()).findByText(
+			"The kiln couldn't record that its last firing stopped, so it won't start another.",
+			{ exact: false }
+		)
+	).toBeDefined();
+	fireEvent.click(dialogButton("Stop last firing"));
+	await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+	expect(kiln.endPending).toBe(false);
+	expect(cancels(kiln)).toHaveLength(1);
+	expect(starts(kiln)).toHaveLength(1);
+	expect(kiln.firing).toBeNull();
 });

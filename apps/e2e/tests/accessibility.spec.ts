@@ -4,6 +4,7 @@ import { SavedSchedule } from "@esphome-kiln-controller/contract";
 import type { APIRequestContext, Page } from "@playwright/test";
 import { SIMULATOR_URL } from "../servers";
 import { expect, test as it, scheduleLibrary, test } from "./fixtures";
+import { powerCut } from "./power-cut";
 import { resetKiln } from "./reset-kiln";
 
 // Accessibility and phone layout of every page and dialog (#49). In each
@@ -238,6 +239,44 @@ for (const colorScheme of ["light", "dark"] as const) {
 			await expectAccessible(page, isMobile);
 			await dialog.getByRole("button", { name: "Stop firing" }).click();
 			await expect(page.getByText("No schedule running")).toBeVisible();
+		});
+
+		it("interrupted firing and its dialogs", async ({
+			isMobile,
+			page,
+			request,
+		}) => {
+			const started = await request.post(`${SIMULATOR_URL}/kiln/schedule`, {
+				data: { name: "Bisque 04", schedule: bisque },
+			});
+			expect(started.ok()).toBe(true);
+			await powerCut(request, { outage_seconds: 0 });
+			await page.goto("/#/status");
+			const resume = page.getByRole("button", { name: "Resume firing" });
+			await expect(resume).toBeEnabled();
+			await expectAccessible(page, isMobile);
+
+			const dialog = page.getByRole("alertdialog");
+			await resume.click();
+			await expect(dialog).toBeVisible();
+			await expectAccessible(page, isMobile);
+			await dialog.getByRole("button", { name: "Don't resume" }).click();
+
+			await page.getByRole("button", { name: "Discard" }).click();
+			await expect(dialog).toBeVisible();
+			await expectAccessible(page, isMobile);
+			await dialog.getByRole("button", { name: "Keep for review" }).click();
+
+			// Resumed once, then cut again: the card explains why it can't resume.
+			await resume.click();
+			await dialog.getByRole("button", { name: "Resume firing" }).click();
+			await expect(page.getByText(ELAPSED)).toBeVisible();
+			await powerCut(request, { outage_seconds: 0 });
+			await expect(resume).toBeDisabled({ timeout: 15_000 });
+			await expect(
+				page.getByText("This firing can't be resumed now.")
+			).toBeVisible();
+			await expectAccessible(page, isMobile);
 		});
 
 		it("pages that aren't found", async ({ isMobile, page }) => {

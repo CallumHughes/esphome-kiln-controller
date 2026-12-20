@@ -1,4 +1,5 @@
 import type {
+	Recovery,
 	SavedSchedule,
 	ScheduleStep,
 } from "@esphome-kiln-controller/contract";
@@ -28,29 +29,82 @@ export interface FakeKiln {
 	beforeStart?: () => void;
 	busy: boolean;
 	down: boolean;
+	/**
+	 * Cancels that stop the firing but can't record it (500 endFailed). Until
+	 * one succeeds, starts are refused the same way.
+	 */
+	endFailures: number;
+	endPending: boolean;
 	entries: Map<string, SavedSchedule>;
 	fetch: Mock<typeof fetch>;
 	/** The firing started through POST /kiln/schedule. */
 	firing: { name: string; schedule: ScheduleStep[] } | null;
+	/** An interrupted firing awaiting review. Resuming it runs the heating-ramp fixture. */
+	recovery: Recovery | null;
 	requests: string[];
 	/** A firing the fake started itself, with the heating-ramp fixture. */
 	running: boolean;
 	temperature: number | null;
 }
 
+// GET /kiln/state
+function stateResponse(kiln: FakeKiln) {
+	const { firing } = kiln;
+	const running = kiln.running || firing !== null;
+	return Response.json({
+		...(running ? heating : idle),
+		...(firing
+			? { step: 0, schedule: { name: firing.name, steps: firing.schedule } }
+			: {}),
+		temperature: kiln.temperature,
+		recovery: running ? null : kiln.recovery,
+	});
+}
+
+// POST /kiln/recovery/resume, with the firmware's refusals.
+function resumeRequest(kiln: FakeKiln, init?: RequestInit) {
+	const { id } = JSON.parse(String(init?.body));
+	if (!kiln.recovery) {
+		return error(409, ERROR_REASONS.recoveryNone);
+	}
+	if (kiln.recovery.id !== id) {
+		return error(409, ERROR_REASONS.recoveryChanged);
+	}
+	if (!kiln.recovery.eligible) {
+		return error(409, ERROR_REASONS.recoveryUnavailable);
+	}
+	kiln.recovery = null;
+	kiln.running = true;
+	return Response.json({ status: "ok" });
+}
+
 // POST /kiln/schedule and /kiln/schedule/cancel, with the firmware's refusals.
 function firingRequest(kiln: FakeKiln, url: string, init?: RequestInit) {
 	if (url === "/kiln/schedule/cancel") {
+		const discarding = !(kiln.running || kiln.firing);
 		kiln.running = false;
 		kiln.firing = null;
+		if (kiln.endFailures > 0) {
+			kiln.endFailures -= 1;
+			kiln.endPending = !discarding;
+			return error(500, ERROR_REASONS.endFailed);
+		}
+		kiln.endPending = false;
+		kiln.recovery = null;
 		return Response.json({ status: "ok" });
 	}
 	kiln.beforeStart?.();
+	if (kiln.endPending) {
+		return error(500, ERROR_REASONS.endFailed);
+	}
 	if (kiln.temperature === null) {
 		return error(409, ERROR_REASONS.sensorNotReady);
 	}
 	if (kiln.running || kiln.firing) {
 		return error(409, ERROR_REASONS.scheduleRunning);
+	}
+	if (kiln.recovery) {
+		return error(409, ERROR_REASONS.recoveryPending);
 	}
 	kiln.firing = JSON.parse(String(init?.body));
 	return Response.json({ status: "ok" });
@@ -127,6 +181,9 @@ export function fakeKiln(
 		entries,
 		temperature: 20,
 		firing: null,
+		endFailures: 0,
+		endPending: false,
+		recovery: null,
 		running: false,
 		busy: false,
 		down: false,
@@ -139,22 +196,13 @@ export function fakeKiln(
 				return Promise.reject(new TypeError("Failed to fetch"));
 			}
 			if (url === "/kiln/state") {
-				const { firing } = kiln;
-				return Promise.resolve(
-					Response.json({
-						...(kiln.running || firing ? heating : idle),
-						...(firing
-							? {
-									step: 0,
-									schedule: { name: firing.name, steps: firing.schedule },
-								}
-							: {}),
-						temperature: kiln.temperature,
-					})
-				);
+				return Promise.resolve(stateResponse(kiln));
 			}
 			if (url === "/kiln/schedule" || url === "/kiln/schedule/cancel") {
 				return Promise.resolve(firingRequest(kiln, url, init));
+			}
+			if (url === "/kiln/recovery/resume") {
+				return Promise.resolve(resumeRequest(kiln, init));
 			}
 			const { id, remove } = LIBRARY_PATH.exec(url)?.groups ?? {};
 			if (method === "GET") {

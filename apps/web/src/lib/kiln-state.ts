@@ -3,20 +3,32 @@ import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 import { STEP_LIMITS } from "./schedule-library";
 
-interface Reading {
+export interface Reading {
 	etag: string | null;
+	/** The temperature is still useful, but the recovery has been resumed. */
+	resumed?: boolean;
 	state: KilnState;
 }
 
-// The API has no separate firing id. These fields stay fixed as it progresses.
+// A running firing's id identifies it. Firmware from before ids (#55) sends
+// none, so these fields, which stay fixed as it progresses, stand in. An
+// interrupted firing keeps its id when resumed and interrupted again, so its
+// checkpoint is part of its identity, and it differs from the running firing
+// it becomes.
 export function firingIdentity(state: KilnState) {
-	return state.running
-		? JSON.stringify([
-				state.started_at,
-				state.start_temperature,
-				state.schedule.name,
-				state.schedule.steps,
-			])
+	if (state.running) {
+		return state.id > 0
+			? `firing ${state.id}`
+			: JSON.stringify([
+					state.started_at,
+					state.start_temperature,
+					state.schedule.name,
+					state.schedule.steps,
+				]);
+	}
+	const { recovery } = state;
+	return recovery
+		? JSON.stringify(["interrupted", recovery.id, recovery.checkpoint])
 		: "idle";
 }
 
@@ -40,29 +52,73 @@ function validStep(step: unknown) {
 	);
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function isSchedule(value: unknown) {
+	return (
+		isObject(value) &&
+		typeof value.name === "string" &&
+		Array.isArray(value.steps) &&
+		value.steps.every(
+			(step) => Array.isArray(step) && step.length === 3 && step.every(isNumber)
+		)
+	);
+}
+
+function isCheckpoint(value: unknown) {
+	return (
+		isObject(value) &&
+		Number.isSafeInteger(value.step) &&
+		(value.phase === "ramp" || value.phase === "hold") &&
+		isNumber(value.hold_remaining) &&
+		isNumber(value.target_temperature) &&
+		isNumber(value.temperature) &&
+		isNumber(value.saved_at)
+	);
+}
+
+// The reasons and reset reason are only checked to be strings: the page shows
+// one this UI doesn't know as the kiln sent it.
+function isRecovery(value: unknown) {
+	return (
+		isObject(value) &&
+		Number.isSafeInteger(value.id) &&
+		isSchedule(value.schedule) &&
+		isNumber(value.started_at) &&
+		isNumber(value.start_temperature) &&
+		(value.checkpoint === null || isCheckpoint(value.checkpoint)) &&
+		(value.offline_seconds === null || isNumber(value.offline_seconds)) &&
+		typeof value.reset_reason === "string" &&
+		typeof value.eligible === "boolean" &&
+		Array.isArray(value.reasons) &&
+		value.reasons.every((reason) => typeof reason === "string")
+	);
+}
+
 // ESPHome answers HTTP 200 with `{}` when the state JSON overflows its buffer.
 // Check the fields the UI reads by hand so zod stays out of the bundle.
 // Only the fields for the live readings and step list are required, so a
 // firmware that drifts from this UI's copy of the limits still shows the
 // temperature. isPlannable() decides whether the firing plan can be drawn.
+// Firmware older than firing recovery (#55) sends no `id` or `recovery`,
+// which read as 0 and null. A recovery that is sent must be whole: a firing
+// awaiting review is never hidden.
 function isKilnState(value: unknown): value is KilnState {
-	if (typeof value !== "object" || value === null) {
+	if (!isObject(value)) {
 		return false;
 	}
-	const state = value as Record<string, unknown>;
-	const schedule = state.schedule as Record<string, unknown> | null;
 	return (
-		typeof state.running === "boolean" &&
-		Number.isSafeInteger(state.step) &&
-		(state.temperature === null || isNumber(state.temperature)) &&
-		isNumber(state.target_temperature) &&
-		typeof schedule === "object" &&
-		schedule !== null &&
-		typeof schedule.name === "string" &&
-		Array.isArray(schedule.steps) &&
-		schedule.steps.every(
-			(step) => Array.isArray(step) && step.length === 3 && step.every(isNumber)
-		)
+		(value.id === undefined || Number.isSafeInteger(value.id)) &&
+		typeof value.running === "boolean" &&
+		Number.isSafeInteger(value.step) &&
+		(value.temperature === null || isNumber(value.temperature)) &&
+		isNumber(value.target_temperature) &&
+		isSchedule(value.schedule) &&
+		(value.recovery === undefined ||
+			value.recovery === null ||
+			isRecovery(value.recovery))
 	);
 }
 
@@ -105,7 +161,10 @@ async function readState(
 	if (!isKilnState(state)) {
 		throw new Error("Kiln sent an incomplete state");
 	}
-	return { state, etag: response.headers.get("ETag") };
+	return {
+		state: { ...state, id: state.id ?? 0, recovery: state.recovery ?? null },
+		etag: response.headers.get("ETag"),
+	};
 }
 
 /** How often the UI reads the kiln's state while a page that uses it is open. */
@@ -151,27 +210,27 @@ const PREVIEW_AMBIENT_LIMIT = 50;
 
 // Scope the reading to the page, so saving a revision can remount the form
 // without changing the starting point. Status keeps its own polling query.
-// Only an idle kiln near room temperature gives the reading. A firing, hot or
-// unreachable kiln gives null, and the preview assumes room temperature.
-export function usePreviewTemperature() {
+// Only an idle kiln near room temperature gives the preview its starting
+// point. A firing, hot or unreachable kiln gives null, and the preview
+// assumes room temperature. The same reading tells a schedule's page whether
+// an interrupted firing awaits review. The start dialog takes a new reading.
+export function usePageReading() {
 	const page = useId();
 	const { data } = useQuery({
-		queryKey: ["preview-temperature", page],
-		queryFn: async ({ signal }) => {
-			const { state } = await readState(signal);
-			const { running, temperature } = state;
-			if (
-				running ||
-				temperature === null ||
-				temperature > PREVIEW_AMBIENT_LIMIT
-			) {
-				return null;
-			}
-			return Math.max(0, Math.round(temperature));
-		},
+		queryKey: ["page-reading", page],
+		queryFn: async ({ signal }) => (await readState(signal)).state,
 		staleTime: "static",
 		retry: false,
 		networkMode: "always",
 	});
-	return data ?? null;
+	let previewTemperature: number | null = null;
+	if (
+		data &&
+		!data.running &&
+		data.temperature !== null &&
+		data.temperature <= PREVIEW_AMBIENT_LIMIT
+	) {
+		previewTemperature = Math.max(0, Math.round(data.temperature));
+	}
+	return { interrupted: Boolean(data?.recovery), previewTemperature };
 }
