@@ -1,7 +1,9 @@
 # 🔥 Kiln UI (`apps/web`)
 
-UI for the ESPHome based kiln controller. The firmware lives in this monorepo at
-[`firmware`](../../firmware); see its README to get started.
+The previous UI for the ESPHome based kiln controller, replaced by
+[`apps/react-web`](../react-web). GitHub Pages still publishes it under
+`svelte/` for rollback. The firmware lives in this monorepo at [`firmware`](../../firmware); see its
+README to get started.
 
 ## Local development
 
@@ -9,13 +11,13 @@ No kiln is needed. From the repo root:
 
 ```
 pnpm install
-pnpm dev
+pnpm dev:svelte
 ```
 
 This starts the UI on http://localhost:5173/ and the kiln simulator
 ([`apps/simulator`](../simulator)) on port 3000. The UI talks to the simulator
 through the Vite proxy (the defaults are in `vite.config.ts`). By default a
-simulated firing runs 60× faster than a real one; `SIM_SPEED=3600 pnpm dev`
+simulated firing runs 60× faster than a real one; `SIM_SPEED=3600 pnpm dev:svelte`
 runs an hour every second.
 
 To connect to your device instead, create `apps/web/.env.local` with:
@@ -27,7 +29,7 @@ KILN_DEVICE_URL=http://<device-ip>/
 `KILN_DEVICE_URL` sets the Vite proxy target. In dev the app always calls `/api/` and the proxy forwards it server-side (avoiding CORS), so `VITE_KILN_URL` doesn't need setting.
 
 Then start the dev server from the repo root. `pnpm dev:web` starts the UI
-without the simulator (`pnpm dev` works too; the simulator just sits unused):
+without the simulator (`pnpm dev:svelte` works too; the simulator just sits unused):
 
 ```
 pnpm dev:web
@@ -37,18 +39,19 @@ pnpm dev:web
 
 The device serves the page itself and loads the UI from the `css_url` / `js_url`
 in its ESPHome config. `.github/workflows/pages.yml` builds the UI for changes to
-`apps/web/`, `packages/`, the pnpm lockfile or workspace file, and the workflow itself.
-Pull requests only build. Matching pushes to `main` automatically publish
-`apps/web/dist/` to GitHub Pages after the build succeeds. To redeploy manually,
+`apps/web/`, `apps/react-web/`, `packages/`, the pnpm lockfile or workspace file,
+and the workflow itself. Pull requests only build. Matching pushes to `main`
+automatically publish to GitHub Pages after the build succeeds: the React build
+at the root and under `react/`, and this Svelte build under `svelte/`. To redeploy manually,
 choose Actions → Deploy to GitHub Pages → Run workflow on `main`.
 
-Point the device at the published files with these settings.
+Point the device at the published Svelte files with these settings.
 
 ```yaml
 web_server:
   port: 80
-  css_url: https://callumhughes.github.io/esphome-kiln-controller/index.css
-  js_url: https://callumhughes.github.io/esphome-kiln-controller/index.js
+  css_url: https://callumhughes.github.io/esphome-kiln-controller/svelte/index.css
+  js_url: https://callumhughes.github.io/esphome-kiln-controller/svelte/index.js
 ```
 
 No self-hosting is needed. Things to know:
@@ -87,6 +90,6 @@ on the device (earlier builds can't return a 204).
 
 ## Demo
 
-[https://callumhughes.github.io/esphome-kiln-controller/](https://callumhughes.github.io/esphome-kiln-controller/)
+[https://callumhughes.github.io/esphome-kiln-controller/svelte/](https://callumhughes.github.io/esphome-kiln-controller/svelte/)
 
 The status page will not work in the demo since there is no kiln connected. I might make a more functional demo at some point.

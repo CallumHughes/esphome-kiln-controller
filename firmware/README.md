@@ -1,7 +1,8 @@
 # ESPHome Kiln API
 
 ESP based controller to control a Kiln and program firing schedules.
-The UI lives in this monorepo at [`apps/web`](../apps/web).
+The UI lives in this monorepo at [`apps/react-web`](../apps/react-web). The
+previous Svelte UI at [`apps/web`](../apps/web) is kept for rollback.
 
 ## Quickstart
 
@@ -42,6 +43,25 @@ If that doesn't work check the DHCP leases in your router or something like
 [Angry IP scanner](https://angryip.org/download/) to find the device on your network.
 
 Of course you could setup the network with Esphome as well [docs](https://esphome.io/components/wifi/)
+
+## Updating firmware
+
+The React UI has no firmware upload form. Update over the network with either:
+
+- The ESPHome CLI. `esphome run devices/local/kiln.yaml` compiles, uploads and
+  shows the logs. `esphome upload devices/local/kiln.yaml --device kiln.local`
+  uploads an existing build.
+- The Home Assistant ESPHome dashboard: **Install** → **Wirelessly**.
+
+The example uses `ref: main` with `refresh: 0s`, so each build fetches the
+latest component. Set `ref:` to a commit or tag to pin a version, or to roll
+back.
+
+Update only while the kiln is idle. Flashing reboots the device, which ends a
+firing and loses its progress. The device doesn't check this for you.
+`captive_portal` also enables web OTA at `/update`, without authentication.
+That's what the Svelte UI's upload form posts to, and the device accepts an
+upload there even mid-firing.
 
 ## Schedule library
 

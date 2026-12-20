@@ -42,14 +42,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter web --filter react-web build
-      # Svelte stays at the site root, which devices load by default. The React
-      # build is published under react/ so a device can opt in to try it.
+      # React is at the site root, which devices load by default. react/ keeps
+      # serving the same build for devices that opted in before the cutover.
+      # svelte/ keeps the previous UI for rollback.
       - name: Assemble site
         run: |
-          cp -R apps/web/dist _site
+          cp -R apps/react-web/dist _site
           cp -R apps/react-web/dist _site/react
-          test -s _site/index.js && test -s _site/index.css
-          test -s _site/react/index.js && test -s _site/react/index.css
+          cp -R apps/web/dist _site/svelte
+          for dir in _site _site/react _site/svelte; do
+            test -s "$dir/index.js"
+            test -s "$dir/index.css"
+          done
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
