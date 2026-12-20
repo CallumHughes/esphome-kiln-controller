@@ -1,5 +1,6 @@
 import type { ScheduleRequest } from "@esphome-kiln-controller/contract";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { kilnStateKey } from "./kiln-state";
 
 // Firing controls: POST /kiln/schedule and /kiln/schedule/cancel. Kept apart
 // from schedule-library.ts, which only stores schedules.
@@ -72,7 +73,6 @@ export function cancelFiring() {
 	return post("schedule/cancel");
 }
 
-const stateKey = ["kiln", "state"] as const;
 export const firingMutationKey = ["kiln", "firing"] as const;
 
 // networkMode "always": a browser that thinks it's offline must not queue a
@@ -87,12 +87,18 @@ function useFiringMutation<T>(
 	return useMutation({
 		mutationKey: firingMutationKey,
 		mutationFn: request,
-		onSettled: (_, error) => {
+		onSettled: async (_, error) => {
 			if (kind === "start" && !error) {
-				// Status refetches on mount. Don't let it join a pre-start poll.
-				return client.cancelQueries({ queryKey: stateKey });
+				// Status refetches on mount. Don't let it join a pre-start poll,
+				// and mark the pre-start reading stale so Status never shows it
+				// as live, however recent it is.
+				await client.cancelQueries({ queryKey: kilnStateKey });
+				return client.invalidateQueries({
+					queryKey: kilnStateKey,
+					refetchType: "none",
+				});
 			}
-			return client.invalidateQueries({ queryKey: stateKey });
+			return client.invalidateQueries({ queryKey: kilnStateKey });
 		},
 		networkMode: "always",
 		retry: false,

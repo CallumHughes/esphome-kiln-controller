@@ -28,6 +28,44 @@ test("navigates between Schedules and live simulator status", async ({
 	await expect(page).toHaveURL("/#/");
 });
 
+test("returns to Status with a live reading and polls no faster than one page", async ({
+	page,
+	statusPage,
+}) => {
+	const requests: number[] = [];
+	page.on("request", (request) => {
+		if (new URL(request.url()).pathname === "/kiln/state") {
+			requests.push(Date.now());
+		}
+	});
+	await page.goto("/#/");
+	await statusPage.open();
+	const connected = page.getByText("Connected", { exact: true });
+	await expect(connected).toBeVisible();
+	// Hold back every later answer: a return visit made while the reading is
+	// live must show it without waiting for the kiln.
+	await page.route("**/kiln/state", () => undefined);
+	const started = Date.now();
+	const before = requests.length;
+	for (let visit = 0; visit < 3; visit += 1) {
+		// biome-ignore lint/performance/noAwaitInLoops: each visit follows the last
+		await page.getByRole("link", { name: "Schedules", exact: true }).click();
+		await expect(
+			page.getByRole("heading", { name: "Schedules", exact: true })
+		).toBeVisible();
+		await statusPage.open();
+		await expect(connected).toBeVisible();
+		await expect(page.getByText("Reconnecting…")).toHaveCount(0);
+		await expect(page.getByText("Showing the last known readings")).toHaveCount(
+			0
+		);
+	}
+	// Moving between pages sends no request of its own: at most one poll
+	// every 5 s, as on a single page.
+	const polls = Math.ceil((Date.now() - started) / 5000) + 1;
+	expect(requests.length - before).toBeLessThanOrEqual(polls);
+});
+
 test("highlights the active step in both system colour schemes", async ({
 	page,
 }) => {
