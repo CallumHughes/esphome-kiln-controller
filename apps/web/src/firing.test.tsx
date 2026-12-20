@@ -16,6 +16,7 @@ import { fakeKiln, renderApp } from "./test-kiln";
 afterEach(() => {
 	cleanup();
 	vi.unstubAllGlobals();
+	vi.useRealTimers();
 });
 
 const bisque: { name: string; schedule: ScheduleStep[] } = {
@@ -86,6 +87,56 @@ test("an acknowledged start leaves Stop available even if every subsequent poll 
 	await screen.findByText("No schedule running");
 	expect(cancels(kiln)).toHaveLength(1);
 	expect(kiln.firing).toBeNull();
+});
+
+// Bisque from 20 °C takes 8h 23m (30,180 s).
+const BISQUE_SECONDS = 30_180;
+
+// The clock runs on from `now`, so the reading lands a moment later.
+const finishAt = () =>
+	new Date(within(dialog()).getByRole("time").getAttribute("datetime") ?? "");
+
+async function finishFrom(now: Date) {
+	vi.useFakeTimers({ now, shouldAdvanceTime: true });
+	fakeKiln([bisque]);
+	await openStart();
+	await within(dialog()).findByText(PLAN);
+	const expected = new Date(now.getTime() + BISQUE_SECONDS * 1000);
+	return {
+		expected,
+		lag: finishAt().getTime() - expected.getTime(),
+		text: within(dialog()).getByRole("time").textContent,
+	};
+}
+
+test("shows the estimated finish as a time on the same day", async () => {
+	const { expected, lag, text } = await finishFrom(new Date(2026, 11, 20, 9));
+	expect(lag).toBeGreaterThanOrEqual(0);
+	expect(lag).toBeLessThan(1000);
+	expect(text).toBe(
+		expected.toLocaleTimeString(undefined, {
+			hour: "2-digit",
+			minute: "2-digit",
+		})
+	);
+});
+
+test("dates an estimated finish past midnight and moves it on with each reading", async () => {
+	const { expected, lag, text } = await finishFrom(new Date(2026, 11, 20, 20));
+	expect(lag).toBeGreaterThanOrEqual(0);
+	expect(lag).toBeLessThan(1000);
+	expect(text).toBe(
+		expected.toLocaleString(undefined, {
+			day: "numeric",
+			month: "short",
+			hour: "2-digit",
+			minute: "2-digit",
+		})
+	);
+	await act(() => vi.advanceTimersByTimeAsync(60_000));
+	expect(finishAt().getTime()).toBeGreaterThanOrEqual(
+		expected.getTime() + 55_000
+	);
 });
 
 test("dismissing the dialog sends nothing", async () => {

@@ -22,6 +22,7 @@ import {
 	useStartFiring,
 } from "@/lib/firing";
 import { firingIdentity, useKilnState } from "@/lib/kiln-state";
+import { localTimeFormatter } from "@/lib/local-time";
 import { formatDuration, schedulePlot } from "@/lib/schedule-plot";
 import { touch } from "./schedule-dialogs";
 
@@ -131,7 +132,7 @@ export function StartFiringDialog({
 	onStarted: () => void;
 	schedule: ScheduleRequest;
 }) {
-	const { data, isError, isFetchedAfterMount } = useKilnState();
+	const { data, dataUpdatedAt, isError, isFetchedAfterMount } = useKilnState();
 	const start = useStartFiring();
 	const stop = useCancelFiring();
 	const busy = start.isPending || stop.isPending;
@@ -219,11 +220,18 @@ export function StartFiringDialog({
 		const from = Math.round(state.temperature as number);
 		const steps = schedule.schedule.length;
 		const duration = schedulePlot(schedule.schedule, from).durationSeconds;
+		// From the latest reading, so the finish moves on with each poll.
+		const now = dataUpdatedAt / 1000;
+		const finish = new Date((now + duration) * 1000);
 		description = (
 			<>
 				The kiln turns its heater on and fires from about {from} °C through{" "}
 				{steps === 1 ? "1 step" : `${steps} steps`}, taking about{" "}
-				{formatDuration(duration)}.
+				{formatDuration(duration)}. Estimated finish:{" "}
+				<time dateTime={finish.toISOString()}>
+					{localTimeFormatter(now, duration).full(duration)}
+				</time>
+				.
 			</>
 		);
 	}
