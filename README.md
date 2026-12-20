@@ -6,17 +6,16 @@ a web UI served from the device's own page.
 | Path                                 | What                                                                                            |
 | ------------------------------------ | ----------------------------------------------------------------------------------------------- |
 | [`firmware`](firmware)               | ESPHome `kiln_api` external component (C++): the `/kiln/*` HTTP API and the firing control loop |
-| [`apps/react-web`](apps/react-web)   | React and shadcn/ui UI, loaded by the device from GitHub Pages (`index.js` / `index.css`)       |
-| [`apps/web`](apps/web)               | Previous Svelte 5 UI, no longer deployed                                                        |
+| [`apps/web`](apps/web)               | React and shadcn/ui UI, loaded by the device from GitHub Pages (`index.js` / `index.css`)       |
 | [`apps/simulator`](apps/simulator)   | Hono kiln simulator for hardware-free development                                               |
 | [`packages/config`](packages/config) | Shared TypeScript config                                                                        |
 
 Start with the [firmware README](firmware/README.md) to flash a device, and the
-[UI README](apps/web/README.md) for how the UI is deployed.
+[web UI section](#web-ui) below for how the UI is built and deployed.
 
 ## Browser support
 
-Both web UIs work in Chrome, Edge, Firefox and Safari if you've updated to a
+The web UI works in Chrome, Edge, Firefox and Safari if you've updated to a
 version released in the last two and a half years. We don't support devices
 that can't run a recent browser, such as iPads stuck on iPadOS 16 or 17.0.
 
@@ -26,11 +25,9 @@ Requires Node 26 (`.nvmrc`) and pnpm 12.
 
 ```bash
 pnpm install
-pnpm dev                # React UI and simulator; set apps/react-web/.env.local to proxy to your kiln
-pnpm dev:react-web      # React alone, when the simulator is already running
-pnpm dev:svelte         # Svelte UI and simulator
-pnpm e2e                # React production build in desktop and mobile Chromium
-pnpm e2e:svelte         # Svelte production build in desktop Chromium
+pnpm dev                # UI and simulator; set apps/web/.env.local to proxy to your kiln
+pnpm dev:web            # UI alone, when the simulator is already running
+pnpm e2e                # production build in desktop and mobile Chromium
 pnpm build              # build every package
 pnpm check-types        # type-check every package
 pnpm check              # check formatting and lint with Ultracite (Biome)
@@ -40,23 +37,23 @@ pnpm firmware:compile   # esphome compile firmware/devices/example_kiln_api.yml 
 
 Firmware changes are ESPHome C++ and are not covered by Biome or the TypeScript checks.
 
-### React UI
+### Web UI
 
 Run `pnpm dev` and open [Status](http://localhost:5174/#/status).
-The React app polls the simulator every five seconds while Status is open.
-To monitor a device instead, set `KILN_DEVICE_URL` in `apps/react-web/.env.local`
+The UI polls the simulator every five seconds while Status is open.
+To monitor a device instead, set `KILN_DEVICE_URL` in `apps/web/.env.local`
 and restart the dev server. The Schedules page stores schedules on the kiln.
 
-Run `pnpm --filter react-web test` for component tests. Before the first
+Run `pnpm --filter web test` for component tests. Before the first
 browser test, run `pnpm --filter e2e exec playwright install chromium`.
-`pnpm --filter react-web build` produces the device assets in
-`apps/react-web/dist`.
+`pnpm --filter web build` produces the device assets in
+`apps/web/dist`.
 
 #### How the build is served
 
 The device serves the page itself and loads the UI from the `css_url` / `js_url`
 in its ESPHome config. `.github/workflows/pages.yml` builds the UI for changes to
-`apps/react-web/`, `packages/`, the pnpm lockfile or workspace file, and the
+`apps/web/`, `packages/`, the pnpm lockfile or workspace file, and the
 workflow itself. Pull requests only build. Matching pushes to `main`
 automatically publish the build to GitHub Pages, at the site root and under
 `react/`, after the build succeeds. To redeploy manually, choose Actions →
@@ -108,7 +105,8 @@ This is a hard fork of the [kiln-controller](https://github.com/kiln-controller)
 project by [Wilmar den Ouden (@wilmardo)](https://github.com/wilmardo), which was
 split across [kiln-controller/esphome-kiln-api](https://github.com/kiln-controller/esphome-kiln-api)
 and [kiln-controller/ui](https://github.com/kiln-controller/ui). The original
-history of both is kept in this repository (`git log -- firmware`, `git log -- apps/web`).
+history of both is kept in this repository (`git log -- firmware`, and for the
+original Svelte UI, `git log -- apps/web` up to its retirement in #52; `apps/web` now holds the React UI).
 See [NOTICE](NOTICE).
 
 Also inspired by:

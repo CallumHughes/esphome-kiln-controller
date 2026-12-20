@@ -1,5 +1,5 @@
 // Runs in the kiln-unreachable project, whose preview proxies to nothing.
-import { expect, test } from "../fixtures";
+import { expect, test } from "./fixtures";
 
 test("Status says when it can't reach the kiln and keeps retrying", async ({
 	page,

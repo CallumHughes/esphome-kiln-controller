@@ -6,7 +6,6 @@
 //   goes out as 500. So the firmware's 405s arrive as 500 and there is never a
 //   304 (the ETag header is sent, If-None-Match is ignored).
 // - web_server_base adds `Access-Control-Allow-Origin: *` to every response.
-import { ReadableStream, WritableStream } from "node:stream/web";
 import {
 	ERROR_REASONS,
 	LIBRARY_ERRORS,
@@ -15,10 +14,7 @@ import {
 } from "@esphome-kiln-controller/contract";
 import type { Context } from "hono";
 import { Hono } from "hono";
-import type { SSEMessage } from "hono/streaming";
-import { streamSSE } from "hono/streaming";
-import type { LogLevel, SimulatedKiln } from "./kiln";
-import { LOG_TAG } from "./kiln";
+import type { SimulatedKiln } from "./kiln";
 import { ScheduleLibrary } from "./library";
 
 // largest schedule request body accepted, in bytes (exclusive)
@@ -28,23 +24,6 @@ const MAX_BODY_SIZE = 4096;
 const OK_RESPONSE = '{"status": "ok"}';
 const errorResponse = (reason: string) =>
 	`{"status": "error", "reason": "${reason}"}`;
-
-// ESPHome's colour codes per level, as kiln-app.svelte parses them
-const LOG_COLOURS: Record<LogLevel, string> = {
-	E: "\x1b[1;31m",
-	W: "\x1b[0;33m",
-	I: "\x1b[0;32m",
-	D: "\x1b[0;36m",
-};
-
-// One /events `log` line in ESPHome's format: colour, [L][tag:line]: message, reset.
-// The simulator has no source lines, so it reports line 0.
-export function formatLogLine(level: LogLevel, message: string): string {
-	return `${LOG_COLOURS[level]}[${level}][${LOG_TAG}:0]: ${message}\x1b[0m`;
-}
-
-// how often /events sends `ping`, like web_server.cpp
-const PING_INTERVAL_MS = 10_000;
 
 function methodNotAllowed(c: Context) {
 	// 405 in kiln_api_http.cpp, which web_server_idf can't send
@@ -196,44 +175,9 @@ export function createApp(
 
 	app.all("/kiln/*", (c) => c.text("Not Found", 404));
 
-	// ESPHome's event source. kiln-app.svelte only reads `log` events, so this
-	// sends the simulator's log lines and a periodic `ping`, nothing else.
-	app.get("/events", (c) =>
-		streamSSE(c, async (stream) => {
-			// Pipe events in order, waiting for each write before starting the next.
-			const events = new ReadableStream<SSEMessage>({
-				start(controller) {
-					const ping = () =>
-						controller.enqueue({
-							event: "ping",
-							data: JSON.stringify({ uptime: Math.floor(process.uptime()) }),
-						});
-					ping();
-					const timer = setInterval(ping, PING_INTERVAL_MS);
-					const unsubscribe = kiln.onLog((level, message) => {
-						controller.enqueue({
-							event: "log",
-							data: formatLogLine(level, message),
-						});
-					});
-					stream.onAbort(() => {
-						clearInterval(timer);
-						unsubscribe();
-						controller.close();
-					});
-				},
-			});
-			await events.pipeTo(
-				new WritableStream({
-					write: (message) => stream.writeSSE(message),
-				})
-			);
-		})
-	);
-
 	app.get("/", (c) =>
 		c.text(
-			"Kiln simulator. The API is under /kiln/ (state, schedules, schedule, schedule/cancel) and logs are at /events."
+			"Kiln simulator. The API is under /kiln/ (state, schedules, schedule, schedule/cancel)."
 		)
 	);
 

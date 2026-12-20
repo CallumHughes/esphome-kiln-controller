@@ -1,6 +1,6 @@
 import { LIBRARY_LIMITS } from "@esphome-kiln-controller/contract";
 import type { Locator } from "@playwright/test";
-import { expect, test } from "../fixtures";
+import { expect, test } from "./fixtures";
 
 // The scheduleLibrary fixture empties the library before and after each test.
 const SHARED = /Shared glaze/u;

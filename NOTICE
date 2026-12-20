@@ -8,9 +8,10 @@ Original work by Wilmar den Ouden (https://github.com/wilmardo).
 Modifications and the combined repository by Callum Hughes.
 
 The complete commit history of both original repositories is preserved here,
-under firmware/ and apps/web/ respectively.
+under firmware/ and apps/web/ respectively. The original UI was later replaced
+by a new React UI at the same path.
 
-The components in apps/react-web/src/components/ui and the Base Nova theme are adapted from
+The components in apps/web/src/components/ui and the Base Nova theme are adapted from
 https://github.com/shadcn-ui/ui under the following license.
 
 MIT License

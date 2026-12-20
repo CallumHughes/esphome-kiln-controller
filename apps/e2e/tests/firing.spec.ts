@@ -5,8 +5,8 @@ import {
 	SavedSchedule,
 } from "@esphome-kiln-controller/contract";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { SIMULATOR_URL } from "../../servers";
-import { expect, scheduleLibrary, test } from "../fixtures";
+import { SIMULATOR_URL } from "../servers";
+import { expect, scheduleLibrary, test } from "./fixtures";
 import { resetKiln } from "./reset-kiln";
 
 // Starting and stopping firings against the simulator. Each test starts and

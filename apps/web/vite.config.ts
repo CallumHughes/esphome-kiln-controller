@@ -1,58 +1,72 @@
-import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { defineConfig, loadEnv } from "vite";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import tailwindcss from "@tailwindcss/vite";
+import react from "@vitejs/plugin-react";
+import { loadEnv } from "vite";
+import { defineConfig } from "vitest/config";
 
-const API_PREFIX = /^\/api/u;
+const apiPrefix = /^\/api/u;
 
-// https://vitejs.dev/config/
-export default defineConfig(({ command, mode }) => {
-	const env = loadEnv(mode, process.cwd(), "");
-	// In dev the UI always calls /api/, which the proxy below forwards to
-	// KILN_DEVICE_URL: the kiln simulator (apps/simulator, port 3000) unless
-	// .env.local names a real kiln. These defaults live here, not in
-	// .env.development, because Vite ranks .env.[mode] above .env.local and
-	// would silently override the user's device address.
-	if (command === "serve") {
-		env.KILN_DEVICE_URL ||= "http://localhost:3000/";
-		// Vite reads the env files after this runs, and process.env outranks
-		// them, so this beats the "/" in the committed .env (meant for builds).
-		process.env.VITE_KILN_URL ||= "/api/";
-	}
+// Ship the notices with the two-file device bundle.
+function licenseBanner() {
+	const notice = readFileSync(new URL("../../NOTICE", import.meta.url), "utf8");
+	const fontLicense = readFileSync(
+		new URL(import.meta.resolve("@fontsource-variable/geist/LICENSE")),
+		"utf8"
+	);
+	return `/*!\n${notice}\n${fontLicense}\n*/`;
+}
+
+export default defineConfig(({ command, mode, isPreview }) => {
+	const dev = command === "serve" && !isPreview && mode !== "test";
+	const target =
+		dev && loadEnv(mode, process.cwd(), "KILN_DEVICE_URL").KILN_DEVICE_URL;
 	return {
-		plugins: [svelte()],
-		server: {
-			proxy: env.KILN_DEVICE_URL
-				? {
-						"/api": {
-							target: env.KILN_DEVICE_URL,
-							changeOrigin: true,
-							rewrite: (path) => path.replace(API_PREFIX, ""),
-							configure: (proxy) => {
-								proxy.on("proxyReq", (proxyReq) => {
-									proxyReq.removeHeader("if-none-match");
-								});
-							},
-						},
-					}
-				: undefined,
+		plugins: [react(), tailwindcss()],
+		resolve: {
+			alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
 		},
-		// Relative, so dist/index.html finds index.js/index.css wherever it is
-		// served: the GitHub Pages demo lives under /kiln-ui/, not the domain root.
-		// The device loads the two files by full URL, so this doesn't affect it.
 		base: "./",
-		build: {
-			sourcemap: true,
-			// Emit at the output root, not assets/, so the files line up with the
-			// css_url / js_url the device is configured with (http://<host>/index.css
-			// and /index.js). ESPHome builds its own page and loads those two by URL.
-			assetsDir: "",
-			// https://github.com/vitejs/vite/issues/378#issuecomment-768816653
-			rollupOptions: {
-				output: {
-					entryFileNames: "[name].js",
-					chunkFileNames: "[name].js",
-					assetFileNames: "[name].[ext]",
+		// Production assets run on the device's origin regardless of their Pages URL.
+		define: {
+			"import.meta.env.VITE_KILN_URL": JSON.stringify(dev ? "/api/" : "/"),
+		},
+		server: {
+			port: 5174,
+			strictPort: true,
+			proxy: {
+				"/api": {
+					target: target || "http://localhost:3000/",
+					changeOrigin: true,
+					rewrite: (path) => path.replace(apiPrefix, ""),
+					configure(proxy) {
+						proxy.on("proxyReq", (request) =>
+							request.removeHeader("if-none-match")
+						);
+					},
 				},
 			},
+		},
+		build: {
+			// ESPHome only loads index.js and index.css. Keep Geist in the stylesheet.
+			assetsInlineLimit: (path) => path.endsWith(".woff2") || undefined,
+			sourcemap: true,
+			assetsDir: "",
+			cssCodeSplit: false,
+			rolldownOptions: {
+				output: {
+					banner: licenseBanner,
+					comments: { legal: true },
+					codeSplitting: false,
+					entryFileNames: "index.js",
+					assetFileNames: "index[extname]",
+				},
+			},
+		},
+		test: {
+			environment: "jsdom",
+			setupFiles: ["src/test-setup.ts"],
+			unstubGlobals: true,
 		},
 	};
 });

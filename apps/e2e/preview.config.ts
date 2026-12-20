@@ -1,5 +1,5 @@
-// The E2E build pins VITE_KILN_URL=/ so an exported device URL can't bypass
-// this proxy. Each Playwright project sets KILN_URL for /kiln/* and /events.
+// The production build calls /kiln/* on its own origin, as on the device.
+// Each Playwright preview sets KILN_URL to the kiln it proxies to.
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
@@ -9,16 +9,11 @@ if (!target) {
 }
 
 export default defineConfig({
-	// Serve the selected production build with same-origin device endpoints.
-	root: fileURLToPath(
-		new URL(
-			process.env.REACT_PREVIEW ? "../react-web" : "../web",
-			import.meta.url
-		)
-	),
+	// Serve apps/web/dist with same-origin device endpoints.
+	root: fileURLToPath(new URL("../web", import.meta.url)),
 	preview: {
 		host: "127.0.0.1",
 		strictPort: true,
-		proxy: { "/kiln": target, "/events": target },
+		proxy: { "/kiln": target },
 	},
 });

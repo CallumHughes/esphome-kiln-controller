@@ -1,7 +1,7 @@
 # ESPHome Kiln API
 
 ESP based controller to control a Kiln and program firing schedules.
-The UI lives in this monorepo at [`apps/react-web`](../apps/react-web).
+The UI lives in this monorepo at [`apps/web`](../apps/web).
 
 ## Quickstart
 
@@ -58,14 +58,12 @@ latest component. Set `ref:` to a commit or tag to pin a version.
 Update only while the kiln is idle. Flashing reboots the device, which ends a
 firing and loses its progress. The device doesn't check this for you.
 `captive_portal` also enables web OTA at `/update`, without authentication.
-That's what the Svelte UI's upload form posts to, and the device accepts an
-upload there even mid-firing.
+The device accepts an upload there even mid-firing.
 
 ## Schedule library
 
 The library lives on the controller. Saving, renaming and deleting schedules
-never start a firing. The React UI (`apps/react-web`) manages the library;
-the original Svelte editor still uses browser storage.
+never start a firing. The web UI (`apps/web`) manages the library.
 Use the plural `/kiln/schedules` endpoints for the library. The singular
 `POST /kiln/schedule` starts a firing.
 

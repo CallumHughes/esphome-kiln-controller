@@ -4,14 +4,14 @@ on:
   push:
     branches: [ main ]
     paths:
-      - apps/react-web/**
+      - apps/web/**
       - packages/**
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - .github/workflows/pages.yml
   pull_request:
     paths:
-      - apps/react-web/**
+      - apps/web/**
       - packages/**
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -39,13 +39,13 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter react-web build
+      - run: pnpm --filter web build
       # Devices load the site root. react/ keeps serving the same build for
       # devices that opted in to React before the cutover.
       - name: Assemble site
         run: |
-          cp -R apps/react-web/dist _site
-          cp -R apps/react-web/dist _site/react
+          cp -R apps/web/dist _site
+          cp -R apps/web/dist _site/react
           for dir in _site _site/react; do
             test -s "$dir/index.js"
             test -s "$dir/index.css"

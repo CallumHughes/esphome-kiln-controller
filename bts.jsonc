@@ -14,7 +14,7 @@
   "addonOptions": {
     "mcp": {
       "scope": "project",
-      "servers": ["context7", "svelte-docs", "better-t-stack"],
+      "servers": ["context7", "better-t-stack"],
       "agents": ["claude-code"],
     },
     "skills": {

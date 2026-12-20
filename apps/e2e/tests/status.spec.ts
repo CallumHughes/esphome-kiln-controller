@@ -1,11 +1,11 @@
-import bisque from "../../../../packages/contract/fixtures/schedule-request/bisque.json" with {
+import bisque from "../../../packages/contract/fixtures/schedule-request/bisque.json" with {
 	type: "json",
 };
-import heating from "../../../../packages/contract/fixtures/state/heating-ramp.json" with {
+import heating from "../../../packages/contract/fixtures/state/heating-ramp.json" with {
 	type: "json",
 };
-import { SIMULATOR_URL } from "../../servers";
-import { expect, test as it, test } from "../fixtures";
+import { SIMULATOR_URL } from "../servers";
+import { expect, test as it, test } from "./fixtures";
 import { resetKiln } from "./reset-kiln";
 
 test("navigates between Schedules and live simulator status", async ({
@@ -60,7 +60,7 @@ test("runs on a device page with only the two external assets and preserves scro
 	for (const file of ["index.js", "index.css"]) {
 		// biome-ignore lint/performance/noAwaitInLoops: Register only the two device asset URLs before navigation.
 		await page.route(`${assets}/${file}`, (route) =>
-			route.fulfill({ path: `../react-web/dist/${file}` })
+			route.fulfill({ path: `../web/dist/${file}` })
 		);
 	}
 	let { temperature } = heating;
