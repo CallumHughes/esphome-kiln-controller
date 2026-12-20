@@ -97,6 +97,33 @@ test("creates a schedule with several steps and never starts a firing", async ()
 	expect(kiln.requests).not.toContain("POST /kiln/schedule");
 });
 
+test("confirms a new or duplicated schedule and focuses its heading", async () => {
+	fakeKiln([bisque]);
+	const { router } = renderApp("/new");
+	type("Schedule name", "Glaze");
+	type("Step 1 Ramp (°C/h)", "100");
+	type("Step 1 Target (°C)", "600");
+	press("Save schedule");
+	const created = await screen.findByRole("heading", {
+		name: "Glaze",
+		level: 1,
+	});
+	await waitFor(() => expect(document.activeElement).toBe(created));
+	expect(screen.getByText("Saved to the kiln.")).toBeDefined();
+	// Coming back to the page later doesn't confirm the save again.
+	await waitFor(() => expect(router.state.location.state).toBeNull());
+
+	press("Duplicate");
+	const dialog = await screen.findByRole("dialog");
+	fireEvent.click(within(dialog).getByRole("button", { name: "Duplicate" }));
+	const copy = await screen.findByRole("heading", {
+		name: "Glaze copy",
+		level: 1,
+	});
+	await waitFor(() => expect(document.activeElement).toBe(copy));
+	expect(screen.getByText("Saved to the kiln.")).toBeDefined();
+});
+
 test("protects a pending creation and still opens the saved schedule", async () => {
 	const kiln = fakeKiln();
 	const { router } = renderApp("/new");

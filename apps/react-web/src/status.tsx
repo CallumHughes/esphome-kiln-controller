@@ -7,7 +7,7 @@ import {
 	Thermometer,
 	WifiOff,
 } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ import {
 	CardHeader,
 	CardTitle,
 } from "@/components/ui/card";
+import { useArrival } from "@/lib/arrival";
 import { firingIdentity, isPlannable, useKilnState } from "@/lib/kiln-state";
 import type { Sample } from "@/lib/measured-trace";
 import { useMeasuredTrace } from "@/lib/measured-trace";
@@ -286,6 +287,16 @@ export function Status() {
 	const [stopping, setStopping] = useState(false);
 	const openStop = useCallback(() => setStopping(true), []);
 	const closeStop = useCallback(() => setStopping(false), []);
+	// Starting a firing on a schedule's page, or stopping it here, removes
+	// the button that had focus, so focus the page's heading instead.
+	const heading = useRef<HTMLHeadingElement>(null);
+	const focusHeading = useCallback(() => heading.current?.focus(), []);
+	const started = useArrival("started");
+	useEffect(() => {
+		if (started) {
+			focusHeading();
+		}
+	}, [focusHeading, started]);
 	let connection = "Connected";
 	if (!confirmed) {
 		connection = state ? "Reconnecting…" : "Connecting…";
@@ -295,7 +306,13 @@ export function Status() {
 	return (
 		<>
 			<div className="flex items-center justify-between gap-2">
-				<h1 className="text-3xl font-semibold tracking-tight">Status</h1>
+				<h1
+					className="text-3xl font-semibold tracking-tight outline-none"
+					ref={heading}
+					tabIndex={-1}
+				>
+					Status
+				</h1>
 				<Badge
 					role="status"
 					variant={disconnected ? "destructive" : "secondary"}
@@ -335,7 +352,11 @@ export function Status() {
 				updatedAt={dataUpdatedAt}
 			/>
 			{stopping ? (
-				<StopFiringDialog onClose={closeStop} state={firing} />
+				<StopFiringDialog
+					onClose={closeStop}
+					onStopped={focusHeading}
+					state={firing}
+				/>
 			) : null}
 		</>
 	);

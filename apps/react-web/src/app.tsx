@@ -3,6 +3,7 @@ import type { RouteObject } from "react-router";
 import { Link, Outlet, useLocation } from "react-router";
 import { buttonVariants } from "@/components/ui/button";
 import { ScheduleDetail } from "./schedule-detail";
+import { touch } from "./schedule-dialogs";
 import { NewSchedule } from "./schedule-editor";
 import { Schedules } from "./schedules";
 import { Status } from "./status";
@@ -87,7 +88,7 @@ function NotFound() {
 			<Link
 				className={buttonVariants({
 					variant: "link",
-					className: "justify-self-start",
+					className: `${touch} justify-self-start`,
 				})}
 				to="/"
 			>

@@ -254,15 +254,24 @@ export function StartFiringDialog({
 export function StopFiringDialog({
 	state,
 	onClose,
+	onStopped,
 }: {
 	state?: KilnState;
 	onClose: () => void;
+	/** After a confirmed stop, which removes the Stop button focus returns to. */
+	onStopped: () => void;
 }) {
 	const stop = useCancelFiring();
 	const { mutate } = stop;
 	const confirm = useCallback(
-		() => mutate(undefined, { onSuccess: onClose }),
-		[mutate, onClose]
+		() =>
+			mutate(undefined, {
+				onSuccess: () => {
+					onClose();
+					onStopped();
+				},
+			}),
+		[mutate, onClose, onStopped]
 	);
 	const name = state?.schedule.name;
 	return (

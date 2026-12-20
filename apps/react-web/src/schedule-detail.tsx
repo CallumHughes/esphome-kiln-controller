@@ -16,6 +16,7 @@ import {
 	EmptyTitle,
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
+import { arrival, useArrival } from "@/lib/arrival";
 import { usePreviewTemperature } from "@/lib/kiln-state";
 import {
 	LIBRARY_LIMITS,
@@ -135,7 +136,10 @@ function StartFiring({
 	const [firing, setFiring] = useState<SavedSchedule | null>(null);
 	const open = useCallback(() => setFiring(schedule), [schedule]);
 	const close = useCallback(() => setFiring(null), []);
-	const showStatus = useCallback(() => navigate("/status"), [navigate]);
+	const showStatus = useCallback(
+		() => navigate("/status", { state: arrival("started") }),
+		[navigate]
+	);
 	return (
 		<>
 			<Button
@@ -175,19 +179,20 @@ export function ScheduleDetail() {
 function SchedulePage({ id }: { id: string }) {
 	const startTemperature = usePreviewTemperature();
 	const navigate = useNavigate();
+	const arrivedSaved = useArrival("saved");
 	const { data, error, isError, isFetching, refetch } = useSavedSchedule(id);
 	const full =
 		(useScheduleLibrary().data?.length ?? 0) >= LIBRARY_LIMITS.schedules;
 	const update = useUpdateSchedule();
 	const { mutate, reset } = update;
 	const [dirty, setDirty] = useState(false);
-	const [saved, setSaved] = useState(false);
+	const [saved, setSaved] = useState(arrivedSaved);
 	const [loadingLatest, setLoadingLatest] = useState(false);
 	const pending = update.isPending || loadingLatest;
 	const { allowLeave, dialog } = useUnsavedChanges(dirty, update.isPending);
 	const heading = useRef<HTMLHeadingElement>(null);
 	// Counts saves, so focus moves to the heading after each one.
-	const [savedCount, setSavedCount] = useState(0);
+	const [savedCount, setSavedCount] = useState(Number(arrivedSaved));
 
 	// The revision in the form. A refetch replaces it only while there are
 	// no edits, so it never throws away what the user typed.
@@ -218,10 +223,13 @@ function SchedulePage({ id }: { id: string }) {
 	const close = useCallback(() => setAction(null), []);
 	const leave = useCallback(() => {
 		allowLeave();
-		navigate("/", { replace: true });
+		navigate("/", { replace: true, state: arrival("deleted") });
 	}, [allowLeave, navigate]);
 	const openCopy = useCallback(
-		(copy: string) => navigate(`/schedules/${encodeURIComponent(copy)}`),
+		(copy: string) =>
+			navigate(`/schedules/${encodeURIComponent(copy)}`, {
+				state: arrival("saved"),
+			}),
 		[navigate]
 	);
 

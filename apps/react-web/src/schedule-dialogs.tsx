@@ -216,7 +216,8 @@ function FormDialog({
 				showCloseButton={!writing}
 			>
 				<form className="grid min-w-0 gap-4" noValidate onSubmit={handleSubmit}>
-					<DialogHeader>
+					{/* Clear of the close button, which is larger on touch screens. */}
+					<DialogHeader className="pr-8 sm:pr-4">
 						<DialogTitle>{title}</DialogTitle>
 						<DialogDescription className="wrap-anywhere">
 							{description}

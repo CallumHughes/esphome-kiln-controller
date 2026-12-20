@@ -26,6 +26,7 @@ import {
 	FieldSet,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { arrival } from "@/lib/arrival";
 import { advanceOnEnter, focusById, stopWheelStepping } from "@/lib/form-focus";
 import { usePreviewTemperature } from "@/lib/kiln-state";
 import type { StepField } from "@/lib/schedule-library";
@@ -731,7 +732,10 @@ export function NewSchedule() {
 			mutate(input, {
 				onSuccess: (saved) => {
 					allowLeave();
-					navigate(schedulePath(saved.id), { replace: true });
+					navigate(schedulePath(saved.id), {
+						replace: true,
+						state: arrival("saved"),
+					});
 				},
 			}),
 		[allowLeave, mutate, navigate]
