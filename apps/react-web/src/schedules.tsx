@@ -8,7 +8,7 @@ import {
 	Trash2,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -27,6 +27,7 @@ import {
 	EmptyTitle,
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useArrival } from "@/lib/arrival";
 import type { ScheduleSummary } from "@/lib/schedule-library";
 import { LIBRARY_LIMITS, useScheduleLibrary } from "@/lib/schedule-library";
 import type { ScheduleAction } from "./schedule-dialogs";
@@ -66,9 +67,11 @@ function ActionItem({
 
 function ScheduleItem({
 	full,
+	onDeleted,
 	schedule,
 }: {
 	full: boolean;
+	onDeleted: () => void;
 	schedule: ScheduleSummary;
 }) {
 	const [action, setAction] = useState<ScheduleAction | null>(null);
@@ -119,6 +122,7 @@ function ScheduleItem({
 				<ScheduleActionDialogs
 					action={action}
 					onClose={close}
+					onDeleted={onDeleted}
 					schedule={schedule}
 				/>
 			) : null}
@@ -145,6 +149,15 @@ export function Schedules() {
 	const { data, error, isError, isFetching, isPending, refetch } =
 		useScheduleLibrary();
 	const full = (data?.length ?? 0) >= LIBRARY_LIMITS.schedules;
+	// A deleted schedule's row or page had focus, so focus the heading.
+	const heading = useRef<HTMLHeadingElement>(null);
+	const focusHeading = useCallback(() => heading.current?.focus(), []);
+	const deleted = useArrival("deleted");
+	useEffect(() => {
+		if (deleted) {
+			focusHeading();
+		}
+	}, [deleted, focusHeading]);
 	// The empty state has its own Create button.
 	const empty = data?.length === 0;
 	// A link can't be disabled, so show a disabled button instead while the
@@ -185,7 +198,12 @@ export function Schedules() {
 		content = (
 			<ul aria-label="Saved schedules" className="grid gap-3">
 				{data.map((schedule) => (
-					<ScheduleItem full={full} key={schedule.id} schedule={schedule} />
+					<ScheduleItem
+						full={full}
+						key={schedule.id}
+						onDeleted={focusHeading}
+						schedule={schedule}
+					/>
 				))}
 			</ul>
 		);
@@ -193,7 +211,13 @@ export function Schedules() {
 	return (
 		<>
 			<div className="flex flex-wrap items-center justify-between gap-3">
-				<h1 className="text-3xl font-semibold tracking-tight">Schedules</h1>
+				<h1
+					className="text-3xl font-semibold tracking-tight outline-none"
+					ref={heading}
+					tabIndex={-1}
+				>
+					Schedules
+				</h1>
 				{headerButton}
 			</div>
 			{isError ? (

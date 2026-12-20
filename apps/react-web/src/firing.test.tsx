@@ -55,9 +55,12 @@ test("starts the saved schedule after confirmation and shows it on Status", asyn
 	await openStart();
 	expect(await within(dialog()).findByText(PLAN)).toBeDefined();
 	fireEvent.click(dialogButton("Start firing"));
-	expect(
-		await screen.findByRole("heading", { name: "Status", level: 1 })
-	).toBeDefined();
+	const heading = await screen.findByRole("heading", {
+		name: "Status",
+		level: 1,
+	});
+	// The schedule page is gone, so focus moves to the page it opened.
+	await waitFor(() => expect(document.activeElement).toBe(heading));
 	expect(kiln.firing).toEqual(bisque);
 	expect(starts(kiln)).toHaveLength(1);
 	expect(await screen.findByText("Bisque")).toBeDefined();
@@ -280,6 +283,12 @@ test("Status stops a firing only after confirmation", async () => {
 	await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 	expect(cancels(kiln)).toHaveLength(1);
 	expect(kiln.running).toBe(false);
+	// The Stop button has gone, so focus moves to the page heading.
+	await waitFor(() =>
+		expect(document.activeElement).toBe(
+			screen.getByRole("heading", { name: "Status", level: 1 })
+		)
+	);
 });
 
 const unsynced = { ...heating, started_at: 0 };

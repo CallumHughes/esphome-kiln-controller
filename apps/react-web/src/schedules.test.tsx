@@ -146,6 +146,31 @@ test("deletes only after confirmation", async () => {
 	expect(await screen.findByText("No saved schedules")).toBeDefined();
 	expect(kiln.requests).toContain("POST /kiln/schedules/1-1/delete");
 	expect(kiln.entries.size).toBe(0);
+	// The page that had focus is gone, so the list's heading takes it.
+	await waitFor(() =>
+		expect(document.activeElement).toBe(
+			screen.getByRole("heading", { name: "Schedules", level: 1 })
+		)
+	);
+});
+
+test("deletes from the list and moves focus to its heading", async () => {
+	const kiln = fakeKiln([bisque, { ...bisque, name: "Glaze" }]);
+	renderApp();
+	await screen.findByRole("list", { name: "Saved schedules" });
+	openMenu("Bisque", "Delete");
+	fireEvent.click(
+		within(await screen.findByRole("alertdialog")).getByRole("button", {
+			name: "Delete schedule",
+		})
+	);
+	await waitFor(() => expect(screen.queryByText("Bisque")).toBeNull());
+	expect(kiln.entries.size).toBe(1);
+	await waitFor(() =>
+		expect(document.activeElement).toBe(
+			screen.getByRole("heading", { name: "Schedules", level: 1 })
+		)
+	);
 });
 
 test("keeps the form and explains a refusal while the kiln is firing", async () => {

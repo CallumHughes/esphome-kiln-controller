@@ -6,6 +6,7 @@ import {
 	render,
 	screen,
 } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import cooling from "../../../packages/contract/fixtures/state/cooling.json";
 import finished from "../../../packages/contract/fixtures/state/finished.json";
@@ -28,7 +29,9 @@ function renderStatus(
 	vi.stubGlobal("fetch", fetchMock);
 	render(
 		<QueryClientProvider client={client}>
-			<Status />
+			<MemoryRouter>
+				<Status />
+			</MemoryRouter>
 		</QueryClientProvider>
 	);
 	return client;
