@@ -22,6 +22,7 @@ void KilnApi::setup() {
 
 void KilnApi::dump_config() {
   ESP_LOGCONFIG(TAG, "Listening on path '/kiln'");
+  storage_.log_stats();
 }
 
 void KilnApi::set_kiln_mode(climate::ClimateMode mode) {
