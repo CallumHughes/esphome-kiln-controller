@@ -18,6 +18,8 @@ export const LIMITS = {
 // and schedule_runner.cpp).
 export const ERROR_REASONS = {
 	sensorNotReady: "temperature sensor not ready",
+	// POST /kiln/schedule while another schedule runs: cancel it first
+	scheduleRunning: "schedule already running",
 	invalidBody: "invalid or missing JSON body",
 	missingKey: "missing name or schedule key in JSON",
 	name: "name must be a string",
@@ -125,8 +127,8 @@ export type KilnState = z.infer<typeof KilnState>;
 export const OkResponse = z.strictObject({ status: z.literal("ok") });
 export type OkResponse = z.infer<typeof OkResponse>;
 
-// Sent with HTTP 409 (sensor not ready), 400 (body not delivered whole) or 422
-// (not a valid schedule). `reason` is one of ERROR_REASONS today, but clients
+// Sent with HTTP 409 (sensor not ready, or a schedule already running), 400
+// (body not delivered whole) or 422 (not a valid schedule). `reason` is one of ERROR_REASONS today, but clients
 // should show any string they get, whatever the status.
 export const ErrorResponse = z.strictObject({
 	status: z.literal("error"),

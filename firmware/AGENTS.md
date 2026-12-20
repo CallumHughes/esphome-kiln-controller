@@ -32,14 +32,14 @@ It targets ESP32 with ESP-IDF only: the HTTP code uses `web_server_idf`'s reques
 ## API (all under `/kiln/`)
 
 - `GET /kiln/state`: JSON from `KilnApi::get_state()`, written by `write_state()` in `json_contract.cpp`, with an `ETag` header.
-- `POST /kiln/schedule`: body `{name, schedule: [[ramp °C/h, target °C, hold min], ...]}`, parsed by `parse_schedule_request()` in `json_contract.cpp`, checked by `ScheduleRunner::validate_step`. Limits: ramp 1–9999, target 1–1400, hold 0–43200, not empty. `name` must be a string, and each schedule value a whole number (never truncated or read as 0). A rejected request must leave any running schedule untouched.
+- `POST /kiln/schedule`: body `{name, schedule: [[ramp °C/h, target °C, hold min], ...]}`, parsed by `parse_schedule_request()` in `json_contract.cpp`, checked by `ScheduleRunner::validate_step`. Limits: ramp 1–9999, target 1–1400, hold 0–43200, not empty. `name` must be a string, and each schedule value a whole number (never truncated or read as 0). A rejected request must leave any running schedule untouched. A valid schedule sent while one runs is refused with 409 `schedule already running` (checked after validation): there is no override, so a client must `POST /kiln/schedule/cancel` first.
 - `POST /kiln/schedule/cancel`.
 - Keep the request/response shapes, limits and `reason` strings in step with `packages/contract` (`src/index.ts` and its fixtures). `test/contract` fails if they drift: it writes every state fixture back through `write_state()`, checks the states of a test firing against `json-schema/KilnState.json`, and runs every request fixture through `parse_schedule_request()` and `ScheduleRunner::validate()`.
 
 ## ESPHome constraints
 
 - Needs ESPHome ≥ 2026.7.0. That's the first release where `web_server_idf` passes JSON POST bodies to `handleBody()`.
-- `web_server_idf` only sends 200/204/400/401/404/409/422 on 2026.7. Any other code becomes a 500. Don't send 304. Rejected schedules are 409 (no sensor reading), 400 (body not delivered whole) or 422 (invalid schedule), with `{status:"error", reason}`.
+- `web_server_idf` only sends 200/204/400/401/404/409/422 on 2026.7. Any other code becomes a 500. Don't send 304. Rejected schedules are 409 (no sensor reading, or a schedule already running), 400 (body not delivered whole) or 422 (invalid schedule), with `{status:"error", reason}`.
 - Mode changes go through `pending_mode_` plus a countdown in `update()`, so the HTTP response can flush first. Keep that pattern.
 - `update()` runs every second (`PollingComponent(1000)`). `ScheduleRunner::tick()` ramp maths assumes that 1 s tick.
 

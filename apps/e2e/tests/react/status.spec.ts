@@ -6,6 +6,7 @@ import heating from "../../../../packages/contract/fixtures/state/heating-ramp.j
 };
 import { SIMULATOR_URL } from "../../servers";
 import { expect, test as it, test } from "../fixtures";
+import { resetKiln } from "./reset-kiln";
 
 test("navigates between Schedules and live simulator status", async ({
 	page,
@@ -118,7 +119,8 @@ test("runs on a device page with only the two external assets and preserves scro
 const LAST_ENDPOINT = /Step 3 · Hold end .*700 °C/u;
 
 test.describe("active simulator firing", () => {
-	it.use({ simulatorUrl: SIMULATOR_URL });
+	it.beforeEach(resetKiln);
+	it.afterEach(resetKiln);
 
 	it("inspects the planned curve across live updates", async ({
 		request,

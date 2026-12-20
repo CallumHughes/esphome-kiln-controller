@@ -2,7 +2,7 @@ import type {
 	SavedSchedule,
 	ScheduleStep,
 } from "@esphome-kiln-controller/contract";
-import { CircleAlert, Copy, SearchX, Trash2 } from "lucide-react";
+import { CircleAlert, Copy, Flame, SearchX, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
@@ -26,6 +26,7 @@ import {
 	useUpdateSchedule,
 } from "@/lib/schedule-library";
 import { fromSchedule } from "@/lib/step-draft";
+import { StartFiringDialog } from "./firing-dialogs";
 import type { ScheduleAction } from "./schedule-dialogs";
 import {
 	LoadError,
@@ -113,6 +114,56 @@ function StaleAlert({
 			</Button>
 		</Alert>
 	);
+}
+
+const START_HINT = "start-firing-hint";
+
+/**
+ * Starts the saved revision, never the draft, so saving and starting stay
+ * separate. Each press snapshots the revision the user is looking at.
+ */
+function StartFiring({
+	dirty,
+	pending,
+	schedule,
+}: {
+	dirty: boolean;
+	pending: boolean;
+	schedule: SavedSchedule;
+}) {
+	const navigate = useNavigate();
+	const [firing, setFiring] = useState<SavedSchedule | null>(null);
+	const open = useCallback(() => setFiring(schedule), [schedule]);
+	const close = useCallback(() => setFiring(null), []);
+	const showStatus = useCallback(() => navigate("/status"), [navigate]);
+	return (
+		<>
+			<Button
+				aria-describedby={dirty ? START_HINT : undefined}
+				className={`${touch} col-span-2`}
+				disabled={dirty || pending}
+				onClick={open}
+			>
+				<Flame aria-hidden data-icon="inline-start" />
+				Start firing
+			</Button>
+			{firing ? (
+				<StartFiringDialog
+					onClose={close}
+					onStarted={showStatus}
+					schedule={{ name: firing.name, schedule: firing.schedule }}
+				/>
+			) : null}
+		</>
+	);
+}
+
+function StartHint({ dirty }: { dirty: boolean }) {
+	return dirty ? (
+		<p className="text-muted-foreground -mt-4 text-sm" id={START_HINT}>
+			Save or discard your changes to start this schedule.
+		</p>
+	) : null;
 }
 
 export function ScheduleDetail() {
@@ -247,23 +298,27 @@ function SchedulePage({ id }: { id: string }) {
 			{base ? (
 				<>
 					<div className="grid grid-cols-2 gap-2 sm:flex">
-						<ActionButton
-							action="duplicate"
-							disabled={full || dirty || pending}
-							onSelect={setAction}
-						>
-							<Copy aria-hidden data-icon="inline-start" />
-							Duplicate
-						</ActionButton>
-						<ActionButton
-							action="delete"
-							disabled={pending}
-							onSelect={setAction}
-						>
-							<Trash2 aria-hidden data-icon="inline-start" />
-							Delete
-						</ActionButton>
+						<StartFiring dirty={dirty} pending={pending} schedule={base} />
+						<div className="col-span-2 grid grid-cols-2 gap-2 sm:ml-auto sm:flex">
+							<ActionButton
+								action="duplicate"
+								disabled={full || dirty || pending}
+								onSelect={setAction}
+							>
+								<Copy aria-hidden data-icon="inline-start" />
+								Duplicate
+							</ActionButton>
+							<ActionButton
+								action="delete"
+								disabled={pending}
+								onSelect={setAction}
+							>
+								<Trash2 aria-hidden data-icon="inline-start" />
+								Delete
+							</ActionButton>
+						</div>
 					</div>
+					<StartHint dirty={dirty} />
 					<ScheduleEditor
 						alert={
 							isStale(update.error) ? (

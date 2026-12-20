@@ -25,6 +25,9 @@ These follow the `playwright-e2e-conventions` skill from `CallumHughes/drop-watc
 `pnpm e2e:react` builds the React app and runs `tests/react` with
 `playwright.react.config.ts` on desktop and mobile Chromium. The preview uses
 port 4182. Run the Svelte and React suites sequentially as both start a
-simulator on port 3100. React uses `simulatorUrl: null` to skip the automatic
-cancel requests for its read-only tests. Keep the separate device-page test
-loading only the compiled JS and CSS from a second origin.
+simulator on port 3100. React uses `simulatorUrl: null` to skip automatic
+cancel requests. Tests that fire the kiln use `tests/react/reset-kiln.ts`
+before and after each test. It cancels and waits for a library POST with no
+body to reach validation, so writes are ready even when there was nothing
+to delete. The firing spec also empties the library. Keep the separate
+device-page test loading only the compiled JS and CSS from a second origin.
