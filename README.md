@@ -7,7 +7,7 @@ a web UI served from the device's own page.
 | ------------------------------------ | ----------------------------------------------------------------------------------------------- |
 | [`firmware`](firmware)               | ESPHome `kiln_api` external component (C++): the `/kiln/*` HTTP API and the firing control loop |
 | [`apps/react-web`](apps/react-web)   | React and shadcn/ui UI, loaded by the device from GitHub Pages (`index.js` / `index.css`)       |
-| [`apps/web`](apps/web)               | Previous Svelte 5 UI, still published under `svelte/` for rollback                              |
+| [`apps/web`](apps/web)               | Previous Svelte 5 UI, no longer deployed                                                        |
 | [`apps/simulator`](apps/simulator)   | Hono kiln simulator for hardware-free development                                               |
 | [`packages/config`](packages/config) | Shared TypeScript config                                                                        |
 
@@ -52,13 +52,25 @@ browser test, run `pnpm --filter e2e exec playwright install chromium`.
 `pnpm --filter react-web build` produces the device assets in
 `apps/react-web/dist`.
 
-GitHub Pages publishes three copies of the UI:
+#### How the build is served
 
-| Path       | UI                                                  |
-| ---------- | --------------------------------------------------- |
-| `/`        | React. The URLs in the example device config        |
-| `/react/`  | React, for devices that opted in before the cutover |
-| `/svelte/` | Svelte, for rollback                                |
+The device serves the page itself and loads the UI from the `css_url` / `js_url`
+in its ESPHome config. `.github/workflows/pages.yml` builds the UI for changes to
+`apps/react-web/`, `packages/`, the pnpm lockfile or workspace file, and the
+workflow itself. Pull requests only build. Matching pushes to `main`
+automatically publish the build to GitHub Pages, at the site root and under
+`react/`, after the build succeeds. To redeploy manually, choose Actions →
+Deploy to GitHub Pages → Run workflow on `main`.
+
+- Whatever is deployed runs on the device's own page, with full access to its
+  API. Devices pick up the new UI on page load once caches refresh. Deploying
+  the UI does not flash the device.
+- Pages caches files for about 10 minutes, so a new deploy can take that long to
+  reach the device's page (a hard refresh skips the browser's copy).
+- The browser opening the device needs internet access to fetch the UI. The API
+  calls themselves still go straight to the device.
+- `raw.githubusercontent.com` URLs won't work: GitHub serves them as
+  `text/plain` with `nosniff`, so browsers refuse to run them.
 
 #### Importing a schedule from CSV
 

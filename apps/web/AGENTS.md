@@ -1,6 +1,6 @@
 # apps/web: kiln UI (package `web`)
 
-The previous UI, kept for rollback: Pages publishes it under `svelte/`. New UI work goes to `apps/react-web`.
+The previous UI, no longer deployed. New UI work goes to `apps/react-web`.
 
 Svelte 5 (runes) + Vite SPA with `svelte-spa-router` (hash routes: `#/` schedules, `#/status`), sveltestrap and uPlot. Saved schedules live in `localStorage`. The device's API state comes from polling `GET kiln/state`, and logs from the ESPHome `/events` SSE stream (`src/kiln-app.svelte`).
 

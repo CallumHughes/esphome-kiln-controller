@@ -11,7 +11,7 @@ Only the essentials are kept here.
 | ------------------- | ----------------------------------------------------------------------------------------- | ----------------------------- |
 | `firmware/`         | ESPHome `kiln_api` component: the `/kiln/*` HTTP API and the ramp/hold control loop (C++) | `firmware/AGENTS.md`          |
 | `apps/react-web/`   | React + Vite SPA, package `react-web`: the deployed UI                                    | `apps/react-web/AGENTS.md`    |
-| `apps/web/`         | Svelte 5 + Vite SPA (not SvelteKit), package `web`: previous UI, kept for rollback        | `apps/web/AGENTS.md`          |
+| `apps/web/`         | Svelte 5 + Vite SPA (not SvelteKit), package `web`: previous UI, no longer deployed       | `apps/web/AGENTS.md`          |
 | `apps/simulator/`   | Hono app, package `simulator`: a simulated kiln (API, logs, thermal model) for dev        | `apps/simulator/AGENTS.md`    |
 | `apps/e2e/`         | Playwright tests of the production UI build against the simulator                         | `apps/e2e/AGENTS.md`          |
 | `packages/contract` | zod schemas, fixtures and JSON Schema for the `/kiln/*` JSON API                          | `packages/contract/AGENTS.md` |
@@ -29,7 +29,7 @@ Only the essentials are kept here.
 - **This code controls a heater that reaches 1400 °C.** Changes to scheduling, ramp, hold or cancel behaviour need tests or a clear explanation, and a short test firing before release.
 - The JSON API is defined in `packages/contract`, and both UIs take their types from there. The firmware C++ is written by hand against it: change the contract and `firmware/components/kiln_api/json_contract.cpp` together. The firmware tests (`firmware/test/contract`) check it against the contract's fixtures and JSON Schema, so a change made on only one side fails CI.
 - **Browser support** follows Baseline Widely Available as of today. Both UIs may use features supported by all major browsers, including desktop browsers and Safari on iOS, for at least 30 months. Vite's default `build.target` handles syntax only. Check each browser API's Baseline status on MDN or [webstatus.dev](https://webstatus.dev/) before using it. Don't override `build.target`.
-- Matching pushes to `main` automatically deploy the UI to GitHub Pages: React at the root and under `react/`, Svelte under `svelte/` for rollback. Keep all three paths. The deployed JS runs on the kiln's own page. Only trigger a manual redeploy when asked.
+- Matching pushes to `main` automatically deploy the React UI to GitHub Pages, at the root and under `react/`. Keep both paths. The deployed JS runs on the kiln's own page. Only trigger a manual redeploy when asked.
 - Don't read or print gitignored env files (`.env`, `.env.local`, `*.local`). They can hold device addresses and secrets.
 - Remaining work is tracked in GitHub issues on `CallumHughes/esphome-kiln-controller`.
 

@@ -1,9 +1,8 @@
 # 🔥 Kiln UI (`apps/web`)
 
 The previous UI for the ESPHome based kiln controller, replaced by
-[`apps/react-web`](../react-web). GitHub Pages still publishes it under
-`svelte/` for rollback. The firmware lives in this monorepo at [`firmware`](../../firmware); see its
-README to get started.
+[`apps/react-web`](../react-web) and no longer deployed. The firmware lives in
+this monorepo at [`firmware`](../../firmware); see its README to get started.
 
 ## Local development
 
@@ -35,41 +34,11 @@ without the simulator (`pnpm dev:svelte` works too; the simulator just sits unus
 pnpm dev:web
 ```
 
-## How the build is served
+## Loading it on a device
 
-The device serves the page itself and loads the UI from the `css_url` / `js_url`
-in its ESPHome config. `.github/workflows/pages.yml` builds the UI for changes to
-`apps/web/`, `apps/react-web/`, `packages/`, the pnpm lockfile or workspace file,
-and the workflow itself. Pull requests only build. Matching pushes to `main`
-automatically publish to GitHub Pages after the build succeeds: the React build
-at the root and under `react/`, and this Svelte build under `svelte/`. To redeploy manually,
-choose Actions → Deploy to GitHub Pages → Run workflow on `main`.
-
-Point the device at the published Svelte files with these settings.
-
-```yaml
-web_server:
-  port: 80
-  css_url: https://callumhughes.github.io/esphome-kiln-controller/svelte/index.css
-  js_url: https://callumhughes.github.io/esphome-kiln-controller/svelte/index.js
-```
-
-No self-hosting is needed. Things to know:
-
-- Whatever is deployed runs on the device's own page, with full access to its
-  API. It can start firings and upload firmware. Devices using these URLs pick
-  up the new UI on page load once caches refresh. Deploying the UI does not
-  flash the device.
-- To keep a known build fixed instead, run `pnpm --filter web build` and serve `dist/`
-  yourself (any static host on your network works), then point `css_url` /
-  `js_url` at that.
-- Pages caches files for about 10 minutes, so a new deploy can take that long to
-  reach the device's page (a hard refresh skips the browser's copy).
-- The browser opening the device needs internet access to fetch the UI. The API
-  calls themselves still go straight to the device.
-
-`raw.githubusercontent.com` URLs won't work here: GitHub serves them as
-`text/plain` with `nosniff`, so browsers refuse to run them.
+GitHub Pages no longer publishes this build. To load it on a device, run
+`pnpm --filter web build`, serve `dist/` yourself (any static host on your
+network works), and point `css_url` / `js_url` at that.
 
 Because the device serves the page, the API is same-origin and the build uses a
 relative base. That comes from `.env.production` (`VITE_KILN_URL=/`), which is
@@ -87,9 +56,3 @@ VITE_KILN_URL=http://<device-ip>/ pnpm --filter web build
 
 That needs the device to answer CORS preflights, so it wants ESPHome >= 2026.7
 on the device (earlier builds can't return a 204).
-
-## Demo
-
-[https://callumhughes.github.io/esphome-kiln-controller/svelte/](https://callumhughes.github.io/esphome-kiln-controller/svelte/)
-
-The status page will not work in the demo since there is no kiln connected. I might make a more functional demo at some point.

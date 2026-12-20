@@ -55,9 +55,8 @@ logger:
 # syslog:
 #   port: 514
 
-# The UI is loaded from GitHub Pages. To roll back to the Svelte UI, add svelte/
-# before index.css and index.js. To try a local build, point these at your dev
-# machine instead.
+# The UI is loaded from GitHub Pages. To try a local build, point these at your
+# dev machine instead.
 web_server:
   port: 80
   css_url: https://callumhughes.github.io/esphome-kiln-controller/index.css

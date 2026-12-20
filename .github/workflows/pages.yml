@@ -4,7 +4,6 @@ on:
   push:
     branches: [ main ]
     paths:
-      - apps/web/**
       - apps/react-web/**
       - packages/**
       - pnpm-lock.yaml
@@ -12,7 +11,6 @@ on:
       - .github/workflows/pages.yml
   pull_request:
     paths:
-      - apps/web/**
       - apps/react-web/**
       - packages/**
       - pnpm-lock.yaml
@@ -41,16 +39,14 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter web --filter react-web build
-      # React is at the site root, which devices load by default. react/ keeps
-      # serving the same build for devices that opted in before the cutover.
-      # svelte/ keeps the previous UI for rollback.
+      - run: pnpm --filter react-web build
+      # Devices load the site root. react/ keeps serving the same build for
+      # devices that opted in to React before the cutover.
       - name: Assemble site
         run: |
           cp -R apps/react-web/dist _site
           cp -R apps/react-web/dist _site/react
-          cp -R apps/web/dist _site/svelte
-          for dir in _site _site/react _site/svelte; do
+          for dir in _site _site/react; do
             test -s "$dir/index.js"
             test -s "$dir/index.css"
           done
