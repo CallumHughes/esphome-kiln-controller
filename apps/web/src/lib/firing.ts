@@ -87,10 +87,16 @@ function useFiringMutation<T>(
 	return useMutation({
 		mutationKey: firingMutationKey,
 		mutationFn: request,
-		onSettled: (_, error) => {
+		onSettled: async (_, error) => {
 			if (kind === "start" && !error) {
-				// Status refetches on mount. Don't let it join a pre-start poll.
-				return client.cancelQueries({ queryKey: stateKey });
+				// Status refetches on mount. Don't let it join a pre-start poll,
+				// and mark the pre-start reading stale so Status never shows it
+				// as live, however recent it is.
+				await client.cancelQueries({ queryKey: stateKey });
+				return client.invalidateQueries({
+					queryKey: stateKey,
+					refetchType: "none",
+				});
 			}
 			return client.invalidateQueries({ queryKey: stateKey });
 		},

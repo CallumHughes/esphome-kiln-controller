@@ -131,7 +131,9 @@ export function StartFiringDialog({
 	onStarted: () => void;
 	schedule: ScheduleRequest;
 }) {
-	const { data, isError, isFetchedAfterMount } = useKilnState();
+	const { data, isError, isFetchedAfterMount } = useKilnState({
+		refetchOnMount: "always",
+	});
 	const start = useStartFiring();
 	const stop = useCancelFiring();
 	const busy = start.isPending || stop.isPending;

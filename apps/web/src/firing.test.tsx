@@ -88,6 +88,30 @@ test("an acknowledged start leaves Stop available even if every subsequent poll 
 	expect(kiln.firing).toBeNull();
 });
 
+test("never shows the seconds-old idle reading from before a start as live", async () => {
+	const kiln = fakeKiln([bisque]);
+	await openStart();
+	await within(dialog()).findByText(PLAN);
+	const { promise, resolve } = Promise.withResolvers<void>();
+	kiln.beforeStart = () => {
+		const answer = kiln.fetch.getMockImplementation();
+		vi.stubGlobal("fetch", async (...request: Parameters<typeof fetch>) => {
+			if (String(request[0]) === "/kiln/state") {
+				await promise;
+			}
+			return answer?.(...request) as Promise<Response>;
+		});
+	};
+	fireEvent.click(dialogButton("Start firing"));
+	await screen.findByRole("heading", { name: "Status", level: 1 });
+	expect(screen.getByText("Reconnecting…")).toBeDefined();
+	expect(screen.queryByText("No schedule running")).toBeNull();
+	expect(screen.getByText("Firing status unknown")).toBeDefined();
+	resolve();
+	expect(await screen.findByText("Step 1 of 2")).toBeDefined();
+	expect(screen.getByText("Connected")).toBeDefined();
+});
+
 test("dismissing the dialog sends nothing", async () => {
 	const kiln = fakeKiln([bisque]);
 	await openStart();

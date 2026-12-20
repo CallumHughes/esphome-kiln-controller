@@ -15,6 +15,7 @@ import unsynced from "../../../packages/contract/fixtures/state/heating-ramp-ntp
 import holding from "../../../packages/contract/fixtures/state/holding.json";
 import idle from "../../../packages/contract/fixtures/state/idle.json";
 import unavailable from "../../../packages/contract/fixtures/state/idle-sensor-not-ready.json";
+import { LIVE_READING_LIMIT } from "./lib/kiln-state";
 import { Status } from "./status";
 
 afterEach(() => {
@@ -81,29 +82,97 @@ test("keeps the last reading across unchanged and failed requests, then recovers
 	expect(screen.getByText("No schedule running")).toBeDefined();
 });
 
-test("marks cached readings as last known until a new request succeeds", async () => {
-	const client = renderStatus(
-		async () => Response.json(heating),
-		new QueryClient()
-	);
-	expect(await screen.findByText("Connected")).toBeDefined();
+const LAST_KNOWN = "Showing the last known readings until the kiln responds.";
+
+/** Renders Status once with a reading, then leaves the page. */
+async function visitWith(response: () => Promise<Response>) {
+	const client = renderStatus(response, new QueryClient());
+	await act(() => vi.advanceTimersByTimeAsync(100));
 	cleanup();
+	return client;
+}
+
+/** Returns to Status with the kiln's next answer held back. */
+function returnTo(client: QueryClient) {
 	const { promise, resolve } = Promise.withResolvers<Response>();
-	renderStatus(() => promise, client);
-	expect(screen.getByText("Reconnecting…")).toBeDefined();
+	const read = vi.fn<typeof fetch>(() => promise);
+	renderStatus(read, client);
+	return { read, resolve };
+}
+
+test("shows a live cached reading at once on a return visit", async () => {
+	vi.useFakeTimers();
+	const client = await visitWith(async () => Response.json(heating));
+	await vi.advanceTimersByTimeAsync(LIVE_READING_LIMIT - 1000);
+	const { read } = returnTo(client);
+	expect(screen.getByText("Connected")).toBeDefined();
 	expect(screen.getByText("312.5")).toBeDefined();
-	expect(
-		screen.getByText("Showing the last known readings until the kiln responds.")
-	).toBeDefined();
-	await act(async () => resolve(Response.json(idle)));
-	expect(await screen.findByText("Connected")).toBeDefined();
-	expect(
-		screen.queryByText(
-			"Showing the last known readings until the kiln responds."
-		)
-	).toBeNull();
+	expect(screen.getByText("Step 1 of 3")).toBeDefined();
+	expect(screen.queryByText(LAST_KNOWN)).toBeNull();
+	// A live reading needs no extra request: the next poll is on schedule.
+	expect(read).not.toHaveBeenCalled();
 	client.clear();
 });
+
+test.each([
+	["is older than the live limit", 0],
+	["was invalidated by a start or stop", 1],
+] as const)(
+	"marks a cached reading that %s as last known until the kiln responds",
+	async (_, invalidated) => {
+		vi.useFakeTimers();
+		const client = await visitWith(async () => Response.json(idle));
+		if (invalidated) {
+			await client.invalidateQueries({ refetchType: "none" });
+		} else {
+			await vi.advanceTimersByTimeAsync(LIVE_READING_LIMIT + 1);
+		}
+		const { read, resolve } = returnTo(client);
+		expect(read).toHaveBeenCalledTimes(1);
+		expect(screen.getByText("Reconnecting…")).toBeDefined();
+		expect(screen.getByText(LAST_KNOWN)).toBeDefined();
+		// An idle reading that isn't live can predate a start: keep Stop.
+		expect(screen.getByText("Firing status unknown")).toBeDefined();
+		expect(screen.getByRole("button", { name: "Stop firing" })).toBeDefined();
+		await act(async () => resolve(Response.json(heating)));
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		expect(screen.getByText("Connected")).toBeDefined();
+		expect(screen.queryByText(LAST_KNOWN)).toBeNull();
+		expect(screen.getByText("Step 1 of 3")).toBeDefined();
+		client.clear();
+	}
+);
+
+test.each([
+	["without a reading", "Connecting…", false],
+	["after a recent reading", "Reconnecting…", true],
+] as const)(
+	"doesn't report a cached error %s as disconnected until confirmed",
+	async (_, badge, earlier) => {
+		vi.useFakeTimers();
+		const read = vi.fn<typeof fetch>().mockRejectedValue(new Error("offline"));
+		if (earlier) {
+			read.mockResolvedValueOnce(Response.json(heating));
+		}
+		const client = renderStatus(read, new QueryClient());
+		await act(() => vi.advanceTimersByTimeAsync(100));
+		if (earlier) {
+			await act(() => client.refetchQueries());
+			await act(() => vi.advanceTimersByTimeAsync(0));
+		}
+		expect(screen.getByText("Disconnected")).toBeDefined();
+		cleanup();
+		const { resolve } = returnTo(client);
+		expect(screen.getByText(badge)).toBeDefined();
+		expect(screen.queryByText("Disconnected")).toBeNull();
+		expect(screen.queryByText("Could not reach the kiln.")).toBeNull();
+		expect(screen.queryByText(LAST_KNOWN) !== null).toBe(earlier);
+		await act(async () => resolve(Response.error()));
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		expect(screen.getByText("Disconnected")).toBeDefined();
+		client.clear();
+	}
+);
 
 test("reports a failed initial request and stops polling after unmount", async () => {
 	const read = vi
