@@ -8,6 +8,7 @@ import {
 	Square,
 	Thermometer,
 	Trash2,
+	TriangleAlert,
 	WifiOff,
 } from "lucide-react";
 import {
@@ -407,19 +408,24 @@ function Opening({
 		],
 		idle: ["Idle", "Heater off."],
 	};
-	const [title, detail] = messages[fresh ? opening.phase : "unknown"];
+	const phase = fresh ? opening.phase : "unknown";
+	const [title, detail] = messages[phase];
+	const cooling = phase === "cooling";
 	return (
-		<Card>
+		<Card variant={cooling ? "warning" : "default"}>
 			<CardHeader>
 				<CardTitle>
-					<h2 aria-live="polite" className="text-xl">
+					<h2 aria-live="polite" className="flex items-center gap-2 text-xl">
+						{cooling ? (
+							<TriangleAlert aria-label="Warning" role="img" size={20} />
+						) : null}
 						{title}
 					</h2>
 				</CardTitle>
 			</CardHeader>
 			<CardContent className="grid gap-1">
 				<p>{detail}</p>
-				<p className="text-muted-foreground text-sm">
+				<p className={cooling ? undefined : "text-muted-foreground"}>
 					Advisory opening threshold · {opening.ready_temperature} °C
 				</p>
 			</CardContent>

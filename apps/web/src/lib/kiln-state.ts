@@ -250,11 +250,7 @@ export function useKilnState({
 		queryFn: ({ client, queryKey, signal }) =>
 			readState(signal, client.getQueryData<Reading>(queryKey)),
 		retry: false,
-		// Leave time for the next poll before a typical 1 Hz reading expires.
-		refetchInterval: (query) => {
-			const phase = query.state.data?.state.opening?.phase;
-			return phase === "ready" || phase === "cooling" ? 3000 : POLL_INTERVAL;
-		},
+		refetchInterval: POLL_INTERVAL,
 		refetchOnMount,
 		staleTime: LIVE_READING_LIMIT,
 		networkMode: "always",

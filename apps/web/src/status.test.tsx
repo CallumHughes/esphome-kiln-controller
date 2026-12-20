@@ -500,17 +500,23 @@ test("withdraws readiness on sensor faults and lost contact", async () => {
 	expect(screen.getByRole("button", { name: "Stop firing" })).toBeDefined();
 });
 
-test("a hot kiln still shows Cooling without a recent summary", async () => {
+test("a hot kiln warns even without a summary until the reading expires", async () => {
+	vi.useFakeTimers();
 	renderStatus(async () =>
 		Response.json({
 			...idle,
 			temperature: 100,
-			opening: { phase: "cooling", ready_temperature: 40, valid_for_ms: 5000 },
+			opening: { phase: "cooling", ready_temperature: 40, valid_for_ms: 500 },
 		})
 	);
-	expect(await screen.findByText("Cooling")).toBeDefined();
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Cooling")).toBeDefined();
+	expect(screen.getByRole("img", { name: "Warning" })).toBeDefined();
 	expect(screen.queryByText("Last firing")).toBeNull();
 	expect(screen.getByText("Advisory opening threshold · 40 °C")).toBeDefined();
+	await act(() => vi.advanceTimersByTimeAsync(400));
+	expect(screen.getByText("Opening status unavailable")).toBeDefined();
+	expect(screen.queryByRole("img", { name: "Warning" })).toBeNull();
 });
 
 test("expires guidance from the request start while keeping the summary and connection", async () => {
@@ -554,4 +560,23 @@ test("a cached ready reading cannot revive expired opening guidance on return", 
 	expect(screen.getByText("Connected")).toBeDefined();
 	expect(screen.getByText("Opening status unavailable")).toBeDefined();
 	expect(screen.queryByText("Ready to open")).toBeNull();
+});
+
+test("opening guidance expires without speeding up five-second polling", async () => {
+	vi.useFakeTimers();
+	const read = vi.fn(async () =>
+		Response.json({
+			...ready,
+			opening: { ...ready.opening, valid_for_ms: 4000 },
+		})
+	);
+	renderStatus(read);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Ready to open")).toBeDefined();
+	await act(() => vi.advanceTimersByTimeAsync(4800));
+	expect(screen.getByText("Opening status unavailable")).toBeDefined();
+	expect(read).toHaveBeenCalledTimes(1);
+	await act(() => vi.advanceTimersByTimeAsync(200));
+	expect(read).toHaveBeenCalledTimes(2);
+	expect(screen.getByText("Ready to open")).toBeDefined();
 });

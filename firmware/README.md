@@ -183,6 +183,12 @@ temperature and `unknown` until the first reading and after five seconds
 without a new reading. A new publication counts even if the value is
 unchanged. Polling the API does not refresh the reading.
 
+`opening.valid_for_ms` gives the whole milliseconds left on that five-second
+timer, or 0 when the phase is `unknown`. Status counts from the start of
+the request to allow for network delays. When the timer expires, it shows
+“Opening status unavailable” in place of Cooling or Ready to open until
+a fresh reading arrives. The last firing summary stays visible.
+
 Set `ready_temperature` under `kiln_api` in the device YAML. The default
 is **50 °C**. This advisory uses the thermocouple reading and climate mode.
 It cannot verify that the ware has cooled throughout or that power is
