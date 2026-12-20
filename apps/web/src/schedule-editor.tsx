@@ -28,7 +28,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { arrival } from "@/lib/arrival";
 import { advanceOnEnter, focusById, stopWheelStepping } from "@/lib/form-focus";
-import { usePreviewTemperature } from "@/lib/kiln-state";
+import { usePageReading } from "@/lib/kiln-state";
 import type { StepField } from "@/lib/schedule-library";
 import {
 	isDuplicateName,
@@ -719,7 +719,7 @@ const firstStep = () => [blankStep()];
 const schedulePath = (id: string) => `/schedules/${encodeURIComponent(id)}`;
 
 export function NewSchedule() {
-	const startTemperature = usePreviewTemperature();
+	const startTemperature = usePageReading().previewTemperature;
 	const navigate = useNavigate();
 	const library = useScheduleLibrary();
 	const create = useCreateSchedule();

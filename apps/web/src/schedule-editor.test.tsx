@@ -631,8 +631,8 @@ test.each([
 		const { client } = await openSchedule();
 		await waitFor(() =>
 			expect(
-				client.getQueryCache().findAll({ queryKey: ["preview-temperature"] })[0]
-					?.state.status
+				client.getQueryCache().findAll({ queryKey: ["page-reading"] })[0]?.state
+					.status
 			).toBe("success")
 		);
 		expect(screen.getByText(label)).toBeDefined();

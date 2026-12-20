@@ -8,8 +8,13 @@ const NOT_REPLACED = /Nothing was replaced/u;
 
 test("copies the contract's firing reasons", () => {
 	expect(FIRING_REASONS).toEqual({
+		endFailed: ERROR_REASONS.endFailed,
 		sensorNotReady: ERROR_REASONS.sensorNotReady,
 		scheduleRunning: ERROR_REASONS.scheduleRunning,
+		recoveryPending: ERROR_REASONS.recoveryPending,
+		recoveryNone: ERROR_REASONS.recoveryNone,
+		recoveryChanged: ERROR_REASONS.recoveryChanged,
+		recoveryUnavailable: ERROR_REASONS.recoveryUnavailable,
 	});
 });
 

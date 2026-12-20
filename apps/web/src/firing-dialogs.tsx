@@ -5,6 +5,7 @@ import type {
 import { CircleAlert, WifiOff } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback, useState } from "react";
+import { Link } from "react-router";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
 	AlertDialog,
@@ -15,24 +16,23 @@ import {
 	AlertDialogHeader,
 	AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import type { FiringAction } from "@/lib/firing";
 import {
 	describeFiringError,
+	isEndFailed,
 	useCancelFiring,
+	useDiscardFiring,
+	useResumeFiring,
 	useStartFiring,
 } from "@/lib/firing";
 import { firingIdentity, useKilnState } from "@/lib/kiln-state";
 import { localTimeFormatter } from "@/lib/local-time";
+import { describeRecoveryReason } from "@/lib/recovery";
 import { formatDuration, schedulePlot } from "@/lib/schedule-plot";
 import { touch } from "./schedule-dialogs";
 
-function FiringError({
-	error,
-	kind,
-}: {
-	error: unknown;
-	kind: "start" | "stop";
-}) {
+function FiringError({ error, kind }: { error: unknown; kind: FiringAction }) {
 	if (!error) {
 		return null;
 	}
@@ -44,6 +44,11 @@ function FiringError({
 	);
 }
 
+type StopRequest = Pick<
+	ReturnType<typeof useCancelFiring>,
+	"isPending" | "error"
+>;
+
 function FiringDialog({
 	busy,
 	children,
@@ -51,17 +56,20 @@ function FiringDialog({
 	errors,
 	identity,
 	onClose,
+	stop,
 	title,
 }: {
 	busy: boolean;
 	children: ReactNode;
 	description: ReactNode;
 	errors: ReactNode;
+	/** A stop can clear the running state before reporting a persistence failure. */
+	stop?: StopRequest;
 	identity: string | undefined;
 	onClose: () => void;
 	title: ReactNode;
 }) {
-	const changed = useFiringChanged(identity);
+	const changed = useFiringChanged(identity, stop);
 	const heading = changed ? "The firing has changed" : title;
 	const message = changed
 		? "Close this dialog and check the current firing before continuing."
@@ -108,14 +116,74 @@ function stepOf(state: KilnState) {
 		: `step ${state.step + 1} of ${count}`;
 }
 
+const stopping = Symbol("idle while stopping");
+
 // Bind the confirmation to its first reading. Failed polls don't establish
 // a change. Once invalidated, even an identical later firing needs a new dialog.
-function useFiringChanged(identity: string | undefined) {
-	const [original, setOriginal] = useState<string | null | undefined>(identity);
-	if (identity !== undefined && original !== null && identity !== original) {
-		setOriginal(original === undefined ? identity : null);
+function useFiringChanged(identity: string | undefined, stop?: StopRequest) {
+	const [original, setOriginal] = useState<
+		string | typeof stopping | null | undefined
+	>(identity);
+	if (original === null) {
+		return true;
 	}
-	return original === null;
+	// Idle can arrive before the cancel response. Hide actions until we
+	// know whether the stop needs a retry. Any subsequent firing spends it.
+	if (original === stopping) {
+		if (identity !== undefined && identity !== "idle") {
+			setOriginal(null);
+		} else if (!stop?.isPending) {
+			setOriginal(isEndFailed(stop?.error) ? "idle" : null);
+		}
+		return true;
+	}
+	if (identity !== undefined && original !== identity) {
+		if (original === undefined) {
+			setOriginal(identity);
+		} else if (identity === "idle" && stop) {
+			setOriginal(stopping);
+		} else {
+			setOriginal(null);
+		}
+	}
+	return false;
+}
+
+function firingName(name: string, fallback: string) {
+	return name ? `“${name}”` : fallback;
+}
+
+/** What starting `schedule` would do, given the kiln's latest reading. */
+function startDescription(
+	schedule: ScheduleRequest,
+	unreachable: boolean,
+	now: number,
+	state?: KilnState
+): ReactNode {
+	if (unreachable) {
+		return "The kiln must be reachable to start a firing.";
+	}
+	if (!state) {
+		return "Checking the kiln…";
+	}
+	if (typeof state.temperature !== "number") {
+		return "The kiln has no temperature reading yet, so it can't start a firing.";
+	}
+	const from = Math.round(state.temperature);
+	const steps = schedule.schedule.length;
+	const duration = schedulePlot(schedule.schedule, from).durationSeconds;
+	const finish = new Date((now + duration) * 1000);
+	return (
+		<>
+			The kiln turns its heater on and fires from about {from} °C through{" "}
+			{steps === 1 ? "1 step" : `${steps} steps`}, taking about{" "}
+			{formatDuration(duration)}. Estimated finish:{" "}
+			<time dateTime={finish.toISOString()}>
+				{localTimeFormatter(now, duration).full(duration)}
+			</time>
+			.
+		</>
+	);
 }
 
 /**
@@ -170,9 +238,7 @@ export function StartFiringDialog({
 	);
 
 	if (state?.running) {
-		const running = state.schedule.name
-			? `“${state.schedule.name}”`
-			: "Another schedule";
+		const running = firingName(state.schedule.name, "Another schedule");
 		return (
 			<FiringDialog
 				busy={busy}
@@ -203,58 +269,75 @@ export function StartFiringDialog({
 		);
 	}
 
-	let description: ReactNode = "Checking the kiln…";
-	let notice: ReactNode = null;
-	const ready = state !== undefined && typeof state.temperature === "number";
-	if (isError && isFetchedAfterMount) {
-		description = "The kiln must be reachable to start a firing.";
-		notice = (
-			<Alert variant="destructive">
-				<WifiOff aria-hidden />
-				<AlertTitle>Could not reach the kiln.</AlertTitle>
-				<AlertDescription>Retrying automatically.</AlertDescription>
-			</Alert>
-		);
-	} else if (state && !ready) {
-		description =
-			"The kiln has no temperature reading yet, so it can't start a firing.";
-	} else if (ready) {
-		const from = Math.round(state.temperature as number);
-		const steps = schedule.schedule.length;
-		const duration = schedulePlot(schedule.schedule, from).durationSeconds;
-		// From the latest reading, so the finish moves on with each poll.
-		const now = dataUpdatedAt / 1000;
-		const finish = new Date((now + duration) * 1000);
-		description = (
-			<>
-				The kiln turns its heater on and fires from about {from} °C through{" "}
-				{steps === 1 ? "1 step" : `${steps} steps`}, taking about{" "}
-				{formatDuration(duration)}. Estimated finish:{" "}
-				<time dateTime={finish.toISOString()}>
-					{localTimeFormatter(now, duration).full(duration)}
-				</time>
-				.
-			</>
+	if (state?.recovery) {
+		const interrupted = firingName(state.recovery.schedule.name, "A firing");
+		return (
+			<FiringDialog
+				busy={busy}
+				description={
+					<>
+						{interrupted} was interrupted by a reset and is awaiting review.
+						Resume or discard it on Status before starting {name}.
+					</>
+				}
+				errors={errors}
+				identity={firingIdentity(state)}
+				onClose={onClose}
+				title="An interrupted firing is awaiting review"
+			>
+				{footer(
+					<Link className={buttonVariants({ className: touch })} to="/status">
+						Review on Status
+					</Link>,
+					"Close"
+				)}
+			</FiringDialog>
 		);
 	}
+
+	const unreachable = isError && isFetchedAfterMount;
+	const ready = typeof state?.temperature === "number";
 	return (
 		<FiringDialog
 			busy={busy}
-			description={description}
+			description={startDescription(
+				schedule,
+				unreachable,
+				dataUpdatedAt / 1000,
+				state
+			)}
 			errors={errors}
 			identity={state && firingIdentity(state)}
 			onClose={onClose}
+			stop={stop}
 			title={<>Start {name}?</>}
 		>
-			{notice}
+			{unreachable ? (
+				<Alert variant="destructive">
+					<WifiOff aria-hidden />
+					<AlertTitle>Could not reach the kiln.</AlertTitle>
+					<AlertDescription>Retrying automatically.</AlertDescription>
+				</Alert>
+			) : null}
 			{footer(
-				<Button
-					className={touch}
-					disabled={busy || !ready}
-					onClick={confirmStart}
-				>
-					{start.isPending ? "Starting…" : "Start firing"}
-				</Button>
+				isEndFailed(start.error) || isEndFailed(stop.error) ? (
+					<Button
+						className={touch}
+						disabled={busy}
+						onClick={confirmStop}
+						variant="destructive"
+					>
+						{stop.isPending ? "Stopping…" : "Stop last firing"}
+					</Button>
+				) : (
+					<Button
+						className={touch}
+						disabled={busy || !ready}
+						onClick={confirmStart}
+					>
+						{start.isPending ? "Starting…" : "Start firing"}
+					</Button>
+				)
 			)}
 		</FiringDialog>
 	);
@@ -295,6 +378,7 @@ export function StopFiringDialog({
 			errors={<FiringError error={stop.error} kind="stop" />}
 			identity={state ? firingIdentity(state) : "unknown"}
 			onClose={onClose}
+			stop={stop}
 			title={name ? `Stop “${name}”?` : "Stop firing?"}
 		>
 			<AlertDialogFooter>
@@ -308,6 +392,184 @@ export function StopFiringDialog({
 					variant="destructive"
 				>
 					{stop.isPending ? "Stopping…" : "Stop firing"}
+				</Button>
+			</AlertDialogFooter>
+		</FiringDialog>
+	);
+}
+
+/** Why an interrupted firing can't be resumed, one sentence per reason. */
+export function RecoveryReasons({
+	id,
+	reasons,
+}: {
+	id?: string;
+	reasons: string[];
+}) {
+	return (
+		<Alert id={id}>
+			<CircleAlert aria-hidden />
+			<AlertTitle>This firing can't be resumed now.</AlertTitle>
+			<AlertDescription>
+				<ul className="list-disc ps-4">
+					{reasons.map((reason) => (
+						<li key={reason}>{describeRecoveryReason(reason)}</li>
+					))}
+				</ul>
+			</AlertDescription>
+		</Alert>
+	);
+}
+
+/**
+ * Confirms resuming an interrupted firing on Status. Sends the id of the
+ * firing the dialog opened with, and is spent if that firing changes.
+ */
+export function ResumeFiringDialog({
+	connected,
+	onClose,
+	onResumed,
+	state,
+}: {
+	/** Whether the latest request for the state succeeded. */
+	connected: boolean;
+	onClose: () => void;
+	/** After a confirmed resume, which removes the button focus returns to. */
+	onResumed: () => void;
+	state?: KilnState;
+}) {
+	const resume = useResumeFiring();
+	const [reviewed] = useState(state?.recovery);
+	const { mutate } = resume;
+	const confirm = useCallback(() => {
+		if (reviewed) {
+			mutate(reviewed.id, {
+				onSuccess: () => {
+					onClose();
+					onResumed();
+				},
+			});
+		}
+	}, [mutate, onClose, onResumed, reviewed]);
+	const recovery = state?.recovery;
+	const saved = reviewed?.checkpoint;
+	const target = saved ? reviewed?.schedule.steps[saved.step]?.[1] : undefined;
+	const checkpoint = target === undefined ? null : saved;
+	const name = reviewed?.schedule.name;
+	const count = reviewed?.schedule.steps.length ?? 0;
+	const ready = connected && recovery?.eligible === true && Boolean(checkpoint);
+	let notice: ReactNode = null;
+	if (recovery && !recovery.eligible) {
+		notice = <RecoveryReasons reasons={recovery.reasons} />;
+	} else if (!connected) {
+		notice = (
+			<Alert variant="destructive">
+				<WifiOff aria-hidden />
+				<AlertTitle>Could not reach the kiln.</AlertTitle>
+				<AlertDescription>
+					The kiln must be reachable to resume a firing. Retrying automatically.
+				</AlertDescription>
+			</Alert>
+		);
+	}
+	return (
+		<FiringDialog
+			busy={resume.isPending}
+			description={
+				checkpoint ? (
+					<>
+						The firing resumes at step {checkpoint.step + 1} of {count} and the
+						heater switches on.
+					</>
+				) : (
+					"The kiln has no record of where this firing stopped."
+				)
+			}
+			errors={<FiringError error={resume.error} kind="resume" />}
+			identity={state ? firingIdentity(state) : undefined}
+			onClose={onClose}
+			title={name ? `Resume “${name}”?` : "Resume firing?"}
+		>
+			{checkpoint ? (
+				<ul className="text-muted-foreground list-disc ps-4 text-sm">
+					{checkpoint.phase === "hold" ? (
+						<li>
+							The kiln returns to the hold's target of {target} °C at the step's
+							ramp rate, then holds for the{" "}
+							{formatDuration(checkpoint.hold_remaining)} that were left. Time
+							the kiln was off doesn't count towards the hold.
+						</li>
+					) : (
+						<li>
+							The ramp restarts from the kiln's current temperature, at the
+							step's rate.
+						</li>
+					)}
+					<li>The steps after it run as planned.</li>
+				</ul>
+			) : null}
+			{notice}
+			<AlertDialogFooter>
+				<AlertDialogCancel className={touch} disabled={resume.isPending}>
+					Don't resume
+				</AlertDialogCancel>
+				<Button
+					className={touch}
+					disabled={resume.isPending || !ready}
+					onClick={confirm}
+				>
+					{resume.isPending ? "Resuming…" : "Resume firing"}
+				</Button>
+			</AlertDialogFooter>
+		</FiringDialog>
+	);
+}
+
+/** Confirms discarding an interrupted firing on Status. */
+export function DiscardFiringDialog({
+	onClose,
+	onDiscarded,
+	state,
+}: {
+	onClose: () => void;
+	/** After a confirmed discard, which removes the button focus returns to. */
+	onDiscarded: () => void;
+	state?: KilnState;
+}) {
+	const discard = useDiscardFiring();
+	const [reviewed] = useState(state?.recovery);
+	const { mutate } = discard;
+	const confirm = useCallback(
+		() =>
+			mutate(undefined, {
+				onSuccess: () => {
+					onClose();
+					onDiscarded();
+				},
+			}),
+		[mutate, onClose, onDiscarded]
+	);
+	const name = reviewed?.schedule.name;
+	return (
+		<FiringDialog
+			busy={discard.isPending}
+			description="The kiln forgets this firing, so it can't be resumed. The heater stays off."
+			errors={<FiringError error={discard.error} kind="discard" />}
+			identity={state ? firingIdentity(state) : undefined}
+			onClose={onClose}
+			title={name ? `Discard “${name}”?` : "Discard the interrupted firing?"}
+		>
+			<AlertDialogFooter>
+				<AlertDialogCancel className={touch} disabled={discard.isPending}>
+					Keep for review
+				</AlertDialogCancel>
+				<Button
+					className={touch}
+					disabled={discard.isPending}
+					onClick={confirm}
+					variant="destructive"
+				>
+					{discard.isPending ? "Discarding…" : "Discard firing"}
 				</Button>
 			</AlertDialogFooter>
 		</FiringDialog>

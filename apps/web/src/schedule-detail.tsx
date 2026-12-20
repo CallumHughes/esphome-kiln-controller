@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, Copy, Flame, SearchX, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { arrival, useArrival } from "@/lib/arrival";
-import { kilnStateKey, usePreviewTemperature } from "@/lib/kiln-state";
+import { kilnStateKey, usePageReading } from "@/lib/kiln-state";
 import {
 	LIBRARY_LIMITS,
 	LIBRARY_REASONS,
@@ -119,6 +119,7 @@ function StaleAlert({
 }
 
 const START_HINT = "start-firing-hint";
+const INTERRUPTED_HINT = "interrupted-firing-hint";
 
 /**
  * Starts the saved revision, never the draft, so saving and starting stay
@@ -126,10 +127,12 @@ const START_HINT = "start-firing-hint";
  */
 function StartFiring({
 	dirty,
+	interrupted,
 	pending,
 	schedule,
 }: {
 	dirty: boolean;
+	interrupted: boolean;
 	pending: boolean;
 	schedule: SavedSchedule;
 }) {
@@ -149,9 +152,13 @@ function StartFiring({
 	return (
 		<>
 			<Button
-				aria-describedby={dirty ? START_HINT : undefined}
+				aria-describedby={
+					[dirty && START_HINT, interrupted && INTERRUPTED_HINT]
+						.filter(Boolean)
+						.join(" ") || undefined
+				}
 				className={`${touch} col-span-2`}
-				disabled={dirty || pending}
+				disabled={dirty || interrupted || pending}
 				onClick={open}
 			>
 				<Flame aria-hidden data-icon="inline-start" />
@@ -168,12 +175,36 @@ function StartFiring({
 	);
 }
 
-function StartHint({ dirty }: { dirty: boolean }) {
-	return dirty ? (
-		<p className="text-muted-foreground -mt-4 text-sm" id={START_HINT}>
-			Save or discard your changes to start this schedule.
-		</p>
-	) : null;
+function StartHint({
+	dirty,
+	interrupted,
+}: {
+	dirty: boolean;
+	interrupted: boolean;
+}) {
+	return (
+		<>
+			{interrupted ? (
+				<Alert id={INTERRUPTED_HINT}>
+					<CircleAlert aria-hidden />
+					<AlertTitle>An interrupted firing is awaiting review.</AlertTitle>
+					<AlertDescription>
+						<p>
+							Resume or discard it before starting another firing.{" "}
+							<Link className="underline underline-offset-3" to="/status">
+								Review it on Status
+							</Link>
+						</p>
+					</AlertDescription>
+				</Alert>
+			) : null}
+			{dirty ? (
+				<p className="text-muted-foreground -mt-4 text-sm" id={START_HINT}>
+					Save or discard your changes to start this schedule.
+				</p>
+			) : null}
+		</>
+	);
 }
 
 export function ScheduleDetail() {
@@ -183,7 +214,9 @@ export function ScheduleDetail() {
 
 /** A saved schedule, shown as the form that edits it. */
 function SchedulePage({ id }: { id: string }) {
-	const startTemperature = usePreviewTemperature();
+	// An interrupted firing must be resumed or discarded before another starts.
+	const { interrupted, previewTemperature: startTemperature } =
+		usePageReading();
 	const navigate = useNavigate();
 	const arrivedSaved = useArrival("saved");
 	const { data, error, isError, isFetching, refetch } = useSavedSchedule(id);
@@ -312,7 +345,12 @@ function SchedulePage({ id }: { id: string }) {
 			{base ? (
 				<>
 					<div className="grid grid-cols-2 gap-2 sm:flex">
-						<StartFiring dirty={dirty} pending={pending} schedule={base} />
+						<StartFiring
+							dirty={dirty}
+							interrupted={interrupted}
+							pending={pending}
+							schedule={base}
+						/>
 						<div className="col-span-2 grid grid-cols-2 gap-2 sm:ml-auto sm:flex">
 							<ActionButton
 								action="duplicate"
@@ -332,7 +370,7 @@ function SchedulePage({ id }: { id: string }) {
 							</ActionButton>
 						</div>
 					</div>
-					<StartHint dirty={dirty} />
+					<StartHint dirty={dirty} interrupted={interrupted} />
 					<ScheduleEditor
 						alert={
 							isStale(update.error) ? (

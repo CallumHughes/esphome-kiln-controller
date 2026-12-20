@@ -3,8 +3,11 @@ import {
 	Crosshair,
 	Info,
 	Layers,
+	Play,
+	PowerOff,
 	Square,
 	Thermometer,
+	Trash2,
 	WifiOff,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -22,12 +25,18 @@ import { useArrival } from "@/lib/arrival";
 import { firingIdentity, isPlannable, useKilnState } from "@/lib/kiln-state";
 import type { Sample } from "@/lib/measured-trace";
 import { useMeasuredTrace } from "@/lib/measured-trace";
+import { describeCheckpoint, describeResetReason } from "@/lib/recovery";
 import {
 	formatDuration,
 	remainingSeconds,
 	schedulePlot,
 } from "@/lib/schedule-plot";
-import { StopFiringDialog } from "./firing-dialogs";
+import {
+	DiscardFiringDialog,
+	RecoveryReasons,
+	ResumeFiringDialog,
+	StopFiringDialog,
+} from "./firing-dialogs";
 import { touch } from "./schedule-dialogs";
 import { ScheduleProfile } from "./schedule-profile";
 
@@ -190,6 +199,136 @@ function FiringPlan({
 	);
 }
 
+function StepList({
+	current,
+	steps,
+}: {
+	current?: number;
+	steps: KilnState["schedule"]["steps"];
+}) {
+	return (
+		<ol aria-label="Schedule steps" className="divide-y border-t">
+			{steps.map(([ramp, target, hold], index) => (
+				<li
+					aria-current={index === current ? "step" : undefined}
+					className="aria-[current=step]:bg-muted grid grid-cols-2 gap-2 p-3 tabular-nums aria-[current=step]:font-semibold sm:grid-cols-4"
+					// biome-ignore lint/suspicious/noArrayIndexKey: The step number identifies a fixed position in a read-only firing.
+					key={index}
+				>
+					<span>Step {index + 1}</span>
+					<span>{ramp} °C/h</span>
+					<span>Target {target} °C</span>
+					<span>Hold {hold} min</span>
+				</li>
+			))}
+		</ol>
+	);
+}
+
+function degrees(value: number) {
+	return `${value.toFixed(1)} °C`;
+}
+
+/**
+ * A firing a reset interrupted, kept with the heater off for the user to
+ * resume or discard (#55). Shown in place of "No schedule running".
+ */
+function InterruptedFiring({
+	connected,
+	onDiscard,
+	onResume,
+	state,
+}: {
+	connected: boolean;
+	onDiscard: () => void;
+	onResume: () => void;
+	state: KilnState & { recovery: NonNullable<KilnState["recovery"]> };
+}) {
+	const { recovery, temperature } = state;
+	const { checkpoint, offline_seconds, schedule, started_at } = recovery;
+	const reasons = useId();
+	const rows: [string, string][] = [
+		["Stopped at", describeCheckpoint(recovery)],
+		[
+			"Temperature at the checkpoint",
+			checkpoint ? degrees(checkpoint.temperature) : "Unknown",
+		],
+		[
+			"Temperature now",
+			temperature === null ? "Sensor not ready" : degrees(temperature),
+		],
+		[
+			"Offline for",
+			offline_seconds === null ? "Unknown" : formatDuration(offline_seconds),
+		],
+		["Why it stopped", describeResetReason(recovery.reset_reason)],
+	];
+	return (
+		<Card className="min-w-0">
+			<CardHeader>
+				<CardTitle>
+					<h2 className="flex items-center gap-2">
+						<PowerOff aria-hidden size={20} />
+						Interrupted firing
+					</h2>
+				</CardTitle>
+				<CardAction>
+					<Badge variant="secondary">Heater off</Badge>
+				</CardAction>
+			</CardHeader>
+			<CardContent className="grid gap-4">
+				<div className="grid gap-1">
+					<h3 className="text-2xl font-semibold wrap-anywhere">
+						{schedule.name || "Unnamed schedule"}
+					</h3>
+					<p className="text-muted-foreground text-sm">
+						The kiln restarted during this firing
+						{started_at > 0 ? (
+							<>
+								{" "}
+								(started{" "}
+								<time dateTime={new Date(started_at * 1000).toISOString()}>
+									{new Date(started_at * 1000).toLocaleString()}
+								</time>
+								)
+							</>
+						) : null}
+						. The heater stays off until you resume or discard it.
+					</p>
+				</div>
+				<dl className="grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
+					{rows.map(([term, detail]) => (
+						<div className="contents" key={term}>
+							<dt className="text-muted-foreground">{term}</dt>
+							<dd className="tabular-nums">{detail}</dd>
+						</div>
+					))}
+				</dl>
+				{recovery.eligible ? null : (
+					<RecoveryReasons id={reasons} reasons={recovery.reasons} />
+				)}
+				<div className="grid grid-cols-2 gap-2 sm:flex">
+					<Button
+						aria-describedby={recovery.eligible ? undefined : reasons}
+						className={touch}
+						disabled={!(connected && recovery.eligible)}
+						onClick={onResume}
+					>
+						<Play aria-hidden data-icon="inline-start" />
+						Resume firing
+					</Button>
+					{/* Stays enabled while disconnected, like Stop firing. */}
+					<Button className={touch} onClick={onDiscard} variant="outline">
+						<Trash2 aria-hidden data-icon="inline-start" />
+						Discard
+					</Button>
+				</div>
+				<StepList current={checkpoint?.step} steps={schedule.steps} />
+			</CardContent>
+		</Card>
+	);
+}
+
 type Connection = "connecting" | "reconnecting" | "connected" | "disconnected";
 
 const CONNECTION_LABELS: Record<Connection, string> = {
@@ -311,21 +450,7 @@ function Firing({
 								values outside the limits it knows.
 							</p>
 						)}
-						<ol aria-label="Schedule steps" className="divide-y border-t">
-							{state.schedule.steps.map(([ramp, target, hold], index) => (
-								<li
-									aria-current={index === state.step ? "step" : undefined}
-									className="aria-[current=step]:bg-muted grid grid-cols-2 gap-2 p-3 tabular-nums aria-[current=step]:font-semibold sm:grid-cols-4"
-									// biome-ignore lint/suspicious/noArrayIndexKey: The step number identifies a fixed position in a read-only firing.
-									key={index}
-								>
-									<span>Step {index + 1}</span>
-									<span>{ramp} °C/h</span>
-									<span>Target {target} °C</span>
-									<span>Hold {hold} min</span>
-								</li>
-							))}
-						</ol>
+						<StepList current={state.step} steps={state.schedule.steps} />
 					</>
 				) : null}
 			</CardContent>
@@ -333,7 +458,9 @@ function Firing({
 	);
 }
 
-export function Status() {
+type Confirm = "stop" | "resume" | "discard";
+
+function useStatusReading() {
 	const { data, dataUpdatedAt, isSuccess, isFetchedAfterMount, isStale } =
 		useKilnState();
 	const state = data?.state;
@@ -343,18 +470,53 @@ export function Status() {
 	// say nothing certain about the kiln now: until a request made since this
 	// page mounted answers, they're shown as last known and never as
 	// "Disconnected".
-	const confirmed = isSuccess ? !isStale : isFetchedAfterMount;
+	const connected = isSuccess && !isStale && !data?.resumed;
+	const confirmed = isSuccess ? connected : isFetchedAfterMount;
 	// A retry without a reading goes back to pending until the kiln responds,
 	// so test for a successful reading rather than an error.
 	const disconnected = isFetchedAfterMount && !isSuccess;
 	// An old idle reading can predate an acknowledged start. Keep Stop
 	// available until a successful poll actually confirms the kiln is idle.
-	const firing = state?.running || (confirmed && isSuccess) ? state : undefined;
-	const [stopping, setStopping] = useState(false);
-	const openStop = useCallback(() => setStopping(true), []);
-	const closeStop = useCallback(() => setStopping(false), []);
-	// Starting a firing on a schedule's page, or stopping it here, removes
-	// the button that had focus, so focus the page's heading instead.
+	// An interrupted firing stays on show while disconnected, with Discard,
+	// which also stops a firing. Resume marks the cached reading as obsolete.
+	const current = data?.resumed ? undefined : state;
+	const firing =
+		current?.running || current?.recovery || connected ? current : undefined;
+	let connection: Connection = "connected";
+	if (!confirmed) {
+		connection = state ? "reconnecting" : "connecting";
+	} else if (disconnected) {
+		connection = "disconnected";
+	}
+	return {
+		connected,
+		confirmed,
+		connection,
+		dataUpdatedAt,
+		disconnected,
+		firing,
+		state,
+	};
+}
+
+export function Status() {
+	const {
+		connected,
+		confirmed,
+		connection,
+		dataUpdatedAt,
+		disconnected,
+		firing,
+		state,
+	} = useStatusReading();
+	const [confirm, setConfirm] = useState<Confirm | null>(null);
+	const openStop = useCallback(() => setConfirm("stop"), []);
+	const openResume = useCallback(() => setConfirm("resume"), []);
+	const openDiscard = useCallback(() => setConfirm("discard"), []);
+	const closeConfirm = useCallback(() => setConfirm(null), []);
+	// Starting a firing on a schedule's page, or stopping, resuming or
+	// discarding it here, removes the button that had focus, so focus the
+	// page's heading instead.
 	const heading = useRef<HTMLHeadingElement>(null);
 	const focusHeading = useCallback(() => heading.current?.focus(), []);
 	const started = useArrival("started");
@@ -363,12 +525,7 @@ export function Status() {
 			focusHeading();
 		}
 	}, [focusHeading, started]);
-	let connection: Connection = "connected";
-	if (!confirmed) {
-		connection = state ? "reconnecting" : "connecting";
-	} else if (disconnected) {
-		connection = "disconnected";
-	}
+	const interrupted = firing && !firing.running ? firing.recovery : null;
 	return (
 		<>
 			<div className="flex items-center justify-between gap-2">
@@ -411,17 +568,41 @@ export function Status() {
 					value={state?.running ? state.target_temperature : undefined}
 				/>
 			</div>
-			<Firing
-				confirmed={confirmed}
-				connection={connection}
-				onStop={openStop}
-				state={firing}
-				updatedAt={dataUpdatedAt}
-			/>
-			{stopping ? (
+			{firing && interrupted ? (
+				<InterruptedFiring
+					connected={connected}
+					onDiscard={openDiscard}
+					onResume={openResume}
+					state={{ ...firing, recovery: interrupted }}
+				/>
+			) : (
+				<Firing
+					confirmed={confirmed}
+					connection={connection}
+					onStop={openStop}
+					state={firing}
+					updatedAt={dataUpdatedAt}
+				/>
+			)}
+			{confirm === "stop" ? (
 				<StopFiringDialog
-					onClose={closeStop}
+					onClose={closeConfirm}
 					onStopped={focusHeading}
+					state={firing}
+				/>
+			) : null}
+			{confirm === "resume" ? (
+				<ResumeFiringDialog
+					connected={connected}
+					onClose={closeConfirm}
+					onResumed={focusHeading}
+					state={firing}
+				/>
+			) : null}
+			{confirm === "discard" ? (
+				<DiscardFiringDialog
+					onClose={closeConfirm}
+					onDiscarded={focusHeading}
 					state={firing}
 				/>
 			) : null}

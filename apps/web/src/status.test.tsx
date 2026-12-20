@@ -394,8 +394,9 @@ test("keeps the live trace across polls only while viewing the same firing", asy
 	vi.useFakeTimers({ now: heating.started_at * 1000 + 60_000 });
 	let temperature: number | null = 300;
 	let startedAt = heating.started_at;
+	let { id } = heating;
 	const read = async () =>
-		Response.json({ ...heating, started_at: startedAt, temperature });
+		Response.json({ ...heating, id, started_at: startedAt, temperature });
 	const client = renderStatus(read, new QueryClient());
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	expect(measuredReading()).toContain("300 °C");
@@ -412,6 +413,8 @@ test("keeps the live trace across polls only while viewing the same firing", asy
 	temperature = 310;
 	await act(() => vi.advanceTimersByTimeAsync(5000));
 	expect(measuredReading()).toContain("310 °C");
+	// The next firing.
+	id += 1;
 	startedAt += 60;
 	temperature = null;
 	await act(() => vi.advanceTimersByTimeAsync(5000));
