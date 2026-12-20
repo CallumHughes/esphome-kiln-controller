@@ -1,7 +1,7 @@
 # apps/react-web
 
 React 19 + Vite SPA in development alongside Svelte. See [epic #34](https://github.com/CallumHughes/esphome-kiln-controller/issues/34).
-Svelte remains the deployed UI. Keep Pages pointed at `apps/web/dist` until cutover.
+Svelte remains the deployed UI at the Pages root until cutover. Pages also publishes this build under `react/`, so a device can opt in by pointing `css_url` and `js_url` there. Pushes to `main` that touch `apps/react-web` now deploy.
 
 - Use React Router's data router (`createHashRouter`, with `routes` exported from `src/app.tsx`) for `#/` (saved schedules), `#/new`, `#/schedules/:id` and `#/status`. A saved schedule's page is its edit form: there is no separate view or edit page, and renaming is editing the name (the list's menu keeps a Rename shortcut). Creating is at `#/new` because a saved schedule's id could be `new`. The data router is what lets the step editor use `useBlocker` to ask before leaving with unsaved edits. Tests render `routes` with `createMemoryRouter` (`src/test-kiln.tsx`). Use Tailwind v4 and shadcn/ui with the `@/` alias. Keep components in kebab-case files.
 - Use TanStack Query for device data and type-only imports from the shared contract. Poll while Status is mounted. Preserve readings, scroll and focus across polls. Keep the measured trace in memory only while viewing the firing. Leave temperature history to Home Assistant. Keep firing controls separate from schedule storage.
