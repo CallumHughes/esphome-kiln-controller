@@ -3,6 +3,7 @@ import type {
 	ScheduleStep,
 } from "@esphome-kiln-controller/contract";
 import {
+	act,
 	cleanup,
 	fireEvent,
 	screen,
@@ -74,9 +75,11 @@ test("creates a schedule with several steps and never starts a firing", async ()
 	press("Add step");
 	type("Step 3 Target (°C)", "1000");
 	press("Move step 3 up");
-	press("Save schedule");
+	await act(() => {
+		press("Save schedule");
+	});
 	expect(
-		await screen.findByRole("heading", { name: "Glaze", level: 1 })
+		screen.getByRole("heading", { name: "Glaze", level: 1 })
 	).toBeDefined();
 	expect(writes(kiln)).toEqual([
 		{
