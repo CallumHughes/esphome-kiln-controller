@@ -1,6 +1,10 @@
 {
 	"name": "simulator",
 	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./server": "./src/server.ts"
+	},
 	"main": "src/index.ts",
 	"scripts": {
 		"build": "tsdown",

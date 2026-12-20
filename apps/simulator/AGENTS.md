@@ -2,16 +2,17 @@
 
 A Hono (Node) app that plays the kiln: the `/kiln/*` API, driven by a TS port of the firmware's `ScheduleRunner` and a first-order thermal model. Root `pnpm dev` runs it on port 3000 next to `web`, whose Vite proxy points at it by default. Its log lines go to the console.
 
-| File                     | What                                                                                                                          |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `src/schedule-runner.ts` | Port of `firmware/components/kiln_api/schedule_runner.*`                                                                      |
-| `src/thermal-model.ts`   | Port of `ThermalModel` in `firmware/test/support/harness.h`                                                                   |
-| `src/firing-store.ts`    | `FiringStore` (`firing_store.*`) without the byte format: in memory, survives power cuts                                      |
-| `src/firing-recovery.ts` | Port of `check_recovery()` in `firing_recovery.cpp`                                                                           |
-| `src/kiln.ts`            | `SimulatedKiln`: what `KilnApi` does around the runner (pending-mode countdown, reset, logs, checkpoints, resume, power cuts) |
-| `src/app.ts`             | `createApp(kiln)`: the HTTP API and what ESPHome's `web_server_idf` does around it                                            |
-| `src/clock.ts`           | Runs the 1 s update loop at `SIM_SPEED` times real time                                                                       |
-| `src/index.ts`           | Entry: wires them up and serves                                                                                               |
+| File                     | What                                                                                                                              |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `src/schedule-runner.ts` | Port of `firmware/components/kiln_api/schedule_runner.*`                                                                          |
+| `src/thermal-model.ts`   | Port of `ThermalModel` in `firmware/test/support/harness.h`                                                                       |
+| `src/firing-store.ts`    | `FiringStore` (`firing_store.*`) without the byte format: in memory, survives power cuts                                          |
+| `src/firing-recovery.ts` | Port of `check_recovery()` in `firing_recovery.cpp`                                                                               |
+| `src/kiln.ts`            | `SimulatedKiln`: what `KilnApi` does around the runner (pending-mode countdown, reset, logs, checkpoints, resume, power cuts)     |
+| `src/app.ts`             | `createApp(kiln)`: the HTTP API and what ESPHome's `web_server_idf` does around it                                                |
+| `src/clock.ts`           | Runs the 1 s update loop at `SIM_SPEED` times real time                                                                           |
+| `src/server.ts`          | `startSimulator()`: wires them up and serves on a port. The e2e suite starts one per worker through the `simulator/server` export |
+| `src/index.ts`           | Entry: starts one from the env                                                                                                    |
 
 ## Keep it in step with the firmware
 

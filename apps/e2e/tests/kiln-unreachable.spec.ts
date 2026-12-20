@@ -3,6 +3,7 @@ import { expect, test } from "./fixtures";
 
 test("Status says when it can't reach the kiln and keeps retrying", async ({
 	page,
+	polls,
 	statusPage,
 }) => {
 	await statusPage.goto();
@@ -10,7 +11,7 @@ test("Status says when it can't reach the kiln and keeps retrying", async ({
 	await expect(page.getByText("Could not reach the kiln.")).toBeVisible();
 	await expect(page.getByText("Retrying automatically.")).toBeVisible();
 	// The next poll fails too, and the page still says so.
-	await page.waitForResponse("**/kiln/state", { timeout: 15_000 });
+	await polls.next();
 	await expect(page.getByRole("status")).toHaveText("Disconnected");
 });
 
