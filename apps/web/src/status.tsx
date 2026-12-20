@@ -717,23 +717,23 @@ export function Status() {
 			)}
 			{confirm === "stop" ? (
 				<StopFiringDialog
+					focusOnDone={heading}
 					onClose={closeConfirm}
-					onStopped={focusHeading}
 					state={firing}
 				/>
 			) : null}
 			{confirm === "resume" ? (
 				<ResumeFiringDialog
 					connected={connected}
+					focusOnDone={heading}
 					onClose={closeConfirm}
-					onResumed={focusHeading}
 					state={firing}
 				/>
 			) : null}
 			{confirm === "discard" ? (
 				<DiscardFiringDialog
+					focusOnDone={heading}
 					onClose={closeConfirm}
-					onDiscarded={focusHeading}
 					state={firing}
 				/>
 			) : null}

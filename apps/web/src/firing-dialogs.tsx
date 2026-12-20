@@ -3,8 +3,8 @@ import type {
 	ScheduleRequest,
 } from "@esphome-kiln-controller/contract";
 import { CircleAlert, WifiOff } from "lucide-react";
-import type { ReactNode } from "react";
-import { useCallback, useState } from "react";
+import type { ComponentProps, ReactNode, RefObject } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -54,6 +54,7 @@ function FiringDialog({
 	children,
 	description,
 	errors,
+	finalFocus,
 	identity,
 	onClose,
 	stop,
@@ -63,6 +64,7 @@ function FiringDialog({
 	children: ReactNode;
 	description: ReactNode;
 	errors: ReactNode;
+	finalFocus?: ComponentProps<typeof AlertDialogContent>["finalFocus"];
 	/** A stop can clear the running state before reporting a persistence failure. */
 	stop?: StopRequest;
 	identity: string | undefined;
@@ -85,7 +87,10 @@ function FiringDialog({
 	return (
 		// A request in flight can't be dismissed: its answer must be shown.
 		<AlertDialog onOpenChange={busy ? undefined : onOpenChange} open>
-			<AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+			<AlertDialogContent
+				className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+				finalFocus={finalFocus}
+			>
 				<AlertDialogHeader className="min-w-0">
 					<AlertDialogTitle className="wrap-anywhere">
 						{heading}
@@ -107,6 +112,24 @@ function FiringDialog({
 			</AlertDialogContent>
 		</AlertDialog>
 	);
+}
+
+/**
+ * Moves focus to `target` when a confirmed action closes the dialog, since the
+ * action removes the button focus would return to. The dialog's own close does
+ * it: focusing earlier, while the modal is still open, loses to its focus
+ * handling. Other closes return focus as usual.
+ */
+function useFocusOnDone(target: RefObject<HTMLElement | null>) {
+	const done = useRef<boolean>(false);
+	const finalFocus = useCallback(
+		() => (done.current ? target.current : true),
+		[target]
+	);
+	const markDone = useCallback(() => {
+		done.current = true;
+	}, []);
+	return { finalFocus, markDone };
 }
 
 function stepOf(state: KilnState) {
@@ -347,24 +370,25 @@ export function StartFiringDialog({
 export function StopFiringDialog({
 	state,
 	onClose,
-	onStopped,
+	focusOnDone,
 }: {
 	state?: KilnState;
 	onClose: () => void;
-	/** After a confirmed stop, which removes the Stop button focus returns to. */
-	onStopped: () => void;
+	/** Takes focus after a confirmed stop, which removes the button focus returns to. */
+	focusOnDone: RefObject<HTMLElement | null>;
 }) {
 	const stop = useCancelFiring();
 	const { mutate } = stop;
+	const { finalFocus, markDone } = useFocusOnDone(focusOnDone);
 	const confirm = useCallback(
 		() =>
 			mutate(undefined, {
 				onSuccess: () => {
+					markDone();
 					onClose();
-					onStopped();
 				},
 			}),
-		[mutate, onClose, onStopped]
+		[mutate, markDone, onClose]
 	);
 	const name = state?.schedule.name;
 	return (
@@ -376,6 +400,7 @@ export function StopFiringDialog({
 					: "The kiln's status is unknown. This stops any current firing and turns the heater off."
 			}
 			errors={<FiringError error={stop.error} kind="stop" />}
+			finalFocus={finalFocus}
 			identity={state ? firingIdentity(state) : "unknown"}
 			onClose={onClose}
 			stop={stop}
@@ -428,29 +453,30 @@ export function RecoveryReasons({
 export function ResumeFiringDialog({
 	connected,
 	onClose,
-	onResumed,
+	focusOnDone,
 	state,
 }: {
 	/** Whether the latest request for the state succeeded. */
 	connected: boolean;
 	onClose: () => void;
-	/** After a confirmed resume, which removes the button focus returns to. */
-	onResumed: () => void;
+	/** Takes focus after a confirmed resume, which removes the button focus returns to. */
+	focusOnDone: RefObject<HTMLElement | null>;
 	state?: KilnState;
 }) {
 	const resume = useResumeFiring();
 	const [reviewed] = useState(state?.recovery);
 	const { mutate } = resume;
+	const { finalFocus, markDone } = useFocusOnDone(focusOnDone);
 	const confirm = useCallback(() => {
 		if (reviewed) {
 			mutate(reviewed.id, {
 				onSuccess: () => {
+					markDone();
 					onClose();
-					onResumed();
 				},
 			});
 		}
-	}, [mutate, onClose, onResumed, reviewed]);
+	}, [mutate, markDone, onClose, reviewed]);
 	const recovery = state?.recovery;
 	const saved = reviewed?.checkpoint;
 	const target = saved ? reviewed?.schedule.steps[saved.step]?.[1] : undefined;
@@ -486,6 +512,7 @@ export function ResumeFiringDialog({
 				)
 			}
 			errors={<FiringError error={resume.error} kind="resume" />}
+			finalFocus={finalFocus}
 			identity={state ? firingIdentity(state) : undefined}
 			onClose={onClose}
 			title={name ? `Resume “${name}”?` : "Resume firing?"}
@@ -528,26 +555,27 @@ export function ResumeFiringDialog({
 /** Confirms discarding an interrupted firing on Status. */
 export function DiscardFiringDialog({
 	onClose,
-	onDiscarded,
+	focusOnDone,
 	state,
 }: {
 	onClose: () => void;
-	/** After a confirmed discard, which removes the button focus returns to. */
-	onDiscarded: () => void;
+	/** Takes focus after a confirmed discard, which removes the button focus returns to. */
+	focusOnDone: RefObject<HTMLElement | null>;
 	state?: KilnState;
 }) {
 	const discard = useDiscardFiring();
 	const [reviewed] = useState(state?.recovery);
 	const { mutate } = discard;
+	const { finalFocus, markDone } = useFocusOnDone(focusOnDone);
 	const confirm = useCallback(
 		() =>
 			mutate(undefined, {
 				onSuccess: () => {
+					markDone();
 					onClose();
-					onDiscarded();
 				},
 			}),
-		[mutate, onClose, onDiscarded]
+		[mutate, markDone, onClose]
 	);
 	const name = reviewed?.schedule.name;
 	return (
@@ -555,6 +583,7 @@ export function DiscardFiringDialog({
 			busy={discard.isPending}
 			description="The kiln forgets this firing, so it can't be resumed. The heater stays off."
 			errors={<FiringError error={discard.error} kind="discard" />}
+			finalFocus={finalFocus}
 			identity={state ? firingIdentity(state) : undefined}
 			onClose={onClose}
 			title={name ? `Discard “${name}”?` : "Discard the interrupted firing?"}
