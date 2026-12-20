@@ -19,7 +19,7 @@ How strict the contract is compared with the firmware, and why. Change one only 
    - a schedule value that isn't a whole number, with that value's range reason, as `boundedInt` does. `100.0` and `1e2` are whole numbers and accepted on both sides.
 
    It checks `name` before `schedule`, matching the order of zod's issues. The `schedule-error/name-*`, `*-fraction`, `hold-string`, `hold-null` and `target-boolean` fixtures, and `schedule-request/whole-number-floats`, pin this down.
-4. **`target_temperature` is not nullable.** The firmware sets it only to 0 (reset) or to a reading it has checked is not NaN (start). At boot, ESPHome's PID climate (2026.12.1) either restores the saved setpoint through a `ClimateCall`, which drops a NaN target, or uses `default_target_temperature`, which the config requires. Confirmed on a real kiln on 2026-12-20: right after a power cycle, before any schedule ran, `/kiln/state` had `"target_temperature":0`. If a real device ever sends `null` here, make it `z.number().nullable()` like `temperature`.
+4. **`target_temperature` is not nullable.** The firmware sets it only to 0 (reset) or to a reading it has checked is not NaN (start). At boot, ESPHome's PID climate (2026.12.1) either restores the saved setpoint through a `ClimateCall`, which drops a NaN target, or uses `default_target_temperature`, which the config requires. Confirmed on a real kiln: it was `0` right after a power cycle ([log](../../docs/device-tests/2026-12-20-boot-target-temperature.md)). If a real device ever sends `null` here, make it `z.number().nullable()` like `temperature`.
 
 ## Checks
 
