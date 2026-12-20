@@ -4,7 +4,6 @@ import { useId } from "react";
 import { STEP_LIMITS } from "./schedule-library";
 
 export interface Reading {
-	etag: string | null;
 	openingExpiresAt: number;
 	/** The temperature is still useful, but the recovery has been resumed. */
 	resumed?: boolean;
@@ -191,21 +190,14 @@ export function isPlannable({
 	);
 }
 
-async function readState(
-	signal: AbortSignal,
-	previous?: Reading
-): Promise<Reading> {
-	// Count the whole round trip against the advisory. A slow response or a
-	// cached 304 must never extend the life of a sensor publication.
+async function readState(signal: AbortSignal): Promise<Reading> {
+	// Count the whole round trip against the advisory. A slow response must
+	// never extend the life of a sensor publication.
 	const requestedAt = Date.now();
 	const response = await fetch(`${import.meta.env.VITE_KILN_URL}kiln/state`, {
 		cache: "no-store",
-		headers: previous?.etag ? { "If-None-Match": previous.etag } : {},
 		signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
 	});
-	if (response.status === 304 && previous) {
-		return previous;
-	}
 	if (!response.ok) {
 		throw new Error(`Kiln returned HTTP ${response.status}`);
 	}
@@ -215,7 +207,6 @@ async function readState(
 	}
 	return {
 		state: { ...state, id: state.id ?? 0, recovery: state.recovery ?? null },
-		etag: response.headers.get("ETag"),
 		openingExpiresAt: requestedAt + (state.opening?.valid_for_ms ?? 0),
 	};
 }
@@ -247,8 +238,7 @@ export function useKilnState({
 } = {}) {
 	return useQuery({
 		queryKey: kilnStateKey,
-		queryFn: ({ client, queryKey, signal }) =>
-			readState(signal, client.getQueryData<Reading>(queryKey)),
+		queryFn: ({ signal }) => readState(signal),
 		retry: false,
 		refetchInterval: POLL_INTERVAL,
 		refetchOnMount,

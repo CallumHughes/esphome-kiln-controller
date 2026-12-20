@@ -52,8 +52,8 @@ test.each([
 test("keeps the last reading across unchanged and failed requests, then recovers", async () => {
 	const read = vi
 		.fn<typeof fetch>()
-		.mockResolvedValueOnce(Response.json(heating, { headers: { ETag: '"1"' } }))
-		.mockResolvedValueOnce(new Response(null, { status: 304 }))
+		.mockResolvedValueOnce(Response.json(heating))
+		.mockResolvedValueOnce(Response.json(heating))
 		.mockResolvedValueOnce(new Response(null, { status: 500 }))
 		.mockResolvedValueOnce(Response.json({}))
 		.mockResolvedValueOnce(Response.json(idle));
@@ -63,10 +63,7 @@ test("keeps the last reading across unchanged and failed requests, then recovers
 	expect(screen.getByText("312.5")).toBeDefined();
 	expect(screen.getByText("318.8")).toBeDefined();
 	await act(() => client.refetchQueries());
-	expect(read).toHaveBeenLastCalledWith(
-		"/kiln/state",
-		expect.objectContaining({ headers: { "If-None-Match": '"1"' } })
-	);
+	expect(read).toHaveBeenCalledTimes(2);
 	expect(screen.getByText("Connected")).toBeDefined();
 	await act(() => client.refetchQueries());
 	expect((await screen.findByRole("alert")).textContent).toContain(
@@ -237,19 +234,15 @@ test("retains the active hold when the sensor is unavailable", async () => {
 	).toContain("Step 2");
 });
 
-test("advances through the estimate on a 304 and clears overtime on completion", async () => {
+test("advances through the estimate on an unchanged reading and clears overtime on completion", async () => {
 	const eta = (cooling.started_at + 45_555) * 1000;
 	vi.useFakeTimers({ now: eta - 5000 });
+	// In the final hold, so no ramp is left to push the finish back.
+	const finalHold = { ...cooling, target_temperature: 700 };
 	const read = vi
 		.fn<typeof fetch>()
-		// In the final hold, so no ramp is left to push the finish back.
-		.mockResolvedValueOnce(
-			Response.json(
-				{ ...cooling, target_temperature: 700 },
-				{ headers: { ETag: '"1"' } }
-			)
-		)
-		.mockResolvedValueOnce(new Response(null, { status: 304 }))
+		.mockResolvedValueOnce(Response.json(finalHold))
+		.mockResolvedValueOnce(Response.json(finalHold))
 		.mockResolvedValueOnce(Response.json(finished))
 		.mockResolvedValueOnce(Response.json(idle));
 	renderStatus(read);
@@ -531,7 +524,12 @@ test("expires guidance from the request start while keeping the summary and conn
 					opening: { ...ready.opening, valid_for_ms: 500 },
 				});
 			})
-			.mockResolvedValueOnce(new Response(null, { status: 304 }))
+			.mockResolvedValueOnce(
+				Response.json({
+					...ready,
+					opening: { ...ready.opening, valid_for_ms: 50 },
+				})
+			)
 			.mockResolvedValueOnce(Response.json(ready))
 	);
 	await act(() => vi.advanceTimersByTimeAsync(400));

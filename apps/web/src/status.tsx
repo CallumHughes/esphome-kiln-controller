@@ -157,7 +157,7 @@ function FiringPlan({
 	const finished = step === schedule.steps.length;
 	const finish = new Date((started_at + duration) * 1000);
 	const timed = started_at > 0 && Number.isFinite(finish.getTime());
-	// A successful poll (including a 304) updates elapsed time. Failed
+	// A successful poll updates elapsed time. Failed
 	// requests leave both the reading and its timestamp unchanged. A cached
 	// reading from an earlier visit is too old to time the firing by.
 	const live = confirmed && !finished;
