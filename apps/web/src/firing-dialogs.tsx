@@ -44,6 +44,11 @@ function FiringError({ error, kind }: { error: unknown; kind: FiringAction }) {
 	);
 }
 
+type StopRequest = Pick<
+	ReturnType<typeof useCancelFiring>,
+	"isPending" | "error"
+>;
+
 function FiringDialog({
 	busy,
 	children,
@@ -51,23 +56,20 @@ function FiringDialog({
 	errors,
 	identity,
 	onClose,
-	retry = false,
+	stop,
 	title,
 }: {
 	busy: boolean;
 	children: ReactNode;
 	description: ReactNode;
 	errors: ReactNode;
-	/**
-	 * Keeps the actions after the firing changes. Only for a cancel the kiln
-	 * couldn't record, which must be retried and can't start anything.
-	 */
-	retry?: boolean;
+	/** A stop can clear the running state before reporting a persistence failure. */
+	stop?: StopRequest;
 	identity: string | undefined;
 	onClose: () => void;
 	title: ReactNode;
 }) {
-	const changed = useFiringChanged(identity) && !retry;
+	const changed = useFiringChanged(identity, stop);
 	const heading = changed ? "The firing has changed" : title;
 	const message = changed
 		? "Close this dialog and check the current firing before continuing."
@@ -114,14 +116,41 @@ function stepOf(state: KilnState) {
 		: `step ${state.step + 1} of ${count}`;
 }
 
+const stopping = Symbol("idle while stopping");
+
 // Bind the confirmation to its first reading. Failed polls don't establish
 // a change. Once invalidated, even an identical later firing needs a new dialog.
-function useFiringChanged(identity: string | undefined) {
-	const [original, setOriginal] = useState<string | null | undefined>(identity);
-	if (identity !== undefined && original !== null && identity !== original) {
-		setOriginal(original === undefined ? identity : null);
+function useFiringChanged(identity: string | undefined, stop?: StopRequest) {
+	const [original, setOriginal] = useState<
+		string | typeof stopping | null | undefined
+	>(identity);
+	if (original === null) {
+		return true;
 	}
-	return original === null;
+	// Idle can arrive before the cancel response. Hide actions until we
+	// know whether the stop needs a retry. Any subsequent firing spends it.
+	if (original === stopping) {
+		if (identity !== undefined && identity !== "idle") {
+			setOriginal(null);
+		} else if (!stop?.isPending) {
+			setOriginal(isEndFailed(stop?.error) ? "idle" : null);
+		}
+		return true;
+	}
+	if (identity !== undefined && original !== identity) {
+		if (original === undefined) {
+			setOriginal(identity);
+		} else if (identity === "idle" && stop) {
+			setOriginal(stopping);
+		} else {
+			setOriginal(null);
+		}
+	}
+	return false;
+}
+
+function firingName(name: string, fallback: string) {
+	return name ? `“${name}”` : fallback;
 }
 
 /** What starting `schedule` would do, given the kiln's latest reading. */
@@ -154,49 +183,6 @@ function startDescription(
 			</time>
 			.
 		</>
-	);
-}
-
-/** The start dialog while an interrupted firing awaits review. */
-function InterruptedStart({
-	busy,
-	errors,
-	name,
-	onClose,
-	state,
-}: {
-	busy: boolean;
-	errors: ReactNode;
-	name: string;
-	onClose: () => void;
-	state: KilnState;
-}) {
-	const interrupted = state.recovery?.schedule.name
-		? `“${state.recovery.schedule.name}”`
-		: "A firing";
-	return (
-		<FiringDialog
-			busy={busy}
-			description={
-				<>
-					{interrupted} was interrupted by a reset and is awaiting review.
-					Resume or discard it on Status before starting {name}.
-				</>
-			}
-			errors={errors}
-			identity={firingIdentity(state)}
-			onClose={onClose}
-			title="An interrupted firing is awaiting review"
-		>
-			<AlertDialogFooter>
-				<AlertDialogCancel className={touch} disabled={busy}>
-					Close
-				</AlertDialogCancel>
-				<Link className={buttonVariants({ className: touch })} to="/status">
-					Review on Status
-				</Link>
-			</AlertDialogFooter>
-		</FiringDialog>
 	);
 }
 
@@ -252,9 +238,7 @@ export function StartFiringDialog({
 	);
 
 	if (state?.running) {
-		const running = state.schedule.name
-			? `“${state.schedule.name}”`
-			: "Another schedule";
+		const running = firingName(state.schedule.name, "Another schedule");
 		return (
 			<FiringDialog
 				busy={busy}
@@ -286,19 +270,33 @@ export function StartFiringDialog({
 	}
 
 	if (state?.recovery) {
+		const interrupted = firingName(state.recovery.schedule.name, "A firing");
 		return (
-			<InterruptedStart
+			<FiringDialog
 				busy={busy}
+				description={
+					<>
+						{interrupted} was interrupted by a reset and is awaiting review.
+						Resume or discard it on Status before starting {name}.
+					</>
+				}
 				errors={errors}
-				name={name}
+				identity={firingIdentity(state)}
 				onClose={onClose}
-				state={state}
-			/>
+				title="An interrupted firing is awaiting review"
+			>
+				{footer(
+					<Link className={buttonVariants({ className: touch })} to="/status">
+						Review on Status
+					</Link>,
+					"Close"
+				)}
+			</FiringDialog>
 		);
 	}
 
 	const unreachable = isError && isFetchedAfterMount;
-	const ready = state !== undefined && typeof state.temperature === "number";
+	const ready = typeof state?.temperature === "number";
 	return (
 		<FiringDialog
 			busy={busy}
@@ -311,6 +309,7 @@ export function StartFiringDialog({
 			errors={errors}
 			identity={state && firingIdentity(state)}
 			onClose={onClose}
+			stop={stop}
 			title={<>Start {name}?</>}
 		>
 			{unreachable ? (
@@ -379,7 +378,7 @@ export function StopFiringDialog({
 			errors={<FiringError error={stop.error} kind="stop" />}
 			identity={state ? firingIdentity(state) : "unknown"}
 			onClose={onClose}
-			retry={isEndFailed(stop.error)}
+			stop={stop}
 			title={name ? `Stop “${name}”?` : "Stop firing?"}
 		>
 			<AlertDialogFooter>
@@ -453,7 +452,9 @@ export function ResumeFiringDialog({
 		}
 	}, [mutate, onClose, onResumed, reviewed]);
 	const recovery = state?.recovery;
-	const checkpoint = reviewed?.checkpoint;
+	const saved = reviewed?.checkpoint;
+	const target = saved ? reviewed?.schedule.steps[saved.step]?.[1] : undefined;
+	const checkpoint = target === undefined ? null : saved;
 	const name = reviewed?.schedule.name;
 	const count = reviewed?.schedule.steps.length ?? 0;
 	const ready = connected && recovery?.eligible === true && Boolean(checkpoint);
@@ -493,9 +494,8 @@ export function ResumeFiringDialog({
 				<ul className="text-muted-foreground list-disc ps-4 text-sm">
 					{checkpoint.phase === "hold" ? (
 						<li>
-							The kiln climbs back to the hold's target of{" "}
-							{Math.round(checkpoint.target_temperature)} °C at the step's ramp
-							rate, then holds for the{" "}
+							The kiln returns to the hold's target of {target} °C at the step's
+							ramp rate, then holds for the{" "}
 							{formatDuration(checkpoint.hold_remaining)} that were left. Time
 							the kiln was off doesn't count towards the hold.
 						</li>
@@ -557,7 +557,6 @@ export function DiscardFiringDialog({
 			errors={<FiringError error={discard.error} kind="discard" />}
 			identity={state ? firingIdentity(state) : undefined}
 			onClose={onClose}
-			retry={isEndFailed(discard.error)}
 			title={name ? `Discard “${name}”?` : "Discard the interrupted firing?"}
 		>
 			<AlertDialogFooter>

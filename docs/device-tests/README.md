@@ -52,6 +52,9 @@ logged firing records its firmware commit, so this is still owed:
   short schedule with a hold after a cooling ramp. Interrupt the hold and
   resume below its target. Check that the kiln reheats at the step rate
   before counting down the remaining hold, then completes and switches off.
+  Check the resume dialog shows the scheduled hold target and that Stop
+  is available as soon as the kiln acknowledges the resume. Repeat the
+  short firing and use Stop after resuming to verify the heater turns off.
 
 Add an item whenever a merged change needs a firing. Remove it once a log
 covers it, and list that log below.

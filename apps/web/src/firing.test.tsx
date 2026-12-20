@@ -1,4 +1,5 @@
 import type { ScheduleStep } from "@esphome-kiln-controller/contract";
+import { ERROR_REASONS } from "@esphome-kiln-controller/contract";
 import {
 	act,
 	cleanup,
@@ -13,7 +14,7 @@ import idle from "../../../packages/contract/fixtures/state/idle.json";
 import recovery from "../../../packages/contract/fixtures/state/recovery-eligible-hold.json";
 import { kilnStateKey } from "./lib/kiln-state";
 import type { FakeKiln } from "./test-kiln";
-import { fakeKiln, renderApp } from "./test-kiln";
+import { error, fakeKiln, renderApp } from "./test-kiln";
 
 afterEach(() => {
 	cleanup();
@@ -673,4 +674,48 @@ test("a start refused until the last stop is recorded offers to stop it again", 
 	expect(cancels(kiln)).toHaveLength(1);
 	expect(starts(kiln)).toHaveLength(1);
 	expect(kiln.firing).toBeNull();
+});
+
+test("the start dialog retries a stop after the kiln has gone idle", async () => {
+	const kiln = fakeKiln([bisque]);
+	kiln.running = true;
+	kiln.endFailures = 1;
+	await openStart();
+	fireEvent.click(
+		await within(dialog()).findByRole("button", { name: "Stop firing" })
+	);
+	fireEvent.click(
+		await within(dialog()).findByRole("button", { name: "Stop last firing" })
+	);
+	await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+	expect(cancels(kiln)).toHaveLength(2);
+	expect(kiln.endPending).toBe(false);
+	expect(starts(kiln)).toEqual([]);
+});
+
+test("an idle poll before a failed stop only permits retry until another firing appears", async () => {
+	const kiln = fakeKiln();
+	kiln.running = true;
+	const { client } = renderApp("/status");
+	await screen.findByText("Step 1 of 3");
+	fireEvent.click(screen.getByRole("button", { name: "Stop firing" }));
+	await screen.findByRole("alertdialog");
+	const stop = Promise.withResolvers<Response>();
+	kiln.fetch.mockReturnValueOnce(stop.promise);
+	fireEvent.click(dialogButton("Stop firing"));
+	await screen.findByText("Stopping…");
+	kiln.running = false;
+	await act(() => client.refetchQueries());
+	await screen.findByText("The firing has changed");
+	stop.resolve(error(500, ERROR_REASONS.endFailed));
+	await within(dialog()).findByText("The heater is off", { exact: false });
+	expect(dialogButton("Stop firing").disabled).toBe(false);
+
+	// Even a return to the same id after idle needs a new confirmation.
+	kiln.running = true;
+	await act(() => client.refetchQueries());
+	await within(dialog()).findByText("The firing has changed");
+	expect(
+		within(dialog()).queryByRole("button", { name: "Stop firing" })
+	).toBeNull();
 });

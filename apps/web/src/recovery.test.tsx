@@ -214,7 +214,7 @@ test("resumes the reviewed firing after confirmation and focuses the heading", a
 });
 
 test("an acknowledged resume leaves Stop available even if every later poll fails", async () => {
-	const { kiln } = await showInterrupted(held);
+	const { kiln, router } = await showInterrupted(held);
 	fireEvent.click(button("Resume firing"));
 	await screen.findByRole("alertdialog");
 	kiln.fetch.mockImplementationOnce(() => {
@@ -225,7 +225,11 @@ test("an acknowledged resume leaves Stop available even if every later poll fail
 	});
 	fireEvent.click(dialogButton("Resume firing"));
 	expect(await screen.findByText("Firing status unknown")).toBeDefined();
-	expect(screen.getByText("Disconnected")).toBeDefined();
+	await screen.findByText("Disconnected");
+	await act(() => router.navigate("/"));
+	await act(() => router.navigate("/status"));
+	await screen.findByText("Disconnected");
+	expect(screen.queryByText("Heater off")).toBeNull();
 	expect(
 		screen.queryByRole("heading", { name: "Interrupted firing" })
 	).toBeNull();
@@ -440,7 +444,7 @@ test("a start refused because a firing awaits review says so", async () => {
 		kiln.recovery = held;
 	};
 	fireEvent.click(dialogButton("Start firing"));
-	// The dialog switches to the interrupted firing, so look in the new one.
+	await within(dialog()).findByText("The firing has changed");
 	expect(
 		await screen.findByText(
 			"An interrupted firing is awaiting review. Resume or discard it on Status before starting another."
@@ -466,3 +470,72 @@ test("a discard the kiln couldn't record keeps the firing and can be retried", a
 	expect(await screen.findByText("No schedule running")).toBeDefined();
 	expect(posts(kiln, "schedule/cancel")).toHaveLength(2);
 });
+
+test("Stop is available while the first poll after resume is still pending", async () => {
+	const { kiln } = await showInterrupted(held);
+	fireEvent.click(button("Resume firing"));
+	await screen.findByRole("alertdialog");
+	const poll = Promise.withResolvers<Response>();
+	kiln.fetch
+		.mockResolvedValueOnce(Response.json({ status: "ok" }))
+		.mockReturnValueOnce(poll.promise);
+	fireEvent.click(dialogButton("Resume firing"));
+	await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+	expect(kiln.fetch).toHaveBeenLastCalledWith("/kiln/state", expect.anything());
+	expect(button("Stop firing").disabled).toBe(false);
+	expect(screen.queryByText("Heater off")).toBeNull();
+	poll.reject(new Error("offline"));
+	await screen.findByText("Disconnected");
+});
+
+test("a second reset during the return ramp shows the scheduled hold target", async () => {
+	await showInterrupted(
+		recoveryOf({
+			...eligible,
+			recovery: {
+				...held,
+				checkpoint: { ...held.checkpoint, target_temperature: 900 },
+			},
+		})
+	);
+	fireEvent.click(button("Resume firing"));
+	const review = await screen.findByRole("alertdialog");
+	expect(review.textContent).toContain(
+		"returns to the hold's target of 1000 °C"
+	);
+});
+
+test("a failed discard cannot be retried against a new firing", async () => {
+	const { client, kiln } = await showInterrupted(held);
+	kiln.endFailures = 1;
+	fireEvent.click(button("Discard"));
+	await screen.findByRole("alertdialog");
+	fireEvent.click(dialogButton("Discard firing"));
+	await within(dialog()).findByText("Discard it again.", { exact: false });
+	kiln.recovery = null;
+	kiln.running = true;
+	await act(() => client.refetchQueries());
+	await within(dialog()).findByText("The firing has changed");
+	expect(
+		within(dialog()).queryByRole("button", { name: "Discard firing" })
+	).toBeNull();
+});
+
+test.each([true, false])(
+	"a start dialog that saw a recovery stays spent when running becomes %s",
+	async (running) => {
+		const kiln = fakeKiln([bisque]);
+		const { client } = renderApp("/schedules/1-1");
+		await screen.findByRole("heading", { name: "Bisque", level: 1 });
+		kiln.recovery = held;
+		fireEvent.click(button("Start firing"));
+		await screen.findByRole("alertdialog", {
+			name: "An interrupted firing is awaiting review",
+		});
+		kiln.recovery = null;
+		kiln.running = running;
+		await act(() => client.refetchQueries());
+		await within(dialog()).findByText("The firing has changed");
+		expect(dialogButton("Close").disabled).toBe(false);
+	}
+);
