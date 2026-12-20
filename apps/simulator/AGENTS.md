@@ -1,6 +1,6 @@
 # apps/simulator: kiln simulator (package `simulator`)
 
-A Hono (Node) app that plays the kiln: the `/kiln/*` API and the `/events` log stream, driven by a TS port of the firmware's `ScheduleRunner` and a first-order thermal model. Root `pnpm dev` runs it on port 3000 next to `react-web`, and `pnpm dev:svelte` next to `web`. Both UIs' Vite proxies point at it by default.
+A Hono (Node) app that plays the kiln: the `/kiln/*` API, driven by a TS port of the firmware's `ScheduleRunner` and a first-order thermal model. Root `pnpm dev` runs it on port 3000 next to `web`, whose Vite proxy points at it by default. Its log lines go to the console.
 
 | File                     | What                                                                                         |
 | ------------------------ | -------------------------------------------------------------------------------------------- |

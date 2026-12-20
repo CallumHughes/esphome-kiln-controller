@@ -1,6 +1,6 @@
 import { LIBRARY_ERRORS } from "@esphome-kiln-controller/contract";
 import type { Locator, Page } from "@playwright/test";
-import { expect, test } from "../fixtures";
+import { expect, test } from "./fixtures";
 
 // Runs on desktop and mobile Chromium. The scheduleLibrary fixture empties
 // the library before and after each test.

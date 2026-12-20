@@ -1,32 +1,10 @@
 {
-	"$schema": "../../node_modules/@biomejs/biome/configuration_schema.json",
+	"root": false,
 	"extends": [
 		"ultracite/biome/core",
 		"ultracite/biome/vitest",
-		"../../biome.json",
-		"ultracite/biome/svelte"
+		"ultracite/biome/react",
+		"../../biome.json"
 	],
-	"root": false,
-	// Preserve the existing exceptions for Svelte bindings and store assignments.
-	"overrides": [
-		{
-			"includes": ["**/*.svelte"],
-			"linter": {
-				"rules": {
-					"style": {
-						"useConst": "off",
-						"useImportType": "off",
-						"useTemplate": "off"
-					},
-					"correctness": {
-						"noUnusedVariables": "off",
-						"noSelfAssign": "off"
-					}
-				}
-			}
-		}
-	],
-	"files": {
-		"includes": ["!index.html"]
-	}
+	"css": { "parser": { "tailwindDirectives": true } }
 }

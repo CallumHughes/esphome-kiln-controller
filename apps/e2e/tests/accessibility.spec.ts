@@ -2,8 +2,8 @@ import AxeBuilder from "@axe-core/playwright";
 import type { ScheduleStep } from "@esphome-kiln-controller/contract";
 import { SavedSchedule } from "@esphome-kiln-controller/contract";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { SIMULATOR_URL } from "../../servers";
-import { expect, test as it, scheduleLibrary, test } from "../fixtures";
+import { SIMULATOR_URL } from "../servers";
+import { expect, test as it, scheduleLibrary, test } from "./fixtures";
 import { resetKiln } from "./reset-kiln";
 
 // Accessibility and phone layout of every page and dialog (#49). In each

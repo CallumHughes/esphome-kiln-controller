@@ -3,8 +3,8 @@ import {
 	LIBRARY_ERRORS,
 } from "@esphome-kiln-controller/contract";
 import type { APIRequestContext } from "@playwright/test";
-import { SIMULATOR_URL } from "../../servers";
-import { expect } from "../fixtures";
+import { SIMULATOR_URL } from "../servers";
+import { expect } from "./fixtures";
 
 export async function resetKiln({ request }: { request: APIRequestContext }) {
 	const cancelled = await request.post(`${SIMULATOR_URL}/kiln/schedule/cancel`);

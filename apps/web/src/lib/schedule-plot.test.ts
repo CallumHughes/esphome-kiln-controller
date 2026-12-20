@@ -1,6 +1,5 @@
 import type { ScheduleStep } from "@esphome-kiln-controller/contract";
 import { expect, test } from "vitest";
-import { schedulePlot as reference } from "../../../web/src/lib/schedule-plot";
 import {
 	elapsedTick,
 	formatDuration,
@@ -10,41 +9,79 @@ import {
 	timeTicks,
 } from "./schedule-plot";
 
-const cases: ScheduleStep[][] = [
-	[[100, 600, 0]],
-	[[150, 10, 30]],
+// Each schedule from 20 °C, with its plotted [seconds, °C] points and total
+// duration. A step that ends where it starts (zero-length ramp) adds no point.
+const cases: [ScheduleStep[], [number, number][], number][] = [
 	[
-		[160, 900, 60],
-		[300, 1200, 0],
-		[75, 650, 15],
+		[[100, 600, 0]],
+		[
+			[0, 20],
+			[20_880, 600],
+		],
+		20_880,
 	],
 	[
-		[50, 20, 0],
-		[80, 20, 30],
-		[40, 20, 0],
+		[[150, 10, 30]],
+		[
+			[0, 20],
+			[240, 10],
+			[2040, 10],
+		],
+		2040,
 	],
 	[
-		[9999, 21, 0],
-		[1, 1400, 43_200],
-		[7, 1, 1],
+		[
+			[160, 900, 60],
+			[300, 1200, 0],
+			[75, 650, 15],
+		],
+		[
+			[0, 20],
+			[19_800, 900],
+			[23_400, 900],
+			[27_000, 1200],
+			[53_400, 650],
+			[54_300, 650],
+		],
+		54_300,
+	],
+	[
+		[
+			[50, 20, 0],
+			[80, 20, 30],
+			[40, 20, 0],
+		],
+		[
+			[0, 20],
+			[1800, 20],
+		],
+		1800,
+	],
+	[
+		[
+			[9999, 21, 0],
+			[1, 1400, 43_200],
+			[7, 1, 1],
+		],
+		[
+			[0, 20],
+			[0.360_036_003_600_360_03, 21],
+			[4_964_400.360_036_003, 1400],
+			[7_556_400.360_036_003, 1400],
+			[8_275_886.074_321_718, 1],
+			[8_275_946.074_321_718, 1],
+		],
+		8_275_946.074_321_718,
 	],
 ];
 
-test("matches Svelte times and temperatures after combining coincident points", () => {
-	for (const steps of cases) {
-		const {
-			data: [times, temperatures],
-			durationSeconds,
-		} = reference(steps, 0, 20);
+test("plots ramp and hold endpoints, combining coincident points", () => {
+	for (const [steps, points, durationSeconds] of cases) {
 		const plot = schedulePlot(steps, 20);
 		expect(plot.durationSeconds).toBe(durationSeconds);
 		expect(
 			plot.points.map((point) => [point.seconds, point.temperature])
-		).toEqual(
-			times
-				.map((time, index) => [time, temperatures[index]])
-				.filter((_, index) => times[index] !== times[index - 1])
-		);
+		).toEqual(points);
 	}
 });
 

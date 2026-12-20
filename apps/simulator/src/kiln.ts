@@ -9,9 +9,6 @@ import { ThermalModel } from "./thermal-model";
 
 const f32 = Math.fround;
 
-// the firmware's log tag (kiln_api.h)
-export const LOG_TAG = "kiln_api_0.2.2";
-
 export type LogLevel = "E" | "W" | "I" | "D";
 export type LogListener = (level: LogLevel, message: string) => void;
 
@@ -167,7 +164,7 @@ export class SimulatedKiln {
 		this.stateEtag += 1;
 
 		// The device also logs the ramp and the hold countdown at debug level
-		// every tick. They're left out here: at SIM_SPEED they'd flood /events.
+		// every tick. They're left out here: at SIM_SPEED they'd flood the console.
 		if (event === Event.HOLD_STARTED) {
 			// the tick that starts a hold also counts its first second
 			const hold = this.runner.remainingHold + 1;

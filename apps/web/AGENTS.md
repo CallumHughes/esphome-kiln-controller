@@ -1,22 +1,15 @@
-# apps/web: kiln UI (package `web`)
+# apps/web (package `web`)
 
-The previous UI, no longer deployed. New UI work goes to `apps/react-web`.
+React 19 + Vite SPA: the deployed UI. It replaced the original Svelte UI (#52), whose code is in git history. See [epic #34](https://github.com/CallumHughes/esphome-kiln-controller/issues/34).
+Pages publishes this build at the site root, which devices load by default, and under `react/` for devices that opted in before the cutover. Pushes to `main` that touch `apps/web` deploy.
 
-Svelte 5 (runes) + Vite SPA with `svelte-spa-router` (hash routes: `#/` schedules, `#/status`), sveltestrap and uPlot. Saved schedules live in `localStorage`. The device's API state comes from polling `GET kiln/state`, and logs from the ESPHome `/events` SSE stream (`src/kiln-app.svelte`).
-
-## The build output is load-bearing
-
-- ESPHome's `web_server` builds its own page and loads exactly **`index.js` and `index.css` from the root of `dist/`**, by URL (`css_url` / `js_url`). Don't change the `build` / `rollupOptions` / `assetsDir` / `base` settings in `vite.config.ts`, don't add code splitting, and don't switch to SvelteKit. CI checks that both files exist.
-- API URLs are built from `import.meta.env.VITE_KILN_URL`:
-  - In production it's `/` (same origin as the device). `.env.production` is committed on purpose.
-  - In dev it's `/api/`, proxied by Vite to `KILN_DEVICE_URL`. `vite.config.ts` sets both for `vite dev`: `KILN_DEVICE_URL` defaults to the simulator (`apps/simulator`, port 3000), and `.env.local`, gitignored and not for reading, overrides it to point at a real kiln. Don't add a `.env.development`: Vite ranks it above `.env.local`.
-
-  `README.md` explains the precedence rules.
-
-## Checks
-
-- `pnpm --filter web dev` / `build` / `check-types` (svelte-check).
-- The Ultracite Svelte preset in `apps/web/biome.jsonc` enables Biome checks for scripts, markup and styles. The component overrides account for Svelte bindings and store reactivity.
-- `pnpm --filter web test` runs Vitest and Svelte Testing Library in jsdom with mocked network calls and contract fixtures. CI includes it via `pnpm -r --if-present test`.
-- `pnpm e2e:svelte` runs its Playwright suite.
-- To check a change by hand, run root `pnpm dev:svelte` and use the simulator. `pnpm --filter web build && pnpm --filter web preview` checks the production build; without a kiln, its Status page should show "Could not reach the kiln".
+- Use React Router's data router (`createHashRouter`, with `routes` exported from `src/app.tsx`) for `#/` (saved schedules), `#/new`, `#/schedules/:id` and `#/status`. A saved schedule's page is its edit form: there is no separate view or edit page, and renaming is editing the name (the list's menu keeps a Rename shortcut). Creating is at `#/new` because a saved schedule's id could be `new`. The data router is what lets the step editor use `useBlocker` to ask before leaving with unsaved edits. Tests render `routes` with `createMemoryRouter` (`src/test-kiln.tsx`). Use Tailwind v4 and shadcn/ui with the `@/` alias. Keep components in kebab-case files.
+- Use TanStack Query for device data and type-only imports from the shared contract. Poll while Status is mounted. Preserve readings, scroll and focus across polls. Keep the measured trace in memory only while viewing the firing. Leave temperature history to Home Assistant. Keep firing controls separate from schedule storage.
+- `src/lib/schedule-library.ts` wraps `/kiln/schedules` only, never `POST /kiln/schedule`. It doesn't poll. Writes send the revision the user saw, so a change made elsewhere comes back as a 409 and reloads rather than being overwritten. It copies the contract's limits and reasons to keep zod out of the bundle, and a test checks the copies match.
+- Firing controls live in `src/lib/firing.ts` and `src/firing-dialogs.tsx`, never in the library code. Start firing (schedule page only) sends the saved revision, so it's disabled while the form has edits, and it waits for a fresh idle reading before enabling. The device refuses a start while a schedule runs (409 `schedule already running`). The start dialog offers Stop firing and closes after a confirmed stop. Reopen it to start. A change in firing identity invalidates the confirmation.
+- Firing mutations use `networkMode: "always"` and never retry. Block navigation while pending and check for `{status: "ok"}` before reporting success. Stop firing on Status stays enabled while disconnected, even if the last reading was idle.
+- The step editor (`src/schedule-editor.tsx`) keeps a draft of raw text (`src/lib/step-draft.ts`), set once from the loaded revision, so failed saves never replace what the user typed. The schedule page swaps in a newer revision from a refetch only while there are no edits. Step inputs are `type="number"` (all values are whole numbers) with `min`, `max` and `step="1"`, so the arrow keys step within the limits. Scrolling over a focused one blurs it rather than changing its value. Enter moves to the next value and submits from the last one.
+- Accessibility (#49): make touch controls at least 44 px on phones (`touch` in `schedule-dialogs.tsx`, `size-11 sm:size-9` for icon buttons). When an action removes the control that had focus (create, duplicate, delete, start, stop), move focus to the next page's heading: `useArrival` in `src/lib/arrival.ts` passes this through router state. `tests/accessibility.spec.ts` in `apps/e2e` runs axe and checks targets and reflow at 320 px for every page and dialog. It skips colour contrast until the default shadcn theme is rebranded. Add new pages and dialogs to it.
+- ESPHome supplies `<esp-app>` and loads `index.js` and `index.css` by URL. Keep both at the output root, use relative asset paths, and avoid chunks, external fonts or other runtime assets.
+- Production API calls use the device origin. Development uses `/api/` and proxies to the simulator on port 3000 unless `KILN_DEVICE_URL` overrides it. Never read private env files.
+- Run `pnpm dev` from the root, or `pnpm dev:web` if the simulator is already running. Check with `pnpm check`, `pnpm --filter web check-types`, `pnpm --filter web test` and `pnpm e2e`.

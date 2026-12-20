@@ -7,7 +7,7 @@ import {
 	OkResponse,
 } from "@esphome-kiln-controller/contract";
 import { describe, expect, it } from "vitest";
-import { createApp, formatLogLine } from "../src/app";
+import { createApp } from "../src/app";
 import { SimulatedKiln } from "../src/kiln";
 import { Event } from "../src/schedule-runner";
 
@@ -331,46 +331,5 @@ describe("a firing through the simulator", () => {
 			kiln.tick();
 		}
 		expect(kiln.currentTemperature).toBeLessThan(hot);
-	});
-});
-
-describe("GET /events", () => {
-	it("streams log lines in ESPHome's format", async () => {
-		const { app, kiln } = setup();
-		const res = await app.request("/events");
-		expect(res.headers.get("Content-Type")).toContain("text/event-stream");
-		const decoder = new TextDecoder();
-		const line = formatLogLine("I", "Starting schedule quick, heating kiln");
-		const next = formatLogLine("D", "next message");
-		let text = "";
-		let sent = false;
-		for await (const chunk of res.body as ReadableStream<Uint8Array>) {
-			text += decoder.decode(chunk, { stream: true });
-			if (!sent && text.includes("event: ping")) {
-				sent = true;
-				kiln.log("I", "Starting schedule quick, heating kiln");
-				kiln.log("D", "next message");
-			}
-			if (text.includes(`${next}\n\n`)) {
-				break;
-			}
-		}
-		expect(text).toContain("event: ping");
-		expect(text).toContain(
-			`event: log\ndata: ${line}\n\nevent: log\ndata: ${next}\n\n`
-		);
-	});
-
-	it("formats lines the way kiln-app.svelte splits them", () => {
-		// kiln-app.svelte's parsing, from apps/web/src/kiln-app.svelte
-		const d = formatLogLine("W", "Hold time remaining: 0h 1m 0s");
-		const parts = d.slice(10, d.length - 4).split(":");
-		const tag = parts.slice(0, 2).join(":");
-		expect(d.slice(0, 7)).toBe("\x1b[0;33m");
-		expect(d.slice(7, 10)).toBe("[W]");
-		expect(tag).toBe("[kiln_api_0.2.2:0]");
-		expect(d.slice(12 + tag.length, d.length - 4)).toBe(
-			"Hold time remaining: 0h 1m 0s"
-		);
 	});
 });
