@@ -7,7 +7,6 @@ import heating from "../../../packages/contract/fixtures/state/heating-ramp.json
 import cooling from "../../../packages/contract/fixtures/state/last-cooling.json" with {
 	type: "json",
 };
-import { SIMULATOR_URL } from "../servers";
 import { expect, test as it, test } from "./fixtures";
 import { resetKiln } from "./reset-kiln";
 
@@ -100,6 +99,7 @@ test("highlights the active step in both system colour schemes", async ({
 
 test("runs on a device page with only the two external assets and preserves scroll across polls", async ({
 	page,
+	polls,
 }) => {
 	const device = "http://kiln.test";
 	const assets = "https://pages.test/esphome-kiln-controller";
@@ -150,9 +150,8 @@ test("runs on a device page with only the two external assets and preserves scro
 	const scroll = await page.evaluate(() => window.scrollY);
 	expect(scroll).toBeGreaterThan(0);
 	temperature = 325;
-	await expect(page.getByText("325.0", { exact: true })).toBeVisible({
-		timeout: 12_000,
-	});
+	await polls.next();
+	await expect(page.getByText("325.0", { exact: true })).toBeVisible();
 	expect(await page.evaluate(() => window.scrollY)).toBe(scroll);
 	expect(
 		await page.evaluate(
@@ -171,9 +170,10 @@ test.describe("active simulator firing", () => {
 	it("inspects the planned curve across live updates", async ({
 		request,
 		page,
+		polls,
 		statusPage,
 	}) => {
-		const response = await request.post(`${SIMULATOR_URL}/kiln/schedule`, {
+		const response = await request.post("/kiln/schedule", {
 			data: bisque,
 		});
 		expect(response.ok()).toBe(true);
@@ -188,7 +188,9 @@ test.describe("active simulator firing", () => {
 		await expect(chart).toHaveAttribute("aria-valuetext", LAST_ENDPOINT);
 		const elapsed = page.getByText("Elapsed ·");
 		const initial = await elapsed.innerText();
-		await expect(elapsed).not.toHaveText(initial, { timeout: 12_000 });
+		await polls.until((expectSoon) =>
+			expectSoon(elapsed).not.toHaveText(initial)
+		);
 		await expect(chart).toBeFocused();
 		await expect(chart).toHaveAttribute("aria-valuetext", LAST_ENDPOINT);
 		expect(
@@ -250,6 +252,7 @@ test("labels overnight firings with local dates and times", async ({
 
 test("shows the last firing while cooling and updates at the threshold", async ({
 	page,
+	polls,
 }) => {
 	let reading = cooling;
 	await page.route("**/kiln/state", (route) =>
@@ -266,7 +269,8 @@ test("shows the last firing while cooling and updates at the threshold", async (
 		temperature: 50,
 		opening: { ...cooling.opening, phase: "ready" },
 	};
+	await polls.next();
 	await expect(
 		page.getByRole("heading", { name: "Ready to open" })
-	).toBeVisible({ timeout: 12_000 });
+	).toBeVisible();
 });

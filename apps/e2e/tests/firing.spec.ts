@@ -5,7 +5,6 @@ import {
 	SavedSchedule,
 } from "@esphome-kiln-controller/contract";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { SIMULATOR_URL } from "../servers";
 import { expect, scheduleLibrary, test } from "./fixtures";
 import { resetKiln } from "./reset-kiln";
 
@@ -31,7 +30,7 @@ async function save(
 	name: string,
 	schedule: ScheduleStep[]
 ) {
-	const response = await request.post(`${SIMULATOR_URL}/kiln/schedules`, {
+	const response = await request.post("/kiln/schedules", {
 		data: { name, schedule },
 	});
 	expect(response.ok()).toBe(true);
@@ -39,7 +38,7 @@ async function save(
 }
 
 async function kilnState(request: APIRequestContext) {
-	const response = await request.get(`${SIMULATOR_URL}/kiln/state`);
+	const response = await request.get("/kiln/state");
 	return KilnState.parse(await response.json());
 }
 
@@ -55,6 +54,7 @@ test.afterEach(resetLibrary);
 
 test("starts a saved schedule after confirmation, then stops it from Status", async ({
 	page,
+	polls,
 	request,
 }) => {
 	const id = await save(request, "Bisque", bisque);
@@ -80,9 +80,11 @@ test("starts a saved schedule after confirmation, then stops it from Status", as
 	await page.getByRole("button", { name: "Stop firing" }).click();
 	await stop.getByRole("button", { name: "Stop firing" }).click();
 	await expect(page.getByText("Cancelled", { exact: true })).toBeVisible();
-	await expect(
-		page.getByRole("heading", { name: "Ready to open" })
-	).toBeVisible({ timeout: 12_000 });
+	await polls.until((expectSoon) =>
+		expectSoon(
+			page.getByRole("heading", { name: "Ready to open" })
+		).toBeVisible()
+	);
 	await expect(
 		page.getByRole("heading", { name: "Last firing" })
 	).toBeVisible();
@@ -105,7 +107,7 @@ test("a running firing must be stopped before another starts", async ({
 	request,
 }) => {
 	const id = await save(request, "Glaze", glaze);
-	const started = await request.post(`${SIMULATOR_URL}/kiln/schedule`, {
+	const started = await request.post("/kiln/schedule", {
 		data: { name: "Bisque", schedule: bisque },
 	});
 	expect(started.ok()).toBe(true);

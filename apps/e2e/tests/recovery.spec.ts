@@ -5,7 +5,6 @@ import {
 	SavedSchedule,
 } from "@esphome-kiln-controller/contract";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { SIMULATOR_URL } from "../servers";
 import { expect, scheduleLibrary, test } from "./fixtures";
 import { powerCut } from "./power-cut";
 import { resetKiln } from "./reset-kiln";
@@ -14,8 +13,6 @@ import { resetKiln } from "./reset-kiln";
 // start until it's resumed or discarded. Each test starts and ends with the
 // kiln idle, nothing awaiting review and the library empty.
 
-// Status polls every 5 s.
-const POLL = { timeout: 15_000 };
 const ALREADY_RESUMED = /already been resumed as many times/u;
 const DURATION = /^(?:\d+h )?\d+[ms]$/u;
 
@@ -30,7 +27,7 @@ async function resetLibrary({ request }: { request: APIRequestContext }) {
 }
 
 async function save(request: APIRequestContext) {
-	const response = await request.post(`${SIMULATOR_URL}/kiln/schedules`, {
+	const response = await request.post("/kiln/schedules", {
 		data: { name: "Bisque", schedule: bisque },
 	});
 	expect(response.ok()).toBe(true);
@@ -38,7 +35,7 @@ async function save(request: APIRequestContext) {
 }
 
 async function kilnState(request: APIRequestContext) {
-	const response = await request.get(`${SIMULATOR_URL}/kiln/state`);
+	const response = await request.get("/kiln/state");
 	return KilnState.parse(await response.json());
 }
 
@@ -57,6 +54,7 @@ test.afterEach(resetLibrary);
 
 test("an interrupted firing is reviewed, resumed, interrupted again and discarded", async ({
 	page,
+	polls,
 	request,
 }) => {
 	const id = await save(request);
@@ -65,7 +63,8 @@ test("an interrupted firing is reviewed, resumed, interrupted again and discarde
 	// No outage, so the review stays well within max_outage.
 	await powerCut(request, { outage_seconds: 0 });
 	const card = page.getByRole("heading", { name: "Interrupted firing" });
-	await expect(card).toBeVisible(POLL);
+	await polls.next();
+	await expect(card).toBeVisible();
 	await expect(page.getByText("No schedule running")).toHaveCount(0);
 	await expect(page.getByRole("heading", { name: "Bisque" })).toBeVisible();
 	await expect(page.getByText("Step 1 of 2, ramping")).toBeVisible();
@@ -77,7 +76,7 @@ test("an interrupted firing is reviewed, resumed, interrupted again and discarde
 	).toBeVisible();
 
 	// The kiln refuses a start, and the schedule's page says why.
-	const refused = await request.post(`${SIMULATOR_URL}/kiln/schedule`, {
+	const refused = await request.post("/kiln/schedule", {
 		data: { name: "Bisque", schedule: bisque },
 	});
 	expect(refused.status()).toBe(409);
@@ -100,8 +99,8 @@ test("an interrupted firing is reviewed, resumed, interrupted again and discarde
 		)
 	).toBeVisible();
 	await dialog.getByRole("button", { name: "Resume firing" }).click();
-	await expect(page.getByText("Step 1 of 2", { exact: true })).toBeVisible(
-		POLL
+	await polls.until((expectSoon) =>
+		expectSoon(page.getByText("Step 1 of 2", { exact: true })).toBeVisible()
 	);
 	await expect(
 		page.getByRole("heading", { name: "Status", level: 1 })
@@ -112,7 +111,8 @@ test("an interrupted firing is reviewed, resumed, interrupted again and discarde
 
 	// The kiln allows one resume per firing by default.
 	await powerCut(request, { outage_seconds: 0 });
-	await expect(card).toBeVisible(POLL);
+	await polls.next();
+	await expect(card).toBeVisible();
 	await expect(page.getByText(ALREADY_RESUMED)).toBeVisible();
 	await expect(
 		page.getByRole("button", { name: "Resume firing" })

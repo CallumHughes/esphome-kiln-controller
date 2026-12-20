@@ -13,6 +13,7 @@
 		"@esphome-kiln-controller/contract": "workspace:*",
 		"@playwright/test": "~1.66.0",
 		"@types/node": "catalog:",
+		"simulator": "workspace:*",
 		"typescript": "catalog:",
 		"vite": "^8.4.4"
 	}

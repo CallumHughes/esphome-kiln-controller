@@ -1,26 +1,20 @@
 import { defineConfig, devices } from "@playwright/test";
-import {
-	SIMULATOR_URL,
-	UI_PORT,
-	UNREACHABLE_KILN_URL,
-	UNREACHABLE_UI_PORT,
-} from "./servers";
+import type { KilnOptions } from "./tests/fixtures";
 
-// `pnpm e2e` builds apps/web first; the previews only serve the existing dist/.
-// Two previews of the same build run at once on purpose, hence --bypass-lock.
-const preview = (port: number, kilnUrl: string) => ({
-	command: `vite preview --config preview.config.ts --port ${port} --bypass-lock`,
-	url: `http://127.0.0.1:${port}`,
-	env: { KILN_URL: kilnUrl },
-});
-
+// `pnpm e2e` builds apps/web first. There are no webServers: each worker starts
+// its own simulator and preview of that build (tests/fixtures.ts), so tests
+// run in parallel, each worker's one at a time.
 const unreachable = /kiln-unreachable\.spec\.ts/u;
-export default defineConfig({
+export default defineConfig<object, KilnOptions>({
 	testDir: "./tests",
-	workers: 1,
+	fullyParallel: true,
+	// GitHub's runners have 4 vCPUs. The tests mostly wait on the browser, so
+	// one worker each. Locally Playwright's default (half the cores) applies.
+	workers: process.env.CI ? 4 : undefined,
 	forbidOnly: Boolean(process.env.CI),
+	// Per-test times in CI logs, and the HTML report as an artifact.
+	reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
 	use: {
-		baseURL: `http://127.0.0.1:${UI_PORT}`,
 		trace: "retain-on-failure",
 	},
 	projects: [
@@ -33,21 +27,7 @@ export default defineConfig({
 		{
 			name: "kiln-unreachable",
 			testMatch: unreachable,
-			use: {
-				...devices["Pixel 7"],
-				baseURL: `http://127.0.0.1:${UNREACHABLE_UI_PORT}`,
-			},
+			use: { ...devices["Pixel 7"], kiln: "unreachable" },
 		},
-	],
-	webServer: [
-		{
-			command: "pnpm --filter simulator exec tsx src/index.ts --memory",
-			url: `${SIMULATOR_URL}/kiln/state`,
-			// Status compares the simulator’s firing start time with the browser clock.
-			env: { PORT: new URL(SIMULATOR_URL).port, SIM_SPEED: "1" },
-		},
-		preview(UI_PORT, SIMULATOR_URL),
-		// A second preview of the same build, proxied to a port nothing listens on.
-		preview(UNREACHABLE_UI_PORT, UNREACHABLE_KILN_URL),
 	],
 });

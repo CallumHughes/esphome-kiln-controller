@@ -2,7 +2,6 @@ import AxeBuilder from "@axe-core/playwright";
 import type { ScheduleStep } from "@esphome-kiln-controller/contract";
 import { SavedSchedule } from "@esphome-kiln-controller/contract";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { SIMULATOR_URL } from "../servers";
 import { expect, test as it, scheduleLibrary, test } from "./fixtures";
 import { powerCut } from "./power-cut";
 import { resetKiln } from "./reset-kiln";
@@ -39,7 +38,7 @@ async function resetLibrary({ request }: { request: APIRequestContext }) {
 }
 
 async function save(request: APIRequestContext, name: string) {
-	const response = await request.post(`${SIMULATOR_URL}/kiln/schedules`, {
+	const response = await request.post("/kiln/schedules", {
 		data: { name, schedule: bisque },
 	});
 	expect(response.ok()).toBe(true);
@@ -218,6 +217,7 @@ for (const colorScheme of ["light", "dark"] as const) {
 		it("firing controls and live status", async ({
 			isMobile,
 			page,
+			polls,
 			request,
 		}) => {
 			const id = await save(request, "Bisque 04");
@@ -239,18 +239,21 @@ for (const colorScheme of ["light", "dark"] as const) {
 			await expectAccessible(page, isMobile);
 			await dialog.getByRole("button", { name: "Stop firing" }).click();
 			await expect(page.getByText("Cancelled", { exact: true })).toBeVisible();
-			await expect(
-				page.getByRole("heading", { name: "Ready to open" })
-			).toBeVisible({ timeout: 12_000 });
+			await polls.until((expectSoon) =>
+				expectSoon(
+					page.getByRole("heading", { name: "Ready to open" })
+				).toBeVisible()
+			);
 			await expectAccessible(page, isMobile);
 		});
 
 		it("interrupted firing and its dialogs", async ({
 			isMobile,
 			page,
+			polls,
 			request,
 		}) => {
-			const started = await request.post(`${SIMULATOR_URL}/kiln/schedule`, {
+			const started = await request.post("/kiln/schedule", {
 				data: { name: "Bisque 04", schedule: bisque },
 			});
 			expect(started.ok()).toBe(true);
@@ -276,7 +279,7 @@ for (const colorScheme of ["light", "dark"] as const) {
 			await dialog.getByRole("button", { name: "Resume firing" }).click();
 			await expect(page.getByText(ELAPSED)).toBeVisible();
 			await powerCut(request, { outage_seconds: 0 });
-			await expect(resume).toBeDisabled({ timeout: 15_000 });
+			await polls.until((expectSoon) => expectSoon(resume).toBeDisabled());
 			await expect(
 				page.getByText("This firing can't be resumed now.")
 			).toBeVisible();

@@ -1,6 +1,5 @@
 import type { ResetReason } from "@esphome-kiln-controller/contract";
 import type { APIRequestContext } from "@playwright/test";
-import { SIMULATOR_URL } from "../servers";
 import { expect } from "./fixtures";
 
 /**
@@ -12,7 +11,7 @@ export async function powerCut(
 	request: APIRequestContext,
 	options: { outage_seconds?: number; reset_reason?: ResetReason } = {}
 ) {
-	const response = await request.post(`${SIMULATOR_URL}/sim/power-cut`, {
+	const response = await request.post("/sim/power-cut", {
 		data: options,
 	});
 	expect(response.ok()).toBe(true);
