@@ -51,11 +51,23 @@ export interface FakeKiln {
 function stateResponse(kiln: FakeKiln) {
 	const { firing } = kiln;
 	const running = kiln.running || firing !== null;
+	let phase = "unknown";
+	if (kiln.temperature !== null) {
+		phase = kiln.temperature > 50 ? "cooling" : "idle";
+	}
 	return Response.json({
 		...(running ? heating : idle),
 		...(firing
 			? { step: 0, schedule: { name: firing.name, steps: firing.schedule } }
 			: {}),
+		opening:
+			running || kiln.recovery
+				? null
+				: {
+						phase,
+						ready_temperature: 50,
+						valid_for_ms: phase === "unknown" ? 0 : 5000,
+					},
 		temperature: kiln.temperature,
 		recovery: running ? null : kiln.recovery,
 	});

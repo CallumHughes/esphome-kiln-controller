@@ -4,6 +4,9 @@ import bisque from "../../../packages/contract/fixtures/schedule-request/bisque.
 import heating from "../../../packages/contract/fixtures/state/heating-ramp.json" with {
 	type: "json",
 };
+import cooling from "../../../packages/contract/fixtures/state/last-cooling.json" with {
+	type: "json",
+};
 import { SIMULATOR_URL } from "../servers";
 import { expect, test as it, test } from "./fixtures";
 import { resetKiln } from "./reset-kiln";
@@ -17,7 +20,12 @@ test("navigates between Schedules and live simulator status", async ({
 		page.getByRole("heading", { name: "Schedules", exact: true })
 	).toBeVisible();
 	await statusPage.open();
-	await expect(page.getByText("No schedule running")).toBeVisible();
+	// Previous tests can leave a recent firing on the shared simulator.
+	await expect(
+		page
+			.getByText("No schedule running")
+			.or(page.getByRole("heading", { name: "Last firing" }))
+	).toBeVisible();
 	await expect(page.getByText("Connected", { exact: true })).toBeVisible();
 	await page.goBack();
 	await expect(
@@ -238,4 +246,27 @@ test("labels overnight firings with local dates and times", async ({
 		"aria-valuetext",
 		`Step 3 · Hold end · ${finish} · 700 °C`
 	);
+});
+
+test("shows the last firing while cooling and updates at the threshold", async ({
+	page,
+}) => {
+	let reading = cooling;
+	await page.route("**/kiln/state", (route) =>
+		route.fulfill({ json: reading })
+	);
+	await page.goto("/#/status");
+	await expect(page.getByRole("heading", { name: "Cooling" })).toBeVisible();
+	await expect(
+		page.getByText("Heater off. Keep the kiln closed.")
+	).toBeVisible();
+	await expect(page.getByRole("heading", { name: "Bisque" })).toBeVisible();
+	reading = {
+		...cooling,
+		temperature: 50,
+		opening: { ...cooling.opening, phase: "ready" },
+	};
+	await expect(
+		page.getByRole("heading", { name: "Ready to open" })
+	).toBeVisible({ timeout: 12_000 });
 });

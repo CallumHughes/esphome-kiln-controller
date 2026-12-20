@@ -15,6 +15,8 @@ import unsynced from "../../../packages/contract/fixtures/state/heating-ramp-ntp
 import holding from "../../../packages/contract/fixtures/state/holding.json";
 import idle from "../../../packages/contract/fixtures/state/idle.json";
 import unavailable from "../../../packages/contract/fixtures/state/idle-sensor-not-ready.json";
+import ready from "../../../packages/contract/fixtures/state/last-ready.json";
+import fault from "../../../packages/contract/fixtures/state/last-unknown.json";
 import { LIVE_READING_LIMIT } from "./lib/kiln-state";
 import { Status } from "./status";
 
@@ -471,4 +473,110 @@ test("snaps to the latest reading and follows it across polls", async () => {
 	await act(() => vi.advanceTimersByTimeAsync(5000));
 	expect(chart.getAttribute("aria-valuetext")).toMatch(READING_305);
 	expect(chart.getAttribute("aria-valuenow")).toBe("1");
+});
+
+test("withdraws readiness on sensor faults and lost contact", async () => {
+	const client = renderStatus(
+		vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(Response.json(ready))
+			.mockResolvedValueOnce(Response.json(fault))
+			.mockResolvedValueOnce(Response.json(ready))
+			.mockResolvedValueOnce(new Response(null, { status: 500 }))
+	);
+	expect(await screen.findByText("Ready to open")).toBeDefined();
+	expect(screen.getByText("601.5 °C")).toBeDefined();
+	expect(screen.getByText("Cancelled")).toBeDefined();
+	expect(screen.queryByText("No schedule running")).toBeNull();
+	await act(() => client.refetchQueries());
+	expect(await screen.findByText("Opening status unavailable")).toBeDefined();
+	expect(screen.getByText("Fault shutdown")).toBeDefined();
+	expect(screen.queryByText("Ready to open")).toBeNull();
+	await act(() => client.refetchQueries());
+	expect(await screen.findByText("Ready to open")).toBeDefined();
+	await act(() => client.refetchQueries());
+	expect(await screen.findByText("Disconnected")).toBeDefined();
+	expect(screen.queryByText("Ready to open")).toBeNull();
+	expect(screen.getByRole("button", { name: "Stop firing" })).toBeDefined();
+});
+
+test("a hot kiln warns even without a summary until the reading expires", async () => {
+	vi.useFakeTimers();
+	renderStatus(async () =>
+		Response.json({
+			...idle,
+			temperature: 100,
+			opening: { phase: "cooling", ready_temperature: 40, valid_for_ms: 500 },
+		})
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Cooling")).toBeDefined();
+	expect(screen.getByRole("img", { name: "Warning" })).toBeDefined();
+	expect(screen.queryByText("Last firing")).toBeNull();
+	expect(screen.getByText("Advisory opening threshold · 40 °C")).toBeDefined();
+	await act(() => vi.advanceTimersByTimeAsync(400));
+	expect(screen.getByText("Opening status unavailable")).toBeDefined();
+	expect(screen.queryByRole("img", { name: "Warning" })).toBeNull();
+});
+
+test("expires guidance from the request start while keeping the summary and connection", async () => {
+	vi.useFakeTimers();
+	const client = renderStatus(
+		vi
+			.fn<typeof fetch>()
+			.mockImplementationOnce(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 300));
+				return Response.json({
+					...ready,
+					opening: { ...ready.opening, valid_for_ms: 500 },
+				});
+			})
+			.mockResolvedValueOnce(new Response(null, { status: 304 }))
+			.mockResolvedValueOnce(Response.json(ready))
+	);
+	await act(() => vi.advanceTimersByTimeAsync(400));
+	expect(screen.getByText("Ready to open")).toBeDefined();
+	await act(() => client.refetchQueries());
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.queryByText("Ready to open")).toBeNull();
+	expect(screen.getByText("Opening status unavailable")).toBeDefined();
+	expect(screen.getByText("Connected")).toBeDefined();
+	expect(screen.getByText("Cancelled")).toBeDefined();
+	await act(() => client.refetchQueries());
+	await act(() => vi.advanceTimersByTimeAsync(10));
+	expect(screen.getByText("Ready to open")).toBeDefined();
+});
+
+test("a cached ready reading cannot revive expired opening guidance on return", async () => {
+	vi.useFakeTimers();
+	const client = new QueryClient();
+	const read = async () => Response.json(ready);
+	renderStatus(read, client);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Ready to open")).toBeDefined();
+	cleanup();
+	await vi.advanceTimersByTimeAsync(5000);
+	renderStatus(read, client);
+	expect(screen.getByText("Connected")).toBeDefined();
+	expect(screen.getByText("Opening status unavailable")).toBeDefined();
+	expect(screen.queryByText("Ready to open")).toBeNull();
+});
+
+test("opening guidance expires without speeding up five-second polling", async () => {
+	vi.useFakeTimers();
+	const read = vi.fn(async () =>
+		Response.json({
+			...ready,
+			opening: { ...ready.opening, valid_for_ms: 4000 },
+		})
+	);
+	renderStatus(read);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Ready to open")).toBeDefined();
+	await act(() => vi.advanceTimersByTimeAsync(4800));
+	expect(screen.getByText("Opening status unavailable")).toBeDefined();
+	expect(read).toHaveBeenCalledTimes(1);
+	await act(() => vi.advanceTimersByTimeAsync(200));
+	expect(read).toHaveBeenCalledTimes(2);
+	expect(screen.getByText("Ready to open")).toBeDefined();
 });

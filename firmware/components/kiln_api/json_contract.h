@@ -63,6 +63,10 @@ struct KilnStateView {
   const std::vector<ScheduleStep> &steps;
   // null when there's no interrupted firing to review
   const RecoveryView *recovery;
+  const FiringSummary *last_firing = nullptr;
+  int ready_temperature = 50;
+  bool heater_off = true;
+  uint32_t reading_remaining_ms = 0;
 };
 
 void write_state(JsonObject root, const KilnStateView &state);

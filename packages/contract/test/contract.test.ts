@@ -59,6 +59,9 @@ describe("state fixtures", () => {
 			"heating-ramp",
 			"holding",
 			"cooling",
+			"last-cooling",
+			"last-ready",
+			"last-unknown",
 			"recovery-eligible-hold",
 			"recovery-ineligible",
 			"recovery-checkpoint-damaged",
@@ -130,6 +133,21 @@ describe("KilnState", () => {
 		[string, Record<string, unknown>],
 	];
 
+	it("requires a recent firing and a valid reading at or below the threshold for ready", () => {
+		const ready = KilnState.parse(
+			fixtures("state").find(([name]) => name === "last-ready.json")?.[1]
+		);
+		for (const change of [
+			{ temperature: null },
+			{ temperature: 51 },
+			{ last_firing: null },
+			{ opening: null },
+			{ opening: { ...ready.opening, valid_for_ms: 0 } },
+			{ opening: { ...ready.opening, valid_for_ms: 5001 } },
+		]) {
+			expect(KilnState.safeParse({ ...ready, ...change }).success).toBe(false);
+		}
+	});
 	it("rejects NaN temperature (JSON can only carry null)", () => {
 		expect(
 			KilnState.safeParse({ ...idle, temperature: Number.NaN }).success

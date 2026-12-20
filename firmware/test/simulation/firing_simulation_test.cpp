@@ -214,7 +214,7 @@ void cut_and_resume(Controller &c, const ThermalModel &model, int seconds) {
   REQUIRE(review);
   CHECK(review->eligible());
   REQUIRE(c.resume(c.interrupted_id()) == nullptr);
-  CHECK(c.heating);
+  CHECK(c.heat_delay > 0);
   CHECK_FALSE(c.review());
 }
 
@@ -325,6 +325,26 @@ TEST_CASE("a second reset after resuming can't be resumed") {
   REQUIRE(review);
   CHECK(review->reasons == std::vector<const char *>{REPEATED_RESETS});
   CHECK(std::string(c.resume(c.interrupted_id())) == "recovery not available");
+}
+
+TEST_CASE("the firing peak includes resume and the mode countdown") {
+  Controller c;
+  c.kiln.current_temperature = 500;
+  REQUIRE(c.start({{600, 700, 0}}));
+  c.boot();
+  c.kiln.current_temperature = 510;
+  REQUIRE(c.resume(c.interrupted_id()) == nullptr);
+  float expected = 510;
+  SUBCASE("cooling immediately after resume") { c.kiln.current_temperature = 508; }
+  SUBCASE("a higher reading during the countdown") { c.kiln.current_temperature = expected = 515; }
+  c.update();
+  CHECK_FALSE(c.heating);
+  c.kiln.current_temperature = INFINITY;
+  c.update();
+  c.kiln.current_temperature = 505;
+  REQUIRE(c.cancel());
+  REQUIRE(c.summary);
+  CHECK(c.summary->end.peak_temperature == expected);
 }
 
 TEST_CASE("a firing that ended leaves nothing to recover") {

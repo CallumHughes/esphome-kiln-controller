@@ -10,5 +10,11 @@
 		"name": "",
 		"steps": []
 	},
-	"recovery": null
+	"recovery": null,
+	"last_firing": null,
+	"opening": {
+		"phase": "idle",
+		"ready_temperature": 50,
+		"valid_for_ms": 5000
+	}
 }

@@ -8,9 +8,17 @@ import {
 	Square,
 	Thermometer,
 	Trash2,
+	TriangleAlert,
 	WifiOff,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -368,6 +376,120 @@ function offersStop(connection: Connection, state?: KilnState) {
 	return !state || state.running;
 }
 
+function Opening({
+	opening,
+	expiresAt,
+}: {
+	opening: NonNullable<KilnState["opening"]>;
+	expiresAt: number;
+}) {
+	// Check the original deadline on mount too, including returns from another page.
+	const subscribe = useCallback(
+		(notify: () => void) => {
+			const remaining = expiresAt - Date.now();
+			if (remaining <= 0) {
+				return () => undefined;
+			}
+			const timer = setTimeout(notify, remaining);
+			return () => clearTimeout(timer);
+		},
+		[expiresAt]
+	);
+	const fresh = useSyncExternalStore(subscribe, () => Date.now() < expiresAt);
+	const messages = {
+		cooling: ["Cooling", "Heater off. Keep the kiln closed."],
+		ready: [
+			"Ready to open",
+			"Heater off. Follow your kiln’s opening instructions.",
+		],
+		unknown: [
+			"Opening status unavailable",
+			"Waiting for a valid reading and confirmation that the heater is off.",
+		],
+		idle: ["Idle", "Heater off."],
+	};
+	const phase = fresh ? opening.phase : "unknown";
+	const [title, detail] = messages[phase];
+	const cooling = phase === "cooling";
+	return (
+		<Card variant={cooling ? "warning" : "default"}>
+			<CardHeader>
+				<CardTitle>
+					<h2 aria-live="polite" className="flex items-center gap-2 text-xl">
+						{cooling ? (
+							<TriangleAlert aria-label="Warning" role="img" size={20} />
+						) : null}
+						{title}
+					</h2>
+				</CardTitle>
+			</CardHeader>
+			<CardContent className="grid gap-1">
+				<p>{detail}</p>
+				<p className={cooling ? undefined : "text-muted-foreground"}>
+					Advisory opening threshold · {opening.ready_temperature} °C
+				</p>
+			</CardContent>
+		</Card>
+	);
+}
+
+function LastFiring({ last }: { last: NonNullable<KilnState["last_firing"]> }) {
+	const outcomes = {
+		completed: "Completed",
+		cancelled: "Cancelled",
+		fault: "Fault shutdown",
+	};
+	const rows = [
+		[
+			"Started",
+			last.started_at
+				? new Date(last.started_at * 1000).toLocaleString()
+				: "Unknown",
+		],
+		[
+			"Ended",
+			last.ended_at
+				? new Date(last.ended_at * 1000).toLocaleString()
+				: "Unknown",
+		],
+		["Start temperature", degrees(last.start_temperature)],
+		["Peak temperature", degrees(last.peak_temperature)],
+	];
+	return (
+		<Card className="min-w-0">
+			<CardHeader>
+				<CardTitle>
+					<h2 className="flex items-center gap-2">
+						<Layers aria-hidden size={20} />
+						Last firing
+					</h2>
+				</CardTitle>
+				<CardAction>
+					<Badge
+						variant={last.outcome === "fault" ? "destructive" : "secondary"}
+					>
+						{outcomes[last.outcome]}
+					</Badge>
+				</CardAction>
+			</CardHeader>
+			<CardContent className="grid gap-4">
+				<h3 className="text-2xl font-semibold wrap-anywhere">
+					{last.schedule.name || "Unnamed schedule"}
+				</h3>
+				<dl className="grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
+					{rows.map(([term, detail]) => (
+						<div className="contents" key={term}>
+							<dt className="text-muted-foreground">{term}</dt>
+							<dd className="tabular-nums">{detail}</dd>
+						</div>
+					))}
+				</dl>
+				<StepList steps={last.schedule.steps} />
+			</CardContent>
+		</Card>
+	);
+}
+
 function Firing({
 	confirmed,
 	connection,
@@ -385,6 +507,9 @@ function Firing({
 	const finished = state?.running && state.step >= count;
 	const note = UNCONFIRMED_STOP_NOTES[connection];
 	const noteId = useId();
+	if (state?.last_firing) {
+		return <LastFiring last={state.last_firing} />;
+	}
 	return (
 		<Card className="min-w-0">
 			<CardHeader>
@@ -495,6 +620,7 @@ function useStatusReading() {
 		dataUpdatedAt,
 		disconnected,
 		firing,
+		openingExpiresAt: data?.openingExpiresAt ?? 0,
 		state,
 	};
 }
@@ -507,6 +633,7 @@ export function Status() {
 		dataUpdatedAt,
 		disconnected,
 		firing,
+		openingExpiresAt,
 		state,
 	} = useStatusReading();
 	const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -563,10 +690,14 @@ export function Status() {
 			) : null}
 			<div className="grid gap-4 sm:grid-cols-2 sm:gap-6">
 				<Temperature value={state?.temperature} />
-				<Temperature
-					target
-					value={state?.running ? state.target_temperature : undefined}
-				/>
+				{firing?.opening && firing.opening.phase !== "idle" ? (
+					<Opening expiresAt={openingExpiresAt} opening={firing.opening} />
+				) : (
+					<Temperature
+						target
+						value={state?.running ? state.target_temperature : undefined}
+					/>
+				)}
 			</div>
 			{firing && interrupted ? (
 				<InterruptedFiring

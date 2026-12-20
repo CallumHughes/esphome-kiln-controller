@@ -411,6 +411,27 @@ test("a second reset after resuming can't be resumed", () => {
 	expect(kiln.resume(interruptedId(kiln))).toBe("recovery not available");
 });
 
+describe("the firing peak includes resume and the mode countdown", () => {
+	it.each([
+		["cooling immediately after resume", 508, 510],
+		["a higher reading during the countdown", 515, 515],
+	] as const)("%s", (_, during, expected) => {
+		const kiln = new SimulatedKiln({ temperature: 500, now: () => START });
+		kiln.startSchedule("test", [[600, 700, 0]]);
+		kiln.powerCut(1);
+		kiln.currentTemperature = 510;
+		expect(kiln.resume(interruptedId(kiln))).toBeUndefined();
+		kiln.currentTemperature = during;
+		kiln.update();
+		expect(kiln.mode).toBe("OFF");
+		kiln.currentTemperature = Number.POSITIVE_INFINITY;
+		kiln.update();
+		kiln.currentTemperature = 505;
+		kiln.cancel();
+		expect(kiln.state().last_firing?.peak_temperature).toBe(expected);
+	});
+});
+
 describe("a firing that ended leaves nothing to recover", () => {
 	it.each<[string, FiringOutcome, (kiln: SimulatedKiln) => void]>([
 		[

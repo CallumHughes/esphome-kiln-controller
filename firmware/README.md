@@ -146,6 +146,55 @@ how to measure again).
 Results from the real kiln, and the test firings still owed before a release,
 are in [`docs/device-tests`](../docs/device-tests/README.md).
 
+## Last firing and opening status
+
+For 24 hours after completion, cancellation or a fault shutdown,
+`GET /kiln/state` includes `last_firing` with the firing id, schedule as
+started, outcome, start and end times, start temperature and peak reading.
+Starting another firing clears the summary. A firing under review takes
+precedence, and discarding one leaves no summary.
+
+**Peak temperature** (`peak_temperature`) is the highest measured temperature
+the controller samples at the start, during its one-second control loop or
+when the firing ends. It can differ from the schedule's highest target and
+can miss brief peaks between samples. For a longer-term history of sensor
+readings, we recommend recording the kiln's temperature in Home Assistant.
+
+The controller measures those 24 hours using uptime. A timestamp of 0
+means NTP was unavailable at that point and the UI shows “Unknown”.
+On reboot, the controller reuses the [snapshot and end record](#storage-and-checkpoints)
+when their ids match the newest firing. This adds **no flash writes**.
+Restoring a summary requires a recorded end time and a synced clock.
+If a firing couldn't be recorded, its summary is available in RAM only.
+
+When there is no running or interrupted firing, `opening` reports
+`ready_temperature` and a `phase`. During a firing or review, `opening` is null.
+
+| Phase | Meaning |
+| --- | --- |
+| `unknown` | No fresh, valid temperature or the climate mode is not OFF |
+| `cooling` | Heater off and above the threshold, even after 24 hours |
+| `ready` | Heater off, at or below the threshold and a recent firing |
+| `idle` | Heater off, at or below the threshold and no recent firing |
+
+The PID's temperature sensor must publish at least once every five seconds
+(the example publishes every second). When idle, the API reports a null
+temperature and `unknown` until the first reading and after five seconds
+without a new reading. A new publication counts even if the value is
+unchanged. Polling the API does not refresh the reading.
+
+`opening.valid_for_ms` gives the whole milliseconds left on that five-second
+timer, or 0 when the phase is `unknown`. Status counts from the start of
+the request to allow for network delays. When the timer expires, it shows
+“Opening status unavailable” in place of Cooling or Ready to open until
+a fresh reading arrives. The last firing summary stays visible.
+
+Set `ready_temperature` under `kiln_api` in the device YAML. The default
+is **50 °C**. This advisory uses the thermocouple reading and climate mode.
+It cannot verify that the ware has cooled throughout or that power is
+isolated. Follow the kiln manufacturer's instructions. The advisory
+never changes heater control.
+
 ## Firing recovery
 
 A reset or power cut stops a firing. The controller keeps a checkpoint of the

@@ -1,0 +1,31 @@
+{
+	"id": 0,
+	"running": false,
+	"step": 0,
+	"started_at": 0,
+	"start_temperature": 0,
+	"temperature": 515,
+	"target_temperature": 0,
+	"schedule": {
+		"name": "",
+		"steps": []
+	},
+	"recovery": null,
+	"last_firing": {
+		"id": 3,
+		"schedule": {
+			"name": "Bisque",
+			"steps": [[200, 600, 5]]
+		},
+		"started_at": 1797600000,
+		"start_temperature": 20,
+		"ended_at": 1797610900,
+		"peak_temperature": 601.5,
+		"outcome": "completed"
+	},
+	"opening": {
+		"phase": "cooling",
+		"ready_temperature": 50,
+		"valid_for_ms": 5000
+	}
+}

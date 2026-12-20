@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "json_contract.h"
+#include "temperature_reading.h"
 #include "support/controller.h"
 #include "support/harness.h"
 #include "support/memory_storage.h"
@@ -423,6 +424,16 @@ TEST_CASE("write_state writes every state fixture back as it is") {
     std::optional<RecoveryView> recovery_view;
     if (recovery)
       recovery_view.emplace(RecoveryView{recovery->firing, recovery->check, recovery->reset_reason});
+    std::optional<FiringSummary> last;
+    JsonObjectConst l = f["last_firing"];
+    if (l) {
+      last.emplace();
+      last->snapshot = {l["id"].as<uint32_t>(), l["started_at"].as<uint32_t>(), l["start_temperature"].as<int>(),
+                        l["schedule"]["name"].as<std::string>(), steps_of(l["schedule"]["steps"])};
+      auto outcome = l["outcome"] == "completed" ? FiringOutcome::COMPLETED :
+                     l["outcome"] == "cancelled" ? FiringOutcome::CANCELLED : FiringOutcome::FAULT;
+      last->end = {last->snapshot.id, outcome, l["ended_at"].as<uint32_t>(), l["peak_temperature"].as<float>()};
+    }
     KilnStateView view{
         f["id"].as<uint32_t>(),
         f["running"].as<bool>(),
@@ -434,12 +445,62 @@ TEST_CASE("write_state writes every state fixture back as it is") {
         name,
         steps,
         recovery_view ? &*recovery_view : nullptr,
+        last ? &*last : nullptr,
+        f["opening"]["ready_temperature"] | 50,
+        true,
+        f["opening"]["valid_for_ms"].as<uint32_t>(),
     };
     JsonDocument out = state_json(view);
     CHECK_MESSAGE(json_diff(out.as<JsonVariantConst>(), fixture.as<JsonVariantConst>()) == "",
                   "firmware sends " << to_json(out.as<JsonVariantConst>()));
     std::vector<std::string> errors = schema_errors("KilnState", out.as<JsonVariantConst>());
     CHECK_MESSAGE(errors.empty(), "KilnState.json:" << join(errors));
+  }
+}
+
+TEST_CASE("opening needs the heater off and a valid reading, even with a recent firing") {
+  test::Controller c;
+  REQUIRE(c.start({{100, 600, 1}}, "test"));
+  c.kiln.current_temperature = 120;
+  REQUIRE(c.cancel());
+  REQUIRE(c.summary);
+  const std::string idle;
+  const std::vector<ScheduleStep> none;
+  auto check = [&](float temperature, bool off, const char *expected, uint32_t remaining_ms = 5000) {
+    const auto *recent = c.summary->recent(c.clock(), c.uptime) ? &*c.summary : nullptr;
+    auto out = state_json({0, false, 0, 0, 0, temperature, 0, idle, none, nullptr, recent, 45, off, remaining_ms});
+    CHECK(out["opening"]["valid_for_ms"] == (off && std::isfinite(temperature) ? remaining_ms : 0));
+    REQUIRE(schema_errors("KilnState", out.as<JsonVariantConst>()).empty());
+    CHECK(out["opening"]["phase"] == expected);
+    CHECK(out["last_firing"].isNull() == (recent == nullptr));
+  };
+  check(46, true, "cooling");
+  TemperatureReading reading;
+  CHECK(reading.remaining_ms(0) == 0);
+  reading = {45, 1000000};
+  CHECK(reading.remaining_ms(5998999) == 1);
+  check(reading.temperature, true, "ready", reading.remaining_ms(5998999));
+  CHECK(reading.remaining_ms(5999999) == 0);
+  check(reading.temperature, true, "unknown", reading.remaining_ms(6000000));
+  reading = {45, 7000000};
+  CHECK(reading.remaining_ms(7000000) == 5000);
+  check(reading.temperature, true, "ready", reading.remaining_ms(7000000));
+  check(44, false, "unknown");
+  check(NAN, true, "unknown");
+  c.uptime = 86400;
+  check(51, true, "cooling");
+  check(45, true, "idle");
+}
+
+TEST_CASE("the first float above the opening threshold stays above it on the wire") {
+  const std::string idle;
+  const std::vector<ScheduleStep> none;
+  for (int threshold : {0, 50, 1400}) {
+    CAPTURE(threshold);
+    const float above = std::nextafter(static_cast<float>(threshold), INFINITY);
+    auto out = state_json({0, false, 0, 0, 0, above, 0, idle, none, nullptr, nullptr, threshold, true, 5000});
+    CHECK(out["opening"]["phase"] == "cooling");
+    CHECK(out["temperature"].as<double>() > threshold);
   }
 }
 

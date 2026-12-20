@@ -102,6 +102,8 @@ describe("POST /kiln/schedule", () => {
 			temperature: 20.4,
 			target_temperature: 20.4,
 			schedule: { name: r.name, steps: r.schedule },
+			last_firing: null,
+			opening: null,
 			recovery: null,
 		});
 		expect(kiln.mode).toBe("OFF");
@@ -517,5 +519,80 @@ describe("a firing through the simulator", () => {
 			kiln.tick();
 		}
 		expect(kiln.currentTemperature).toBeLessThan(hot);
+	});
+});
+
+describe("opening status", () => {
+	it("keeps cooling after cancellation, including across reboot, until the reading reaches the threshold", async () => {
+		const { kiln, getState, post } = setup({ temperature: 100 });
+		kiln.startSchedule("Bisque", [[100, 600, 1]]);
+		for (let i = 0; i < 4; i += 1) {
+			kiln.tick();
+		}
+		await post("/kiln/schedule/cancel");
+		expect((await getState()).opening?.phase).toBe("unknown");
+		kiln.tick();
+		expect(kiln.mode).toBe("OFF");
+		const last = (await getState()).last_firing;
+		expect(last).toMatchObject({
+			outcome: "cancelled",
+			started_at: NOW,
+			ended_at: NOW + 4,
+			schedule: { name: "Bisque", steps: [[100, 600, 1]] },
+		});
+		kiln.powerCut(60);
+		expect((await getState()).last_firing).toEqual(last);
+		expect((await getState()).opening?.phase).toBe("cooling");
+		for (let i = 0; i < 5000; i += 1) {
+			kiln.tick();
+		}
+		expect(kiln.mode).toBe("OFF");
+		expect((await getState()).opening).toMatchObject({
+			phase: "ready",
+			valid_for_ms: 5000,
+		});
+		kiln.currentTemperature = Number.NaN;
+		expect((await getState()).opening?.phase).toBe("unknown");
+		kiln.currentTemperature = 51;
+		expect((await getState()).opening?.phase).toBe("cooling");
+		kiln.startSchedule("Next", [[200, 500, 0]]);
+		expect(await getState()).toMatchObject({
+			running: true,
+			opening: null,
+			last_firing: null,
+		});
+	});
+
+	it("expires at 24 hours without hiding a hot kiln", () => {
+		const kiln = new SimulatedKiln({ readyTemperature: 45, temperature: 45 });
+		kiln.startSchedule("Test", [[100, 45, 0]]);
+		for (let i = 0; i < 10; i += 1) {
+			kiln.tick();
+		}
+		expect(kiln.state().last_firing?.outcome).toBe("completed");
+		const end = kiln.state().last_firing?.ended_at ?? 0;
+		kiln.powerCut(86_399 - (kiln.now() - end));
+		kiln.currentTemperature = 45;
+		expect(kiln.state().opening?.phase).toBe("ready");
+		kiln.tick();
+		expect(kiln.state()).toMatchObject({
+			last_firing: null,
+			opening: { phase: "idle" },
+		});
+		kiln.currentTemperature = 46;
+		expect(kiln.state().opening?.phase).toBe("cooling");
+	});
+
+	it("uses uptime after a fault with no NTP and hides undated records on reboot", () => {
+		const kiln = new SimulatedKiln({ now: () => 0 });
+		kiln.startSchedule("Test", [[100, 600, 0]]);
+		kiln.currentTemperature = Number.NaN;
+		kiln.faultShutdown("sensor");
+		expect(kiln.state()).toMatchObject({
+			last_firing: { started_at: 0, ended_at: 0, outcome: "fault" },
+			opening: { phase: "unknown", valid_for_ms: 0 },
+		});
+		kiln.powerCut(0);
+		expect(kiln.state().last_firing).toBeNull();
 	});
 });

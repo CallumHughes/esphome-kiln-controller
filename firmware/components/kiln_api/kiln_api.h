@@ -10,6 +10,7 @@
 #include "firing_store.h"
 #include "record_nvs.h"
 #include "schedule_library.h"
+#include "temperature_reading.h"
 
 namespace esphome {
 namespace kiln_api {
@@ -22,7 +23,9 @@ class RequestHandler;
 // https://github.com/esphome/esphome/blob/release/esphome/components/web_server_base/web_server_base.h
 class KilnApi : public PollingComponent, public AsyncWebHandler {
  public:
-  KilnApi(web_server_base::WebServerBase *base, pid::PIDClimate *kiln, time::RealTimeClock *time) : PollingComponent(1000), base_(base), kiln_(kiln), time_(time) {}
+  KilnApi(web_server_base::WebServerBase *base, pid::PIDClimate *kiln, time::RealTimeClock *time,
+          sensor::Sensor *temperature_sensor)
+      : PollingComponent(1000), base_(base), kiln_(kiln), time_(time), temperature_sensor_(temperature_sensor) {}
 
   void setup() override;
   void update() override;
@@ -30,6 +33,8 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   // Straight after the PID climate (DATA), so setup() can switch off the mode
   // it restores before any loop runs, and before WiFi holds up setup.
   float get_setup_priority() const override { return setup_priority::DATA - 1.0f; }
+
+  void set_ready_temperature(int value) { ready_temperature_ = value; }
 
   void set_recovery_limits(uint32_t max_outage, float max_temperature_drop, float max_temperature_rise,
                            uint8_t max_resumes) {
@@ -69,6 +74,10 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
 
   // reset kiln to ready state
   void reset_progress();
+  FiringEnd finish_progress_(FiringOutcome outcome);
+  std::optional<FiringSummary> summary_;
+  int ready_temperature_ = 50;
+  TemperatureReading reading_;
 
   // set PID climate mode
   void set_kiln_mode(climate::ClimateMode mode);
@@ -81,13 +90,14 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   void checkpoint_();
   // record that firing `id` stopped, after the heater has been told to stop
   static constexpr int CHECKPOINT_INTERVAL = 60;
-  void end_firing_(uint32_t id, FiringOutcome outcome);
+  void end_firing_(const FiringEnd &end);
   // whether the request's buffered body is complete and belongs to it
   bool body_complete_(AsyncWebServerRequest *request) const;
 
   web_server_base::WebServerBase *base_;
   pid::PIDClimate *kiln_;
   time::RealTimeClock *time_;
+  sensor::Sensor *temperature_sensor_;
   RequestHandler *handler_;
 
   RecordNvs storage_{"kiln_library", true, TOMBSTONE_BYTES};

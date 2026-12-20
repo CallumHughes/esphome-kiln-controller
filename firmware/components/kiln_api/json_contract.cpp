@@ -1,6 +1,7 @@
 #include "json_contract.h"
 
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <utility>
 
@@ -28,16 +29,59 @@ std::string error_response(const std::string &reason) {
   return "{\"status\": \"error\", \"reason\": \"" + reason + "\"}";
 }
 
+static void write_opening(JsonObject root, const KilnStateView &state) {
+  root["last_firing"] = nullptr;
+  root["opening"] = nullptr;
+  if (state.running || state.recovery)
+    return;
+
+  if (state.last_firing) {
+    const auto &snapshot = state.last_firing->snapshot;
+    const auto &end = state.last_firing->end;
+    JsonObject last = root["last_firing"].to<JsonObject>();
+    last["id"] = snapshot.id;
+    last["schedule"]["name"] = snapshot.name;
+    last["schedule"]["steps"] = snapshot.steps;
+    last["started_at"] = snapshot.started_at;
+    last["start_temperature"] = snapshot.start_temperature;
+    last["ended_at"] = end.ended_at;
+    last["peak_temperature"] = end.peak_temperature;
+    last["outcome"] = end.outcome == FiringOutcome::COMPLETED ? "completed" :
+                      end.outcome == FiringOutcome::CANCELLED ? "cancelled" : "fault";
+  }
+
+  const char *phase = "unknown";
+  const bool valid = state.heater_off && state.reading_remaining_ms > 0 && std::isfinite(state.temperature);
+  if (valid) {
+    if (state.temperature > state.ready_temperature)
+      phase = "cooling";
+    else
+      phase = state.last_firing ? "ready" : "idle";
+  }
+  root["opening"]["phase"] = phase;
+  root["opening"]["ready_temperature"] = state.ready_temperature;
+  root["opening"]["valid_for_ms"] = valid ? state.reading_remaining_ms : 0;
+}
+
 void write_state(JsonObject root, const KilnStateView &state) {
   root["id"] = state.id;
   root["step"] = state.step;
   root["running"] = state.running;
   root["started_at"] = state.started_at;
   root["start_temperature"] = state.start_temperature;
-  root["temperature"] = state.temperature;
+  if (!state.running && !state.recovery && std::isfinite(state.temperature)) {
+    // ArduinoJson can round the next float above the threshold down to it.
+    // Keep enough significant digits to round-trip the reading used by write_opening().
+    char number[24];
+    std::snprintf(number, sizeof(number), "%.*g", std::numeric_limits<float>::max_digits10, state.temperature);
+    root["temperature"] = ArduinoJson::serialized(number);
+  } else {
+    root["temperature"] = state.temperature;
+  }
   root["target_temperature"] = state.target_temperature;
   root["schedule"]["name"] = state.schedule_name;
   root["schedule"]["steps"] = state.steps;
+  write_opening(root, state);
   if (!state.recovery) {
     root["recovery"] = nullptr;
     return;

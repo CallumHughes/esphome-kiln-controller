@@ -79,7 +79,13 @@ test("starts a saved schedule after confirmation, then stops it from Status", as
 
 	await page.getByRole("button", { name: "Stop firing" }).click();
 	await stop.getByRole("button", { name: "Stop firing" }).click();
-	await expect(page.getByText("No schedule running")).toBeVisible();
+	await expect(page.getByText("Cancelled", { exact: true })).toBeVisible();
+	await expect(
+		page.getByRole("heading", { name: "Ready to open" })
+	).toBeVisible({ timeout: 12_000 });
+	await expect(
+		page.getByRole("heading", { name: "Last firing" })
+	).toBeVisible();
 	expect((await kilnState(request)).running).toBe(false);
 });
 

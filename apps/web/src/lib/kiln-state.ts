@@ -5,6 +5,7 @@ import { STEP_LIMITS } from "./schedule-library";
 
 export interface Reading {
 	etag: string | null;
+	openingExpiresAt: number;
 	/** The temperature is still useful, but the recovery has been resumed. */
 	resumed?: boolean;
 	state: KilnState;
@@ -97,6 +98,53 @@ function isRecovery(value: unknown) {
 	);
 }
 
+function isLastFiring(value: unknown) {
+	return (
+		isObject(value) &&
+		Number.isSafeInteger(value.id) &&
+		isSchedule(value.schedule) &&
+		isNumber(value.started_at) &&
+		isNumber(value.ended_at) &&
+		isNumber(value.start_temperature) &&
+		isNumber(value.peak_temperature) &&
+		(value.outcome === "completed" ||
+			value.outcome === "cancelled" ||
+			value.outcome === "fault")
+	);
+}
+
+function validOpening(state: Record<string, unknown>) {
+	const { opening, last_firing, temperature } = state;
+	// Older firmware has neither field.
+	if (opening === undefined && last_firing === undefined) {
+		return true;
+	}
+	if (state.running || state.recovery) {
+		return opening === null && last_firing === null;
+	}
+	if (last_firing !== null && !isLastFiring(last_firing)) {
+		return false;
+	}
+	if (
+		!(isObject(opening) && isNumber(opening.ready_temperature)) ||
+		opening.ready_temperature < 0 ||
+		opening.ready_temperature > 1400 ||
+		!inRange(opening.valid_for_ms, { min: 0, max: 5000 })
+	) {
+		return false;
+	}
+	if (opening.phase === "unknown") {
+		return opening.valid_for_ms === 0;
+	}
+	if (!isNumber(temperature) || opening.valid_for_ms === 0) {
+		return false;
+	}
+	if (temperature > opening.ready_temperature) {
+		return opening.phase === "cooling";
+	}
+	return opening.phase === (last_firing ? "ready" : "idle");
+}
+
 // ESPHome answers HTTP 200 with `{}` when the state JSON overflows its buffer.
 // Check the fields the UI reads by hand so zod stays out of the bundle.
 // Only the fields for the live readings and step list are required, so a
@@ -110,6 +158,7 @@ function isKilnState(value: unknown): value is KilnState {
 		return false;
 	}
 	return (
+		validOpening(value) &&
 		(value.id === undefined || Number.isSafeInteger(value.id)) &&
 		typeof value.running === "boolean" &&
 		Number.isSafeInteger(value.step) &&
@@ -146,6 +195,9 @@ async function readState(
 	signal: AbortSignal,
 	previous?: Reading
 ): Promise<Reading> {
+	// Count the whole round trip against the advisory. A slow response or a
+	// cached 304 must never extend the life of a sensor publication.
+	const requestedAt = Date.now();
 	const response = await fetch(`${import.meta.env.VITE_KILN_URL}kiln/state`, {
 		cache: "no-store",
 		headers: previous?.etag ? { "If-None-Match": previous.etag } : {},
@@ -164,6 +216,7 @@ async function readState(
 	return {
 		state: { ...state, id: state.id ?? 0, recovery: state.recovery ?? null },
 		etag: response.headers.get("ETag"),
+		openingExpiresAt: requestedAt + (state.opening?.valid_for_ms ?? 0),
 	};
 }
 

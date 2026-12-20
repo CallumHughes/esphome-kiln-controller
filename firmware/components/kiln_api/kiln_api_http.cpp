@@ -53,12 +53,11 @@ void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
   } else if (request->method() == HTTP_POST) {
     std::unique_lock<std::mutex> lock(control_mutex_);
     ESP_LOGI(TAG, "Cancelled schedule %s, shutdown kiln", this->schedule_name.c_str());
-    const uint32_t ended = this->firing_id_;
-    this->reset_progress();
+    const auto ended = finish_progress_(FiringOutcome::CANCELLED);
     this->pending_mode_ = climate::CLIMATE_MODE_OFF;
     this->pending_mode_change_ = true;
     // Stop even if flash fails, but acknowledge only a durable stop.
-    const bool stopped = this->firing_store_.cancel(ended, this->now_(), this->peak_temperature_);
+    const bool stopped = this->firing_store_.cancel(ended.id, ended.ended_at, ended.peak_temperature);
     lock.unlock();
     if (!stopped) {
       ESP_LOGE(TAG, "Couldn't persist firing stop. Retry cancel");
@@ -140,6 +139,7 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     }
 
     // request is valid and the kiln is idle: start the new schedule
+    summary_.reset();
     this->reset_progress();
     // set the target temperature to the current temperature for the update loop to start at the right temp
     kiln_->target_temperature = kiln_->current_temperature;
@@ -229,7 +229,7 @@ void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
   this->started_at_ = firing->snapshot.started_at;
   this->firing_id_ = id;
   this->resumes_ = progress.resumes + 1;
-  this->peak_temperature_ = progress.peak_temperature;
+  this->peak_temperature_ = firing_peak(progress.peak_temperature, current);
   ESP_LOGI(TAG, "Resuming schedule %s at step %d, heating kiln", this->schedule_name.c_str(), progress.step);
   this->checkpoint_countdown_ = CHECKPOINT_INTERVAL;
   this->pending_mode_ = climate::CLIMATE_MODE_HEAT;

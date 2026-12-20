@@ -15,6 +15,16 @@ one-line summary and link here.
 ramp, hold or cancel behaviour changes. No release has been tagged yet, and no
 logged firing records its firmware commit, so this is still owed:
 
+- **Last firing and cooling** ([#69](https://github.com/CallumHughes/esphome-kiln-controller/issues/69)).
+  Complete a short supervised firing above the opening threshold. Check
+  the schedule, timestamps, peak and outcome against the observed firing.
+  Verify the heater stays off during cooling, the summary returns after a
+  reboot and clock sync, and Ready to open appears only at or below the
+  configured threshold with a valid reading. Check cancellation too.
+  With the heater isolated and the kiln cold, interrupt sensor updates
+  while polling. Verify the advisory becomes unknown after five seconds
+  and only returns to ready after a fresh reading.
+
 - **Short supervised firing** on a build that includes `5e71301` (a ramp
   writes the step target, so a hold runs exactly there) and `f8c6739`
   ([#67](https://github.com/CallumHughes/esphome-kiln-controller/pull/67):

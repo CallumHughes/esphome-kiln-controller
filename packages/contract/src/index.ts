@@ -200,6 +200,22 @@ export const ResumeRequest = z.object(
 );
 export type ResumeRequest = z.infer<typeof ResumeRequest>;
 
+// Snapshot and end record of a firing stopped less than 24 hours ago.
+// A zero timestamp means the clock had not synced.
+export const LastFiring = z.strictObject({
+	id: z.int().min(1).max(4_294_967_295),
+	schedule: z.strictObject({
+		name: z.string(),
+		steps: z.array(ScheduleStep).min(1),
+	}),
+	started_at: z.int().nonnegative(),
+	start_temperature: z.int(),
+	ended_at: z.int().nonnegative(),
+	peak_temperature: z.number(),
+	outcome: z.enum(["completed", "cancelled", "fault"]),
+});
+export type LastFiring = z.infer<typeof LastFiring>;
+
 // Response of GET /kiln/state, as built by write_state() in json_contract.cpp.
 // Strict: an unknown field is a contract change, not something to ignore.
 export const KilnState = z
@@ -234,7 +250,38 @@ export const KilnState = z
 		}),
 		// an interrupted firing awaiting review, or null
 		recovery: Recovery.nullable(),
+		last_firing: LastFiring.nullable(),
+		// Independent of summary expiry. Null during firing and recovery.
+		opening: z
+			.strictObject({
+				phase: z.enum(["unknown", "cooling", "ready", "idle"]),
+				ready_temperature: z.int().min(0).max(1400),
+				// Whole milliseconds left before the sensor publication expires.
+				valid_for_ms: z.int().min(0).max(5000),
+			})
+			.nullable(),
 	})
+	.refine(
+		({ running, recovery, opening, last_firing, temperature }) => {
+			if (running || recovery) {
+				return opening === null && last_firing === null;
+			}
+			if (!opening) {
+				return false;
+			}
+			if (opening.phase === "unknown") {
+				return opening.valid_for_ms === 0;
+			}
+			if (temperature === null || opening.valid_for_ms === 0) {
+				return false;
+			}
+			if (temperature > opening.ready_temperature) {
+				return opening.phase === "cooling";
+			}
+			return opening.phase === (last_firing ? "ready" : "idle");
+		},
+		{ error: "opening status must agree with the firing and temperature" }
+	)
 	.refine((s) => s.running === s.id > 0, {
 		error: "id must be at least 1 exactly while running, and 0 when idle",
 	})

@@ -10,7 +10,7 @@ import type {
 import type { RecoveryLimits } from "./firing-recovery";
 import { checkRecovery, DEFAULT_RECOVERY_LIMITS } from "./firing-recovery";
 import type { FiringOutcome } from "./firing-store";
-import { FiringStore } from "./firing-store";
+import { FiringStore, firingPeak } from "./firing-store";
 import type { Step } from "./schedule-runner";
 import { Event, ScheduleRunner } from "./schedule-runner";
 import { ThermalModel } from "./thermal-model";
@@ -35,6 +35,7 @@ export interface SimulatedKilnOptions {
 	model?: ThermalModel;
 	// Unix epoch at simulator start. Return 0 to act as if NTP never synced.
 	now?: () => number;
+	readyTemperature?: number;
 	// starting kiln temperature in °C; NaN is a sensor with no reading yet
 	temperature?: number;
 }
@@ -76,6 +77,8 @@ export class SimulatedKiln {
 	#checkpointCountdown = 0;
 	// Simulated seconds since startup, including time without power.
 	#clockOffset = 0;
+	#stoppedAt: number | null = null;
+	readonly #readyTemperature: number;
 
 	#pendingModeChange = false;
 	#pendingMode: ClimateMode = "OFF";
@@ -84,11 +87,13 @@ export class SimulatedKiln {
 	readonly #listeners = new Set<LogListener>();
 
 	constructor({
+		readyTemperature = 50,
 		model = new ThermalModel(),
 		temperature = model.ambient,
 		now,
 		limits = DEFAULT_RECOVERY_LIMITS,
 	}: SimulatedKilnOptions = {}) {
+		this.#readyTemperature = readyTemperature;
 		this.model = model;
 		this.currentTemperature = f32(temperature);
 		const epoch = Math.floor(Date.now() / 1000);
@@ -158,8 +163,55 @@ export class SimulatedKiln {
 		return this.store.interrupted !== null;
 	}
 
+	#lastFiring(): KilnState["last_firing"] {
+		const { summary } = this.store;
+		if (!summary || summary.end.outcome === "discarded") {
+			return null;
+		}
+		const { snapshot, end } = summary;
+		if (this.#stoppedAt === null && !end.endedAt) {
+			return null;
+		}
+		const age =
+			this.#stoppedAt === null
+				? this.now() - end.endedAt
+				: this.#clockOffset - this.#stoppedAt;
+		if (age < 0 || age >= 86_400) {
+			return null;
+		}
+		return {
+			id: snapshot.id,
+			schedule: {
+				name: snapshot.name,
+				steps: snapshot.steps.map(([ramp, target, hold]) => [
+					ramp,
+					target,
+					hold,
+				]),
+			},
+			started_at: snapshot.startedAt,
+			start_temperature: snapshot.startTemperature,
+			ended_at: end.endedAt,
+			peak_temperature: float32ForJson(end.peakTemperature),
+			outcome: summary.end.outcome,
+		};
+	}
+
+	#openingPhase(recent: boolean) {
+		if (this.mode !== "OFF" || !Number.isFinite(this.currentTemperature)) {
+			return "unknown";
+		}
+		if (this.currentTemperature > this.#readyTemperature) {
+			return "cooling";
+		}
+		return recent ? "ready" : "idle";
+	}
+
 	// GET /kiln/state, in write_state()'s key order
 	state(): KilnState {
+		const idle = !(this.runner.running || this.recoveryPending);
+		const last = idle ? this.#lastFiring() : null;
+		const phase = this.#openingPhase(Boolean(last));
 		return {
 			id: this.runner.running ? this.#firingId : 0,
 			step: this.runner.currentStep,
@@ -175,6 +227,15 @@ export class SimulatedKiln {
 				name: this.scheduleName,
 				steps: this.runner.steps.map((s) => [s[0], s[1], s[2]]),
 			},
+			last_firing: last,
+			opening: idle
+				? {
+						phase,
+						ready_temperature: this.#readyTemperature,
+						// The model publishes on every simulated tick.
+						valid_for_ms: phase === "unknown" ? 0 : 5000,
+					}
+				: null,
 			recovery: this.#recovery(),
 		} as KilnState;
 	}
@@ -210,6 +271,8 @@ export class SimulatedKiln {
 	// KilnApi::end_firing_()
 	#endFiring(id: number, outcome: FiringOutcome): void {
 		if (id) {
+			this.#stoppedAt = this.#clockOffset;
+			this.#peak = firingPeak(this.#peak, this.currentTemperature);
 			this.store.end(id, outcome, this.now(), this.#peak);
 		}
 	}
@@ -280,8 +343,7 @@ export class SimulatedKiln {
 			);
 			ended = this.#firingId;
 			this.resetProgress();
-			// biome-ignore lint/suspicious/noUnnecessaryConditions: Biome reads the field's initial false as its type; start and cancel set it.
-		} else if (this.#pendingModeChange) {
+		} else if (this.pendingModeChange) {
 			this.#pendingModeChange = false;
 			this.#pendingModeCountdown = 0;
 			this.stateEtag += 1;
@@ -326,7 +388,7 @@ export class SimulatedKiln {
 		this.startedAt = snapshot.startedAt;
 		this.#firingId = id;
 		this.#resumes = progress.resumes + 1;
-		this.#peak = progress.peakTemperature;
+		this.#peak = firingPeak(progress.peakTemperature, current);
 		this.log(
 			"I",
 			`Resuming schedule ${snapshot.name} at step ${progress.step}, heating kiln`
@@ -353,6 +415,7 @@ export class SimulatedKiln {
 			}
 		}
 		this.#clockOffset += seconds;
+		this.#stoppedAt = null;
 		this.resetProgress();
 		this.runner = new ScheduleRunner();
 		this.mode = "OFF";
@@ -377,6 +440,10 @@ export class SimulatedKiln {
 			}
 			return Event.NONE;
 		}
+		const current = this.currentTemperature;
+		if (this.runner.running) {
+			this.#peak = firingPeak(this.#peak, current);
+		}
 		if (this.pendingModeChange) {
 			if (this.#pendingModeCountdown > 0) {
 				this.#pendingModeCountdown -= 1;
@@ -392,7 +459,6 @@ export class SimulatedKiln {
 		}
 
 		const step = this.runner.currentStep;
-		const current = this.currentTemperature;
 		const { event, target } = this.runner.tick(current, this.targetTemperature);
 
 		if (event === Event.FINISHED) {
@@ -405,9 +471,6 @@ export class SimulatedKiln {
 			this.mode = "OFF";
 			this.#endFiring(ended, "completed");
 			return event;
-		}
-		if (!Number.isNaN(current) && current > this.#peak) {
-			this.#peak = current;
 		}
 
 		this.stateEtag += 1;

@@ -44,6 +44,10 @@ The UI polls the simulator every five seconds while Status is open.
 To monitor a device instead, set `KILN_DEVICE_URL` in `apps/web/.env.local`
 and restart the dev server. The Schedules page stores schedules on the kiln.
 
+Status shows the [last firing and opening guidance](firmware/README.md#last-firing-and-opening-status)
+for 24 hours. A hot kiln continues to show Cooling after the summary expires.
+Use `SIM_SPEED=3600 pnpm dev` to watch a simulated firing cool faster.
+
 Run `pnpm --filter web test` for component tests. Before the first
 browser test, run `pnpm --filter e2e exec playwright install chromium`.
 `pnpm --filter web build` produces the device assets in
