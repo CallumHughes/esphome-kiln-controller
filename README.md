@@ -49,7 +49,10 @@ and restart the dev server. The React Schedules page stores schedules on the kil
 Run `pnpm --filter react-web test` for component tests. Before the first
 browser test, run `pnpm --filter e2e exec playwright install chromium`.
 `pnpm --filter react-web build` produces the device assets in
-`apps/react-web/dist`. GitHub Pages continues to publish the Svelte build.
+`apps/react-web/dist`. GitHub Pages publishes the Svelte build at the site root
+and the React build under `react/`. To try React on a device, set `css_url` and
+`js_url` to `https://callumhughes.github.io/esphome-kiln-controller/react/index.css`
+and `.../react/index.js`.
 Follow [the React migration](https://github.com/CallumHughes/esphome-kiln-controller/issues/34)
 for the rollout and feature backlog.
 
