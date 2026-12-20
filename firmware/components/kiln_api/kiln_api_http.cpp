@@ -12,6 +12,21 @@ namespace kiln_api {
 // largest schedule request body accepted, in bytes (exclusive)
 static const size_t MAX_BODY_SIZE = 4096;
 
+// Send a JSON body without copying it. beginResponse() with a std::string
+// copies the body into the response; with a pointer and size it keeps only
+// the pointer. AsyncWebServerRequest::send() writes the body with
+// httpd_resp_send() before it returns, so `body` only has to outlive send().
+// Checked against web_server_idf in ESPHome 2026.12.1: recheck send() and the
+// pointer overload of beginResponse() on every ESPHome bump.
+static void send_json(AsyncWebServerRequest *request, int code, const char *body, size_t size,
+                      bool no_store = false) {
+  auto *response =
+      request->beginResponse(code, "application/json", reinterpret_cast<const uint8_t *>(body), size);
+  if (no_store)
+    response->addHeader("Cache-Control", "no-store");
+  request->send(response);
+}
+
 bool KilnApi::canHandle(AsyncWebServerRequest *request) const {
   char url_buf[513] = {};
   request->url_to(url_buf);
@@ -32,9 +47,9 @@ void KilnApi::handle_state_request(AsyncWebServerRequest *request) {
   // the reading: an idle kiln's temperature, opening guidance, recovery and
   // last firing all change without a state change.
   std::unique_lock<std::mutex> lock(control_mutex_);
-  std::string state_json = this->get_state();
+  const auto state = this->get_state();
   lock.unlock();
-  request->send(request->beginResponse(200, "application/json", state_json));
+  send_json(request, 200, state.data(), state.size());
 }
 
 void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
@@ -300,10 +315,8 @@ void KilnApi::dispatch_request_(AsyncWebServerRequest *request) {
     const bool busy = post && (runner_.running() || pending_mode_change_ ||
                                kiln_->mode != climate::CLIMATE_MODE_OFF);
     lock.unlock();
-    auto result = library_request(library_, id, remove, post ? &body_ : nullptr, busy);
-    auto *response = request->beginResponse(result.status, "application/json", result.body);
-    response->addHeader("Cache-Control", "no-store");
-    request->send(response);
+    const auto result = library_request(library_, id, remove, post ? &body_ : nullptr, busy);
+    send_json(request, result.status, result.body.data(), result.body.size(), true);
     return;
   }
   if (path == "/schedule") {

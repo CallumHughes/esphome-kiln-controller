@@ -163,6 +163,29 @@ TEST_CASE("an ended firing is never offered") {
   }
 }
 
+TEST_CASE("the interrupted firing can be read in place") {
+  MemoryStorage storage;
+  uint32_t id;
+  {
+    FiringStore store(storage);
+    boot(store);
+    CHECK(store.read_interrupted([](const InterruptedFiring *firing) { return firing == nullptr; }));
+    id = store.begin(bisque());
+    REQUIRE(store.checkpoint(progress_of(id)));
+  }
+  FiringStore store(storage);
+  boot(store);
+  const auto copy = store.interrupted();
+  REQUIRE(copy);
+  store.read_interrupted([&](const InterruptedFiring *firing) {
+    REQUIRE(firing);
+    CHECK(firing->snapshot == copy->snapshot);
+    CHECK(firing->progress == copy->progress);
+  });
+  REQUIRE(store.end(id, FiringOutcome::DISCARDED, 0, 0));
+  CHECK(store.read_interrupted([](const InterruptedFiring *firing) { return firing == nullptr; }));
+}
+
 TEST_CASE("discarding an interrupted firing") {
   MemoryStorage storage;
   uint32_t id;

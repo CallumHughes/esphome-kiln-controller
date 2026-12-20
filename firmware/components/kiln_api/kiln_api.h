@@ -3,6 +3,7 @@
 #include <mutex>
 #include "esphome/core/component.h"
 #include "esphome/core/automation.h"
+#include "esphome/components/json/json_util.h"
 #include "esphome/components/web_server_base/web_server_base.h"
 #include "esphome/components/pid/pid_climate.h"
 #include "esphome/components/time/real_time_clock.h"
@@ -69,8 +70,9 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   // responses while holding it.
   std::mutex control_mutex_;
 
-  // Called with control_mutex_ held
-  std::string get_state();
+  // Called with control_mutex_ held. Send the buffer itself, as
+  // handle_state_request() does: converting it to std::string copies it.
+  json::SerializationBuffer<> get_state();
 
   // reset kiln to ready state
   void reset_progress();

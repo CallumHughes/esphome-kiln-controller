@@ -32,7 +32,7 @@ Rules that fix the layout:
 
 The component drives the PID climate with id `kiln`. That id is hardcoded, as `devices/example_kiln_api.yml` notes.
 
-It targets ESP32 with ESP-IDF only: the HTTP code uses `web_server_idf`'s request API (`url_to`, `beginResponse` with `std::string`), so ESP8266/Arduino builds fail. The example config is an M5Stack AtomS3 (ESP32-S3) with a KMeter-ISO on I2C.
+It targets ESP32 with ESP-IDF only: the HTTP code uses `web_server_idf`'s request API (`url_to`, `beginResponse`), so ESP8266/Arduino builds fail. The example config is an M5Stack AtomS3 (ESP32-S3) with a KMeter-ISO on I2C.
 
 ## API (all under `/kiln/`)
 
@@ -49,6 +49,7 @@ It targets ESP32 with ESP-IDF only: the HTTP code uses `web_server_idf`'s reques
 
 - Needs ESPHome ≥ 2026.7.0. That's the first release where `web_server_idf` passes JSON POST bodies to `handleBody()`.
 - `web_server_idf` only sends 200/204/400/401/404/409/422 on 2026.7. Any other code becomes a 500. Don't send 304. Rejected schedules are 409 (no sensor reading, or a schedule already running), 400 (body not delivered whole) or 422 (invalid schedule), with `{status:"error", reason}`.
+- `GET /kiln/state` and `/kiln/schedules` responses aren't copied: `send_json()` in `kiln_api_http.cpp` passes `beginResponse()` a pointer to the body, which works because `send()` writes it with `httpd_resp_send()` before it returns. Recheck both on every ESPHome bump. `get_state()` returns ESPHome's `SerializationBuffer`. Converting it to `std::string` copies it.
 - Mode changes go through `pending_mode_` plus a countdown in `update()`, so the HTTP response can flush first. Keep that pattern.
 - `update()` runs every second (`PollingComponent(1000)`). `ScheduleRunner::tick()` ramp maths assumes that 1 s tick.
 

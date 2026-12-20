@@ -274,7 +274,9 @@ LibraryResponse library_request(ScheduleLibrary &library, std::string_view id, b
   }
   if (output.overflowed())
     return library_error(LibraryResult::STORAGE);
+  // one allocation, rather than one each time the string grows
   std::string json;
+  json.reserve(measureJson(output));
   serializeJson(output, json);
   return {200, std::move(json)};
 }
