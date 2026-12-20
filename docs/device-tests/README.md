@@ -22,7 +22,7 @@ logged firing records its firmware commit, so this is still owed:
   reboot and clock sync, and Ready to open appears only at or below the
   configured threshold with a valid reading. Check cancellation too.
   With the heater isolated and the kiln cold, interrupt sensor updates
-  while polling. Verify the advisory becomes unknown after five seconds
+  while polling. Verify the advisory becomes unknown within 30 seconds
   and only returns to ready after a fresh reading.
 
 - **Short supervised firing** on a build that includes `5e71301` (a ramp

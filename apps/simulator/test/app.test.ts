@@ -549,7 +549,7 @@ describe("opening status", () => {
 		expect(kiln.mode).toBe("OFF");
 		expect((await getState()).opening).toMatchObject({
 			phase: "ready",
-			valid_for_ms: 5000,
+			valid_for_ms: 30_000,
 		});
 		kiln.currentTemperature = Number.NaN;
 		expect((await getState()).opening?.phase).toBe("unknown");

@@ -257,7 +257,7 @@ export const KilnState = z
 				phase: z.enum(["unknown", "cooling", "ready", "idle"]),
 				ready_temperature: z.int().min(0).max(1400),
 				// Whole milliseconds left before the sensor publication expires.
-				valid_for_ms: z.int().min(0).max(5000),
+				valid_for_ms: z.int().min(0).max(30_000),
 			})
 			.nullable(),
 	})

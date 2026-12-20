@@ -26,6 +26,6 @@
 	"opening": {
 		"phase": "ready",
 		"ready_temperature": 50,
-		"valid_for_ms": 5000
+		"valid_for_ms": 30000
 	}
 }

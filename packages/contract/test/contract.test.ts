@@ -143,7 +143,7 @@ describe("KilnState", () => {
 			{ last_firing: null },
 			{ opening: null },
 			{ opening: { ...ready.opening, valid_for_ms: 0 } },
-			{ opening: { ...ready.opening, valid_for_ms: 5001 } },
+			{ opening: { ...ready.opening, valid_for_ms: 30_001 } },
 		]) {
 			expect(KilnState.safeParse({ ...ready, ...change }).success).toBe(false);
 		}

@@ -550,7 +550,13 @@ test("expires guidance from the request start while keeping the summary and conn
 test("a cached ready reading cannot revive expired opening guidance on return", async () => {
 	vi.useFakeTimers();
 	const client = new QueryClient();
-	const read = async () => Response.json(ready);
+	// A reading near the end of its window, so it expires while the cached
+	// query is still live.
+	const read = async () =>
+		Response.json({
+			...ready,
+			opening: { ...ready.opening, valid_for_ms: 4000 },
+		});
 	renderStatus(read, client);
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	expect(screen.getByText("Ready to open")).toBeDefined();
@@ -562,21 +568,26 @@ test("a cached ready reading cannot revive expired opening guidance on return", 
 	expect(screen.queryByText("Ready to open")).toBeNull();
 });
 
-test("opening guidance expires without speeding up five-second polling", async () => {
+test("opening guidance stays steady through normal polling", async () => {
 	vi.useFakeTimers();
+	// The sensor publishes every second, so each poll sees a reading under a
+	// second old. The advisory must not lapse between polls.
 	const read = vi.fn(async () =>
 		Response.json({
 			...ready,
-			opening: { ...ready.opening, valid_for_ms: 4000 },
+			opening: { ...ready.opening, valid_for_ms: 29_000 },
 		})
 	);
 	renderStatus(read);
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	expect(screen.getByText("Ready to open")).toBeDefined();
+	// Just before each of the next polls, then past the first reading's window.
 	await act(() => vi.advanceTimersByTimeAsync(4800));
-	expect(screen.getByText("Opening status unavailable")).toBeDefined();
-	expect(read).toHaveBeenCalledTimes(1);
-	await act(() => vi.advanceTimersByTimeAsync(200));
-	expect(read).toHaveBeenCalledTimes(2);
 	expect(screen.getByText("Ready to open")).toBeDefined();
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(screen.getByText("Ready to open")).toBeDefined();
+	await act(() => vi.advanceTimersByTimeAsync(20_000));
+	expect(screen.getByText("Ready to open")).toBeDefined();
+	expect(screen.queryByText("Opening status unavailable")).toBeNull();
+	expect(read).toHaveBeenCalledTimes(6);
 });
