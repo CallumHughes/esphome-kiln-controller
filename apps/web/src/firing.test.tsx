@@ -35,6 +35,9 @@ const PLAN = /fires from about 20 °C through 2 steps/u;
 const UNSAVED = /Save or discard your changes/u;
 const ELSEWHERE = /Another firing started before this one/u;
 const HEATING_NAME = heating.schedule.name;
+const RECONNECTING_NOTE =
+	/Waiting for the kiln to respond\. Stop stays available/u;
+const DISCONNECTED_NOTE = /a stop request may not reach it/u;
 
 const starts = (kiln: FakeKiln) =>
 	kiln.requests.filter((request) => request === "POST /kiln/schedule");
@@ -77,11 +80,23 @@ test("an acknowledged start leaves Stop available even if every subsequent poll 
 		kiln.down = true;
 	};
 	fireEvent.click(dialogButton("Start firing"));
+	// The cached reading predates the start, so it can't hide Stop.
+	expect(
+		await screen.findByRole("button", {
+			name: "Stop firing",
+			description: RECONNECTING_NOTE,
+		})
+	).toBeDefined();
 	await screen.findByText("Disconnected");
 	expect(kiln.firing).toEqual(bisque);
 	expect(screen.queryByText("No schedule running")).toBeNull();
 	expect(screen.getByText("Firing status unknown")).toBeDefined();
-	fireEvent.click(screen.getByRole("button", { name: "Stop firing" }));
+	fireEvent.click(
+		screen.getByRole("button", {
+			name: "Stop firing",
+			description: DISCONNECTED_NOTE,
+		})
+	);
 	await screen.findByRole("alertdialog");
 	kiln.down = false;
 	fireEvent.click(dialogButton("Stop firing"));
@@ -484,6 +499,105 @@ test("a failed poll leaves Stop available for the same firing", async () => {
 	await act(() => client.refetchQueries());
 	await screen.findByText("Disconnected");
 	expect(dialogButton("Stop firing").disabled).toBe(false);
+});
+
+test("a fresh visit shows no Stop until the first reading reports a firing", async () => {
+	const kiln = fakeKiln();
+	kiln.running = true;
+	const reading = Promise.withResolvers<Response>();
+	kiln.fetch.mockReturnValueOnce(reading.promise);
+	renderApp("/status");
+	expect(screen.getByText("Connecting…")).toBeDefined();
+	expect(screen.getByText("Waiting for the kiln…")).toBeDefined();
+	expect(screen.queryByRole("button", { name: "Stop firing" })).toBeNull();
+	await act(async () => reading.resolve(Response.json(heating)));
+	await screen.findByText("Step 1 of 3");
+	// Connected: Stop needs no caveat.
+	const stop = screen.getByRole("button", { name: "Stop firing" });
+	expect(stop.getAttribute("aria-describedby")).toBeNull();
+	expect(screen.queryByText("Waiting for the kiln…")).toBeNull();
+});
+
+test("a fresh visit that can't reach the kiln offers Stop with a warning", async () => {
+	const kiln = fakeKiln();
+	kiln.down = true;
+	renderApp("/status");
+	await screen.findByText("Disconnected");
+	expect(screen.getByText("Firing status unknown")).toBeDefined();
+	expect(screen.queryByText("Waiting for the kiln…")).toBeNull();
+	fireEvent.click(
+		screen.getByRole("button", {
+			name: "Stop firing",
+			description: DISCONNECTED_NOTE,
+		})
+	);
+	await screen.findByRole("alertdialog");
+	fireEvent.click(dialogButton("Stop firing"));
+	expect(await within(dialog()).findByText(UNCONFIRMED_STOP)).toBeDefined();
+	// Sent once, never retried.
+	expect(cancels(kiln)).toHaveLength(1);
+});
+
+test("Stop keeps its warning during a retry until the first reading succeeds", async () => {
+	const kiln = fakeKiln();
+	const retry = Promise.withResolvers<Response>();
+	kiln.fetch
+		.mockRejectedValueOnce(new Error("Offline"))
+		.mockReturnValueOnce(retry.promise);
+	const { client } = renderApp("/status");
+	await screen.findByText("Disconnected");
+
+	await act(async () => {
+		void client.refetchQueries();
+		// Flush Query's pending notification while the response is held.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+	expect(client.isFetching()).toBe(1);
+	expect(screen.getByText("Disconnected")).toBeDefined();
+	expect(screen.getByText(DISCONNECTED_NOTE)).toBeDefined();
+	expect(
+		screen.getByRole("button", {
+			name: "Stop firing",
+			description: DISCONNECTED_NOTE,
+		})
+	).toBeDefined();
+
+	await act(async () => retry.resolve(Response.json(idle)));
+	await screen.findByText("Connected");
+	expect(screen.queryByRole("button", { name: "Stop firing" })).toBeNull();
+});
+
+test("a running firing keeps Stop, with a warning, while disconnected", async () => {
+	const kiln = fakeKiln();
+	kiln.running = true;
+	const { client } = renderApp("/status");
+	await screen.findByText("Step 1 of 3");
+	kiln.down = true;
+	await act(() => client.refetchQueries());
+	await screen.findByText("Disconnected");
+	expect(screen.getByText(HEATING_NAME)).toBeDefined();
+	expect(
+		screen.getByRole("button", {
+			name: "Stop firing",
+			description: DISCONNECTED_NOTE,
+		})
+	).toBeDefined();
+	kiln.down = false;
+	await act(() => client.refetchQueries());
+	await screen.findByText("Connected");
+	expect(
+		screen
+			.getByRole("button", { name: "Stop firing" })
+			.getAttribute("aria-describedby")
+	).toBeNull();
+});
+
+test("an idle kiln confirmed since the page opened shows no Stop", async () => {
+	fakeKiln();
+	renderApp("/status");
+	await screen.findByText("No schedule running");
+	expect(screen.getByText("Connected")).toBeDefined();
+	expect(screen.queryByRole("button", { name: "Stop firing" })).toBeNull();
 });
 
 test("Status reports a stop it couldn't confirm", async () => {
