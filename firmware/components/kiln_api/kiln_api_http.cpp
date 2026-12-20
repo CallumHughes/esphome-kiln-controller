@@ -4,6 +4,7 @@
 #include "kiln_api.h"
 #include "esphome.h"
 #include "json_contract.h"
+#include <cinttypes>
 #include <cmath>
 
 namespace esphome {
@@ -33,7 +34,7 @@ void KilnApi::handle_state_request(AsyncWebServerRequest *request) {
   // the client would read it as a dead API. The ETag header stays so the
   // short-circuit can be restored if 304 is ever mapped.
   char etag[16];
-  snprintf(etag, sizeof(etag), "\"%u\"", this->state_etag_);
+  snprintf(etag, sizeof(etag), "\"%" PRIu32 "\"", this->state_etag_);
   std::string state_json = this->get_state();
   AsyncWebServerResponse *response = request->beginResponse(200, "application/json", state_json);
   response->addHeader("ETag", etag);
