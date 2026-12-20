@@ -66,7 +66,7 @@ function stateResponse(kiln: FakeKiln) {
 				: {
 						phase,
 						ready_temperature: 50,
-						valid_for_ms: phase === "unknown" ? 0 : 5000,
+						valid_for_ms: phase === "unknown" ? 0 : 30_000,
 					},
 		temperature: kiln.temperature,
 		recovery: running ? null : kiln.recovery,

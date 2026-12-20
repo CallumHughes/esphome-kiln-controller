@@ -177,13 +177,14 @@ When there is no running or interrupted firing, `opening` reports
 | `ready` | Heater off, at or below the threshold and a recent firing |
 | `idle` | Heater off, at or below the threshold and no recent firing |
 
-The PID's temperature sensor must publish at least once every five seconds
+The PID's temperature sensor must publish at least once every 30 seconds
 (the example publishes every second). When idle, the API reports a null
-temperature and `unknown` until the first reading and after five seconds
-without a new reading. A new publication counts even if the value is
-unchanged. Polling the API does not refresh the reading.
+temperature and `unknown` until the first reading and after 30 seconds
+without a new reading. The window spans several 5 s UI polls, so a working
+sensor never lets the advisory lapse between polls. A new publication counts
+even if the value is unchanged. Polling the API does not refresh the reading.
 
-`opening.valid_for_ms` gives the whole milliseconds left on that five-second
+`opening.valid_for_ms` gives the whole milliseconds left on that 30-second
 timer, or 0 when the phase is `unknown`. Status counts from the start of
 the request to allow for network delays. When the timer expires, it shows
 “Opening status unavailable” in place of Cooling or Ready to open until

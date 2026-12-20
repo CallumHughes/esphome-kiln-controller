@@ -466,7 +466,7 @@ TEST_CASE("opening needs the heater off and a valid reading, even with a recent 
   REQUIRE(c.summary);
   const std::string idle;
   const std::vector<ScheduleStep> none;
-  auto check = [&](float temperature, bool off, const char *expected, uint32_t remaining_ms = 5000) {
+  auto check = [&](float temperature, bool off, const char *expected, uint32_t remaining_ms = 30000) {
     const auto *recent = c.summary->recent(c.clock(), c.uptime) ? &*c.summary : nullptr;
     auto out = state_json({0, false, 0, 0, 0, temperature, 0, idle, none, nullptr, recent, 45, off, remaining_ms});
     CHECK(out["opening"]["valid_for_ms"] == (off && std::isfinite(temperature) ? remaining_ms : 0));
@@ -478,13 +478,13 @@ TEST_CASE("opening needs the heater off and a valid reading, even with a recent 
   TemperatureReading reading;
   CHECK(reading.remaining_ms(0) == 0);
   reading = {45, 1000000};
-  CHECK(reading.remaining_ms(5998999) == 1);
-  check(reading.temperature, true, "ready", reading.remaining_ms(5998999));
-  CHECK(reading.remaining_ms(5999999) == 0);
-  check(reading.temperature, true, "unknown", reading.remaining_ms(6000000));
-  reading = {45, 7000000};
-  CHECK(reading.remaining_ms(7000000) == 5000);
-  check(reading.temperature, true, "ready", reading.remaining_ms(7000000));
+  CHECK(reading.remaining_ms(30998999) == 1);
+  check(reading.temperature, true, "ready", reading.remaining_ms(30998999));
+  CHECK(reading.remaining_ms(30999999) == 0);
+  check(reading.temperature, true, "unknown", reading.remaining_ms(31000000));
+  reading = {45, 32000000};
+  CHECK(reading.remaining_ms(32000000) == 30000);
+  check(reading.temperature, true, "ready", reading.remaining_ms(32000000));
   check(44, false, "unknown");
   check(NAN, true, "unknown");
   c.uptime = 86400;
@@ -498,7 +498,7 @@ TEST_CASE("the first float above the opening threshold stays above it on the wir
   for (int threshold : {0, 50, 1400}) {
     CAPTURE(threshold);
     const float above = std::nextafter(static_cast<float>(threshold), INFINITY);
-    auto out = state_json({0, false, 0, 0, 0, above, 0, idle, none, nullptr, nullptr, threshold, true, 5000});
+    auto out = state_json({0, false, 0, 0, 0, above, 0, idle, none, nullptr, nullptr, threshold, true, 30000});
     CHECK(out["opening"]["phase"] == "cooling");
     CHECK(out["temperature"].as<double>() > threshold);
   }

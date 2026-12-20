@@ -129,7 +129,7 @@ function validOpening(state: Record<string, unknown>) {
 		!(isObject(opening) && isNumber(opening.ready_temperature)) ||
 		opening.ready_temperature < 0 ||
 		opening.ready_temperature > 1400 ||
-		!inRange(opening.valid_for_ms, { min: 0, max: 5000 })
+		!inRange(opening.valid_for_ms, { min: 0, max: 30_000 })
 	) {
 		return false;
 	}

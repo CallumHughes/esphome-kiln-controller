@@ -233,7 +233,7 @@ export class SimulatedKiln {
 						phase,
 						ready_temperature: this.#readyTemperature,
 						// The model publishes on every simulated tick.
-						valid_for_ms: phase === "unknown" ? 0 : 5000,
+						valid_for_ms: phase === "unknown" ? 0 : 30_000,
 					}
 				: null,
 			recovery: this.#recovery(),

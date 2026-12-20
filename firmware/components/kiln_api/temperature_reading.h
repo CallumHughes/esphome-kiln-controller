@@ -8,7 +8,10 @@ namespace esphome::kiln_api {
 // The PID can retain a finite value indefinitely after a failed sensor read.
 // Only a sensor publication (including an unchanged value) refreshes it.
 struct TemperatureReading {
-  static constexpr int64_t TIMEOUT_US = 5 * 1000000;
+  // Several poll intervals long, so normal polling never sees a valid reading
+  // lapse between polls, yet short enough that a silent sensor soon reads as
+  // unknown. Keep in step with `valid_for_ms` in packages/contract.
+  static constexpr int64_t TIMEOUT_US = 30 * 1000000;
   float temperature = NAN;
   int64_t published_at_us = 0;
 
