@@ -16,6 +16,7 @@ CONF_MAX_OUTAGE = "max_outage"
 CONF_MAX_TEMPERATURE_DROP = "max_temperature_drop"
 CONF_MAX_TEMPERATURE_RISE = "max_temperature_rise"
 CONF_MAX_RESUMES = "max_resumes"
+CONF_MEASURE_STATE_REQUESTS = "measure_state_requests"
 
 # When an interrupted firing may be resumed. Keep the defaults in step with
 # RecoveryLimits in firing_recovery.h and firmware/README.md.
@@ -57,6 +58,9 @@ CONFIG_SCHEMA = cv.All(
             ),
             cv.Optional("ready_temperature", default=50): cv.int_range(min=0, max=1400),
             cv.Optional(CONF_RECOVERY, default={}): RECOVERY_SCHEMA,
+            # Device measurement only (#104): log GET /kiln/state timings and
+            # free heap once a minute at DEBUG. Leave off in normal builds.
+            cv.Optional(CONF_MEASURE_STATE_REQUESTS, default=False): cv.boolean,
         },
     ).extend(cv.COMPONENT_SCHEMA),
 )
@@ -83,3 +87,5 @@ async def to_code(config):
             recovery[CONF_MAX_RESUMES],
         )
     )
+    if config[CONF_MEASURE_STATE_REQUESTS]:
+        cg.add_define("KILN_API_MEASURE_STATE")

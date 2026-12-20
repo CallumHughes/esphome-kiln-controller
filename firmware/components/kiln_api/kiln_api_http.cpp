@@ -5,6 +5,11 @@
 #include "esphome.h"
 #include "json_contract.h"
 #include <cmath>
+#ifdef KILN_API_MEASURE_STATE
+#include <algorithm>
+#include <esp_heap_caps.h>
+#include <esp_timer.h>
+#endif
 
 namespace esphome {
 namespace kiln_api {
@@ -46,11 +51,52 @@ void KilnApi::handle_state_request(AsyncWebServerRequest *request) {
   // doesn't map, and 304 is unmapped. A version counter also couldn't validate
   // the reading: an idle kiln's temperature, opening guidance, recovery and
   // last firing all change without a state change.
+#ifdef KILN_API_MEASURE_STATE
+  // build: waiting for the lock plus get_state(). send: send_json(), which
+  // returns once httpd_resp_send() has written the body to the socket.
+  const int64_t started = esp_timer_get_time();
+#endif
   std::unique_lock<std::mutex> lock(control_mutex_);
   const auto state = this->get_state();
   lock.unlock();
+#ifdef KILN_API_MEASURE_STATE
+  const int64_t built = esp_timer_get_time();
+  const size_t free_heap = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+#endif
   send_json(request, 200, state.data(), state.size());
+#ifdef KILN_API_MEASURE_STATE
+  this->record_state_request_(built - started, esp_timer_get_time() - built, state.size(), free_heap);
+#endif
 }
+
+#ifdef KILN_API_MEASURE_STATE
+void KilnApi::record_state_request_(int64_t build_us, int64_t send_us, size_t body_size, size_t free_heap) {
+  static constexpr int64_t WINDOW_US = 60 * 1000 * 1000;
+  std::lock_guard<std::mutex> guard(state_stats_mutex_);
+  auto &s = this->state_stats_;
+  const int64_t now = esp_timer_get_time();
+  if (s.requests == 0)
+    s.window_start = now - build_us - send_us;
+  s.requests++;
+  s.build_total += build_us;
+  s.build_max = std::max(s.build_max, build_us);
+  s.send_total += send_us;
+  s.send_max = std::max(s.send_max, send_us);
+  s.body_max = std::max(s.body_max, body_size);
+  s.free_min = std::min(s.free_min, free_heap);
+  if (now - s.window_start < WINDOW_US)
+    return;
+  ESP_LOGD(TAG,
+           "State: %u requests in %.1f s, body max %u B, build avg %.2f max %.2f ms, send avg %.2f max %.2f ms, "
+           "free heap min %u B in window, %u B now, %u B lowest since boot, largest block %u B",
+           (unsigned) s.requests, (now - s.window_start) / 1e6f, (unsigned) s.body_max,
+           s.build_total / 1e3f / s.requests, s.build_max / 1e3f, s.send_total / 1e3f / s.requests,
+           s.send_max / 1e3f, (unsigned) s.free_min, (unsigned) heap_caps_get_free_size(MALLOC_CAP_8BIT),
+           (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
+           (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+  s = StateRequestStats{};
+}
+#endif
 
 void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
   if (request->method() == HTTP_OPTIONS) {
