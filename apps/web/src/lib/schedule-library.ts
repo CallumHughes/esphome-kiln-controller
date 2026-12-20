@@ -301,6 +301,33 @@ export function useUpdateSchedule() {
 	});
 }
 
+/**
+ * Drops a deleted schedule from the cache once nothing shows it. Removing it
+ * while its page is still open makes that page read it again, get a 404 and
+ * report it as deleted in another browser before it navigates away.
+ */
+function forget(client: QueryClient, id: string) {
+	const cache = client.getQueryCache();
+	const query = cache.find({ queryKey: scheduleKey(id), exact: true });
+	if (!query) {
+		return;
+	}
+	if (query.getObserversCount() === 0) {
+		cache.remove(query);
+		return;
+	}
+	const unsubscribe = cache.subscribe((event) => {
+		if (
+			event.type === "observerRemoved" &&
+			event.query === query &&
+			query.getObserversCount() === 0
+		) {
+			unsubscribe();
+			cache.remove(query);
+		}
+	});
+}
+
 export function useDeleteSchedule() {
 	const client = useQueryClient();
 	return useMutation({
@@ -311,7 +338,7 @@ export function useDeleteSchedule() {
 			client.setQueryData<ScheduleSummary[]>(libraryKey, (list) =>
 				list?.filter((entry) => entry.id !== input.id)
 			);
-			client.removeQueries({ queryKey: scheduleKey(input.id), exact: true });
+			forget(client, input.id);
 			client.invalidateQueries({ queryKey: libraryKey, exact: true });
 		},
 		onError: (error, input) => refreshAfter(client, error, input.id),

@@ -389,7 +389,7 @@ test("doesn't ask after a successful save", async () => {
 
 test("deletes with unsaved edits without asking twice", async () => {
 	const kiln = fakeKiln([bisque]);
-	await openSchedule();
+	const { client } = await openSchedule();
 	type("Step 1 Ramp (°C/h)", "90");
 	press("Delete");
 	fireEvent.click(
@@ -400,6 +400,13 @@ test("deletes with unsaved edits without asking twice", async () => {
 	expect(await screen.findByText("No saved schedules")).toBeDefined();
 	expect(screen.queryByRole("alertdialog")).toBeNull();
 	expect(kiln.entries.size).toBe(0);
+	// Reading the deleted schedule again would show it as deleted elsewhere.
+	const deleted = kiln.requests.indexOf("POST /kiln/schedules/1-1/delete");
+	expect(kiln.requests.slice(deleted)).not.toContain("GET /kiln/schedules/1-1");
+	// Once its page has gone, the cache forgets it.
+	await waitFor(() =>
+		expect(client.getQueryState(scheduleKey("1-1"))).toBeUndefined()
+	);
 });
 
 test("shows a newer revision from elsewhere while there are no edits", async () => {
