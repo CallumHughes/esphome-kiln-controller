@@ -141,13 +141,15 @@ bool decode_end(const RecordBytes &bytes, FiringEnd &end) {
   return end.id != 0;
 }
 
-bool FiringStore::load() {
+bool FiringStore::load(std::optional<FiringSummary> *summary) {
   std::lock_guard<std::mutex> lock(mutex_);
   next_id_ = 1;
-  return load_();
+  return load_(summary);
 }
 
-bool FiringStore::load_() {
+bool FiringStore::load_(std::optional<FiringSummary> *summary) {
+  if (summary)
+    summary->reset();
   ready_ = false;
   cancel_pending_read_ = false;
   interrupted_.reset();
@@ -221,6 +223,9 @@ bool FiringStore::load_() {
       firing.progress = copy;
     }
     interrupted_ = std::move(firing);
+  } else if (summary && snapshot && last_end_ && snapshot->id == ended && ended == newest &&
+             last_end_->outcome != FiringOutcome::DISCARDED) {
+    *summary = FiringSummary{std::move(*snapshot), *last_end_, std::nullopt};
   }
   ready_ = true;
   return true;
@@ -304,6 +309,7 @@ bool FiringStore::resume(uint32_t id, uint32_t now, float temperature) {
   progress.saved_at = now;
   progress.target_temperature = temperature;
   progress.temperature = temperature;
+  progress.peak_temperature = firing_peak(progress.peak_temperature, temperature);
   ++progress.resumes;
   // Either copy can become the fallback after a reset. Replace and verify
   // both before allowing heat so neither can refund a successful resume.

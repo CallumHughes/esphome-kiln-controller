@@ -97,6 +97,52 @@ function isRecovery(value: unknown) {
 	);
 }
 
+function isLastFiring(value: unknown) {
+	return (
+		isObject(value) &&
+		Number.isSafeInteger(value.id) &&
+		isSchedule(value.schedule) &&
+		isNumber(value.started_at) &&
+		isNumber(value.ended_at) &&
+		isNumber(value.start_temperature) &&
+		isNumber(value.peak_temperature) &&
+		(value.outcome === "completed" ||
+			value.outcome === "cancelled" ||
+			value.outcome === "fault")
+	);
+}
+
+function validOpening(state: Record<string, unknown>) {
+	const { opening, last_firing, temperature } = state;
+	// Older firmware has neither field.
+	if (opening === undefined && last_firing === undefined) {
+		return true;
+	}
+	if (state.running || state.recovery) {
+		return opening === null && last_firing === null;
+	}
+	if (last_firing !== null && !isLastFiring(last_firing)) {
+		return false;
+	}
+	if (
+		!(isObject(opening) && isNumber(opening.ready_temperature)) ||
+		opening.ready_temperature < 0 ||
+		opening.ready_temperature > 1400
+	) {
+		return false;
+	}
+	if (opening.phase === "unknown") {
+		return true;
+	}
+	if (!isNumber(temperature)) {
+		return false;
+	}
+	if (temperature > opening.ready_temperature) {
+		return opening.phase === "cooling";
+	}
+	return opening.phase === (last_firing ? "ready" : "idle");
+}
+
 // ESPHome answers HTTP 200 with `{}` when the state JSON overflows its buffer.
 // Check the fields the UI reads by hand so zod stays out of the bundle.
 // Only the fields for the live readings and step list are required, so a
@@ -110,6 +156,7 @@ function isKilnState(value: unknown): value is KilnState {
 		return false;
 	}
 	return (
+		validOpening(value) &&
 		(value.id === undefined || Number.isSafeInteger(value.id)) &&
 		typeof value.running === "boolean" &&
 		Number.isSafeInteger(value.step) &&

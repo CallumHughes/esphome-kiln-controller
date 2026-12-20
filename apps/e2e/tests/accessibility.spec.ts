@@ -238,7 +238,11 @@ for (const colorScheme of ["light", "dark"] as const) {
 			await expect(dialog).toBeVisible();
 			await expectAccessible(page, isMobile);
 			await dialog.getByRole("button", { name: "Stop firing" }).click();
-			await expect(page.getByText("No schedule running")).toBeVisible();
+			await expect(page.getByText("Cancelled", { exact: true })).toBeVisible();
+			await expect(
+				page.getByRole("heading", { name: "Ready to open" })
+			).toBeVisible({ timeout: 12_000 });
+			await expectAccessible(page, isMobile);
 		});
 
 		it("interrupted firing and its dialogs", async ({

@@ -5,6 +5,7 @@
 // includes, so the host tests can build it. See "Firing recovery" in
 // firmware/README.md for the record layout, write cadence and failure modes.
 
+#include <cmath>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -29,6 +30,10 @@ struct FiringSnapshot {
 };
 
 enum class FiringPhase : uint8_t { RAMP = 0, HOLD = 1 };
+
+inline float firing_peak(float peak, float current) {
+  return std::isfinite(current) && current > peak ? current : peak;
+}
 
 // How far the firing had got.
 struct FiringProgress {
@@ -62,6 +67,20 @@ struct FiringEnd {
   float peak_temperature = 0;
 };
 
+struct FiringSummary {
+  FiringSnapshot snapshot;
+  FiringEnd end;
+  // Available only on the boot that saw the firing stop.
+  std::optional<uint32_t> stopped_uptime;
+
+  bool recent(uint32_t now, uint32_t uptime) const {
+    constexpr uint32_t DAY = 24 * 60 * 60;
+    if (stopped_uptime)
+      return uptime - *stopped_uptime < DAY;
+    return end.ended_at && now >= end.ended_at && now - end.ended_at < DAY;
+  }
+};
+
 // A firing that was running when the controller last stopped.
 struct InterruptedFiring {
   FiringSnapshot snapshot;
@@ -89,7 +108,7 @@ class FiringStore {
 
   // Read the records at boot. False when storage can't be read or holds a
   // format this firmware doesn't know: then nothing is offered or written.
-  bool load();
+  bool load(std::optional<FiringSummary> *summary = nullptr);
   bool ready() const;
 
   // The firing to offer for resuming, if any.
@@ -120,7 +139,7 @@ class FiringStore {
   bool end(uint32_t id, FiringOutcome outcome, uint32_t ended_at, float peak_temperature);
 
  protected:
-  bool load_();
+  bool load_(std::optional<FiringSummary> *summary = nullptr);
   bool checkpoint_(FiringProgress progress);
   bool end_(FiringEnd end);
   // not running as recorded, under review or awaiting its end: nothing of

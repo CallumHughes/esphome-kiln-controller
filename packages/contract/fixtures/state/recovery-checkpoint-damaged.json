@@ -23,5 +23,7 @@
 		"reset_reason": "unknown",
 		"eligible": false,
 		"reasons": ["checkpoint_damaged", "sensor_not_ready"]
-	}
+	},
+	"last_firing": null,
+	"opening": null
 }

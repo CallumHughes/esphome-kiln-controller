@@ -30,5 +30,7 @@
 		"reset_reason": "power_on",
 		"eligible": true,
 		"reasons": []
-	}
+	},
+	"last_firing": null,
+	"opening": null
 }

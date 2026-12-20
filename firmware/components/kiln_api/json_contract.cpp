@@ -28,6 +28,38 @@ std::string error_response(const std::string &reason) {
   return "{\"status\": \"error\", \"reason\": \"" + reason + "\"}";
 }
 
+static void write_opening(JsonObject root, const KilnStateView &state) {
+  root["last_firing"] = nullptr;
+  root["opening"] = nullptr;
+  if (state.running || state.recovery)
+    return;
+
+  if (state.last_firing) {
+    const auto &snapshot = state.last_firing->snapshot;
+    const auto &end = state.last_firing->end;
+    JsonObject last = root["last_firing"].to<JsonObject>();
+    last["id"] = snapshot.id;
+    last["schedule"]["name"] = snapshot.name;
+    last["schedule"]["steps"] = snapshot.steps;
+    last["started_at"] = snapshot.started_at;
+    last["start_temperature"] = snapshot.start_temperature;
+    last["ended_at"] = end.ended_at;
+    last["peak_temperature"] = end.peak_temperature;
+    last["outcome"] = end.outcome == FiringOutcome::COMPLETED ? "completed" :
+                      end.outcome == FiringOutcome::CANCELLED ? "cancelled" : "fault";
+  }
+
+  const char *phase = "unknown";
+  if (state.heater_off && std::isfinite(state.temperature)) {
+    if (state.temperature > state.ready_temperature)
+      phase = "cooling";
+    else
+      phase = state.last_firing ? "ready" : "idle";
+  }
+  root["opening"]["phase"] = phase;
+  root["opening"]["ready_temperature"] = state.ready_temperature;
+}
+
 void write_state(JsonObject root, const KilnStateView &state) {
   root["id"] = state.id;
   root["step"] = state.step;
@@ -38,6 +70,7 @@ void write_state(JsonObject root, const KilnStateView &state) {
   root["target_temperature"] = state.target_temperature;
   root["schedule"]["name"] = state.schedule_name;
   root["schedule"]["steps"] = state.steps;
+  write_opening(root, state);
   if (!state.recovery) {
     root["recovery"] = nullptr;
     return;

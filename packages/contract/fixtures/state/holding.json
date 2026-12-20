@@ -10,5 +10,7 @@
 		"name": "bisque",
 		"steps": [[80, 600, 0], [150, 1000, 15], [150, 700, 30]]
 	},
-	"recovery": null
+	"recovery": null,
+	"last_firing": null,
+	"opening": null
 }

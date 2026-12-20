@@ -214,10 +214,15 @@ TEST_CASE("either surviving progress copy enforces the resume limit") {
   const auto id = controller.firing_id;
   controller.boot();
   CHECK(controller.kiln.runner.start_temperature() == 0);
+  controller.kiln.current_temperature = 30;
   REQUIRE(controller.resume(id) == nullptr);
   SUBCASE("first copy damaged") { controller.storage.records.at(FIRING_PROGRESS_KEY).back() ^= 1; }
   SUBCASE("second copy damaged") { controller.storage.records.at(FIRING_PROGRESS_KEY + 1).back() ^= 1; }
   controller.boot();
+  const auto firing = controller.store->interrupted();
+  REQUIRE(firing);
+  REQUIRE(firing->progress);
+  CHECK(firing->progress->peak_temperature == 30);
   const auto review = controller.review();
   REQUIRE(review);
   REQUIRE(review->reasons.size() == 1);
@@ -274,6 +279,8 @@ TEST_CASE("failed completion and fault stops block starts until cancel persists 
   c.storage.fail_erase_key = FIRING_PROGRESS_KEY;
   auto outcome = FiringOutcome::COMPLETED;
   SUBCASE("completion") {
+    while (c.heat_delay > 0)
+      REQUIRE(c.update() == test::Event::NONE);
     REQUIRE(c.update() == test::Event::STEP_ADVANCED);
     REQUIRE(c.update() == test::Event::FINISHED);
   }
@@ -703,4 +710,83 @@ TEST_CASE("with the firing records disabled, firings still have ids") {
   CHECK(c.store->recorded(2));
   c.fault();
   CHECK_FALSE(c.store->has_pending_end());
+}
+
+TEST_CASE("the latest matching end and snapshot restore a summary for less than a day") {
+  test::Controller c;
+  REQUIRE(c.start(bisque().steps, "Bisque"));
+  const auto start = c.now;
+  c.now += 3600;
+  c.kiln.current_temperature = 515.5f;
+  REQUIRE(c.cancel());
+  REQUIRE(c.summary);
+  auto snapshot = c.summary->snapshot;
+  CHECK(snapshot.name == "Bisque");
+  CHECK(snapshot.steps == bisque().steps);
+  CHECK(snapshot.started_at == start);
+  CHECK(snapshot.start_temperature == 20);
+  c.boot();
+  REQUIRE(c.summary);
+  CHECK(c.summary->snapshot == snapshot);
+  CHECK(c.summary->end.outcome == FiringOutcome::CANCELLED);
+  CHECK(c.summary->end.peak_temperature == 515.5f);
+  CHECK(c.summary->end.ended_at == c.now);
+  CHECK_FALSE(c.summary->recent(0, 0));
+  CHECK_FALSE(c.summary->recent(c.now - 1, 0));
+  CHECK(c.summary->recent(c.now + 86399, 0));
+  CHECK_FALSE(c.summary->recent(c.now + 86400, 0));
+  CHECK_FALSE(c.heating);
+  REQUIRE(c.start(bisque().steps));
+  CHECK_FALSE(c.summary);
+  c.boot();
+  CHECK_FALSE(c.summary);
+  REQUIRE(c.review());
+  REQUIRE(c.cancel());
+  c.boot();
+  CHECK_FALSE(c.summary);
+}
+
+TEST_CASE("unsynced shutdown uses elapsed time until reboot") {
+  test::Controller c;
+  c.clock_synced = false;
+  REQUIRE(c.start(bisque().steps));
+  c.uptime = 300;
+  c.fault();
+  REQUIRE(c.summary);
+  CHECK(c.summary->end.outcome == FiringOutcome::FAULT);
+  CHECK(c.summary->end.ended_at == 0);
+  CHECK(c.summary->recent(0, 300 + 86399));
+  CHECK_FALSE(c.summary->recent(0, 300 + 86400));
+  c.boot();
+  REQUIRE(c.summary);
+  CHECK_FALSE(c.summary->recent(c.now, 0));
+}
+
+TEST_CASE("restoring a summary never writes or pairs an end with the wrong schedule") {
+  test::Controller c;
+  REQUIRE(c.start(bisque().steps, "Previous"));
+  REQUIRE(c.cancel());
+  REQUIRE(c.start({{100, 20, 0}}, "Latest"));
+  for (int tick = 0; tick < 5 && c.kiln.runner.running(); ++tick)
+    c.update();
+  REQUIRE_FALSE(c.heating);
+  REQUIRE(c.summary);
+  REQUIRE(c.summary->end.outcome == FiringOutcome::COMPLETED);
+  const auto writes = c.storage.writes;
+  SUBCASE("matching records") {
+    c.boot();
+    REQUIRE(c.summary);
+    CHECK(c.summary->snapshot.name == "Latest");
+  }
+  SUBCASE("damaged newest snapshot") {
+    c.storage.records.at(FIRING_SNAPSHOT_KEY + (c.summary->end.id & 1)).back() ^= 1;
+    c.boot();
+    CHECK_FALSE(c.summary);
+  }
+  SUBCASE("damaged end record") {
+    c.storage.records.at(FIRING_END_KEY).back() ^= 1;
+    c.boot();
+    CHECK_FALSE(c.summary);
+  }
+  CHECK(c.storage.writes == writes);
 }

@@ -15,6 +15,8 @@ import unsynced from "../../../packages/contract/fixtures/state/heating-ramp-ntp
 import holding from "../../../packages/contract/fixtures/state/holding.json";
 import idle from "../../../packages/contract/fixtures/state/idle.json";
 import unavailable from "../../../packages/contract/fixtures/state/idle-sensor-not-ready.json";
+import ready from "../../../packages/contract/fixtures/state/last-ready.json";
+import fault from "../../../packages/contract/fixtures/state/last-unknown.json";
 import { LIVE_READING_LIMIT } from "./lib/kiln-state";
 import { Status } from "./status";
 
@@ -471,4 +473,42 @@ test("snaps to the latest reading and follows it across polls", async () => {
 	await act(() => vi.advanceTimersByTimeAsync(5000));
 	expect(chart.getAttribute("aria-valuetext")).toMatch(READING_305);
 	expect(chart.getAttribute("aria-valuenow")).toBe("1");
+});
+
+test("withdraws readiness on sensor faults and lost contact", async () => {
+	const client = renderStatus(
+		vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(Response.json(ready))
+			.mockResolvedValueOnce(Response.json(fault))
+			.mockResolvedValueOnce(Response.json(ready))
+			.mockResolvedValueOnce(new Response(null, { status: 500 }))
+	);
+	expect(await screen.findByText("Ready to open")).toBeDefined();
+	expect(screen.getByText("601.5 °C")).toBeDefined();
+	expect(screen.getByText("Cancelled")).toBeDefined();
+	expect(screen.queryByText("No schedule running")).toBeNull();
+	await act(() => client.refetchQueries());
+	expect(await screen.findByText("Opening status unavailable")).toBeDefined();
+	expect(screen.getByText("Fault shutdown")).toBeDefined();
+	expect(screen.queryByText("Ready to open")).toBeNull();
+	await act(() => client.refetchQueries());
+	expect(await screen.findByText("Ready to open")).toBeDefined();
+	await act(() => client.refetchQueries());
+	expect(await screen.findByText("Disconnected")).toBeDefined();
+	expect(screen.queryByText("Ready to open")).toBeNull();
+	expect(screen.getByRole("button", { name: "Stop firing" })).toBeDefined();
+});
+
+test("a hot kiln still shows Cooling without a recent summary", async () => {
+	renderStatus(async () =>
+		Response.json({
+			...idle,
+			temperature: 100,
+			opening: { phase: "cooling", ready_temperature: 40 },
+		})
+	);
+	expect(await screen.findByText("Cooling")).toBeDefined();
+	expect(screen.queryByText("Last firing")).toBeNull();
+	expect(screen.getByText("Advisory opening threshold · 40 °C")).toBeDefined();
 });

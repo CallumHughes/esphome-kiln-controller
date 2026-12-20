@@ -165,7 +165,12 @@ test("shows reasons this UI doesn't know as the kiln sent them", async () => {
 
 test("reads firmware without recovery as no interrupted firing", async () => {
 	const kiln = fakeKiln();
-	const { recovery: _, ...old } = eligible;
+	const {
+		recovery: _,
+		opening: _opening,
+		last_firing: _last,
+		...old
+	} = eligible;
 	kiln.fetch.mockResolvedValue(Response.json(old));
 	renderApp("/status");
 	expect(await screen.findByText("No schedule running")).toBeDefined();

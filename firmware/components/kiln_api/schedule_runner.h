@@ -7,6 +7,7 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace esphome {
@@ -74,6 +75,8 @@ class ScheduleRunner {
   int current_step() const { return current_step_; }
   // seconds of hold left, or -1 when not holding
   int remaining_hold() const { return remaining_hold_; }
+  // Move the finished schedule into its summary without allocating at shutdown.
+  std::vector<ScheduleStep> take_steps() { return std::move(steps_); }
   int start_temperature() const { return start_temperature_; }
   // seconds of hold a resumed step will run once back at its target, or -1
   int resumed_hold() const { return resumed_hold_; }

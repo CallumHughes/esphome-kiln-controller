@@ -30,5 +30,7 @@
 		"reset_reason": "panic",
 		"eligible": false,
 		"reasons": ["time_unavailable", "temperature_dropped", "repeated_resets"]
-	}
+	},
+	"last_firing": null,
+	"opening": null
 }

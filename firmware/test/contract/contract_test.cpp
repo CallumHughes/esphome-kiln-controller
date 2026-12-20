@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "json_contract.h"
+#include "temperature_reading.h"
 #include "support/controller.h"
 #include "support/harness.h"
 #include "support/memory_storage.h"
@@ -423,6 +424,16 @@ TEST_CASE("write_state writes every state fixture back as it is") {
     std::optional<RecoveryView> recovery_view;
     if (recovery)
       recovery_view.emplace(RecoveryView{recovery->firing, recovery->check, recovery->reset_reason});
+    std::optional<FiringSummary> last;
+    JsonObjectConst l = f["last_firing"];
+    if (l) {
+      last.emplace();
+      last->snapshot = {l["id"].as<uint32_t>(), l["started_at"].as<uint32_t>(), l["start_temperature"].as<int>(),
+                        l["schedule"]["name"].as<std::string>(), steps_of(l["schedule"]["steps"])};
+      auto outcome = l["outcome"] == "completed" ? FiringOutcome::COMPLETED :
+                     l["outcome"] == "cancelled" ? FiringOutcome::CANCELLED : FiringOutcome::FAULT;
+      last->end = {last->snapshot.id, outcome, l["ended_at"].as<uint32_t>(), l["peak_temperature"].as<float>()};
+    }
     KilnStateView view{
         f["id"].as<uint32_t>(),
         f["running"].as<bool>(),
@@ -434,6 +445,8 @@ TEST_CASE("write_state writes every state fixture back as it is") {
         name,
         steps,
         recovery_view ? &*recovery_view : nullptr,
+        last ? &*last : nullptr,
+        f["opening"]["ready_temperature"] | 50,
     };
     JsonDocument out = state_json(view);
     CHECK_MESSAGE(json_diff(out.as<JsonVariantConst>(), fixture.as<JsonVariantConst>()) == "",
@@ -441,6 +454,36 @@ TEST_CASE("write_state writes every state fixture back as it is") {
     std::vector<std::string> errors = schema_errors("KilnState", out.as<JsonVariantConst>());
     CHECK_MESSAGE(errors.empty(), "KilnState.json:" << join(errors));
   }
+}
+
+TEST_CASE("opening needs the heater off and a valid reading, even with a recent firing") {
+  test::Controller c;
+  REQUIRE(c.start({{100, 600, 1}}, "test"));
+  c.kiln.current_temperature = 120;
+  REQUIRE(c.cancel());
+  REQUIRE(c.summary);
+  const std::string idle;
+  const std::vector<ScheduleStep> none;
+  auto check = [&](float temperature, bool off, const char *expected) {
+    const auto *recent = c.summary->recent(c.clock(), c.uptime) ? &*c.summary : nullptr;
+    auto out = state_json({0, false, 0, 0, 0, temperature, 0, idle, none, nullptr, recent, 45, off});
+    REQUIRE(schema_errors("KilnState", out.as<JsonVariantConst>()).empty());
+    CHECK(out["opening"]["phase"] == expected);
+    CHECK(out["last_firing"].isNull() == (recent == nullptr));
+  };
+  check(46, true, "cooling");
+  TemperatureReading reading;
+  check(reading.value_at(0), true, "unknown");
+  reading = {45, 1000000};
+  check(reading.value_at(5999999), true, "ready");
+  check(reading.value_at(6000000), true, "unknown");
+  reading = {45, 7000000};
+  check(reading.value_at(7000000), true, "ready");
+  check(44, false, "unknown");
+  check(NAN, true, "unknown");
+  c.uptime = 86400;
+  check(51, true, "cooling");
+  check(45, true, "idle");
 }
 
 TEST_CASE("every state of a firing matches the KilnState schema") {

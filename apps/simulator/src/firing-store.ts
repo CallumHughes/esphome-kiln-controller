@@ -4,6 +4,10 @@
 // never fail here; the firmware's host tests cover failing flash.
 import type { Step } from "./schedule-runner";
 
+export function firingPeak(peak: number, current: number): number {
+	return Number.isFinite(current) ? Math.max(peak, current) : peak;
+}
+
 // What was fired, copied when it started.
 export interface FiringSnapshot {
 	id: number;
@@ -101,6 +105,15 @@ export class FiringStore {
 		return this.#interrupted;
 	}
 
+	// Only the newest matching records can represent the last firing.
+	get summary() {
+		const snapshot = this.#newestSnapshot();
+		if (!snapshot || snapshot.id !== this.#end?.id) {
+			return null;
+		}
+		return { snapshot, end: this.#end };
+	}
+
 	get lastEnd(): FiringEnd | undefined {
 		return this.#end;
 	}
@@ -139,6 +152,7 @@ export class FiringStore {
 		this.#recorded = id;
 		const resumed = {
 			...progress,
+			peakTemperature: firingPeak(progress.peakTemperature, temperature),
 			savedAt: now,
 			targetTemperature: temperature,
 			temperature,

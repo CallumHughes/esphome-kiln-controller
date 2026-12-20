@@ -7,12 +7,15 @@
 #include "esphome.h"
 #include "json_contract.h"
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <cmath>
 
 namespace esphome {
 namespace kiln_api {
 
 namespace {
+uint32_t uptime_seconds() { return esp_timer_get_time() / 1000000; }
+
 ResetReason read_reset_reason() {
   switch (esp_reset_reason()) {
     case ESP_RST_POWERON:
@@ -45,6 +48,11 @@ void KilnApi::setup() {
   this->kiln_->target_temperature = 0;
   this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
 
+  temperature_sensor_->add_on_state_callback([this](float value) {
+    std::lock_guard<std::mutex> lock(control_mutex_);
+    reading_ = {value, esp_timer_get_time()};
+  });
+
   this->time_->add_on_time_sync_callback([this]() {
     ESP_LOGI(TAG, "Clock synchronized via NTP");
   });
@@ -53,7 +61,7 @@ void KilnApi::setup() {
     ESP_LOGE(TAG, "Schedule library unavailable");
 
   this->reset_reason_ = read_reset_reason();
-  if (!this->firing_store_.load()) {
+  if (!this->firing_store_.load(&summary_)) {
     ESP_LOGE(TAG, "Firing records unavailable: firings will run, but can't be recovered after a reset");
   } else if (auto firing = this->firing_store_.interrupted()) {
     ESP_LOGW(TAG, "Firing %s was interrupted (reset reason: %s). Heater off until it's resumed or discarded",
@@ -84,13 +92,26 @@ void KilnApi::reset_progress() {
   this->state_etag_++;
 }
 
+FiringEnd KilnApi::finish_progress_(FiringOutcome outcome) {
+  FiringEnd end{firing_id_, outcome, now_(), peak_temperature_};
+  if (end.id) {
+    const float current = kiln_->current_temperature;
+    end.peak_temperature = firing_peak(end.peak_temperature, current);
+    summary_ = FiringSummary{
+        {end.id, static_cast<uint32_t>(started_at_), runner_.start_temperature(), std::move(schedule_name),
+         runner_.take_steps()},
+        end, uptime_seconds()};
+  }
+  reset_progress();
+  return end;
+}
+
 void KilnApi::fault_shutdown(const char *reason) {
   std::lock_guard<std::mutex> lock(control_mutex_);
-  uint32_t ended = 0;
+  FiringEnd ended;
   if (this->runner_.running()) {
     ESP_LOGW(TAG, "Fault: %s. Cancelled schedule %s, shutdown kiln", reason, this->schedule_name.c_str());
-    ended = this->firing_id_;
-    this->reset_progress();
+    ended = finish_progress_(FiringOutcome::FAULT);
   } else if (this->pending_mode_change_) {
     // a just-posted schedule's HEAT must not land after the shutdown
     this->pending_mode_change_ = false;
@@ -101,7 +122,7 @@ void KilnApi::fault_shutdown(const char *reason) {
     ESP_LOGW(TAG, "Fault: %s. Heater off", reason);
     this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
   }
-  this->end_firing_(ended, FiringOutcome::FAULT);
+  this->end_firing_(ended);
 }
 
 uint32_t KilnApi::now_() {
@@ -134,9 +155,9 @@ void KilnApi::checkpoint_() {
     ESP_LOGW(TAG, "Couldn't save firing progress");
 }
 
-void KilnApi::end_firing_(uint32_t id, FiringOutcome outcome) {
-  if (id && !this->firing_store_.end(id, outcome, this->now_(), this->peak_temperature_))
-    ESP_LOGE(TAG, "Couldn't invalidate firing %u. Retry cancel", (unsigned) id);
+void KilnApi::end_firing_(const FiringEnd &end) {
+  if (end.id && !firing_store_.end(end.id, end.outcome, end.ended_at, end.peak_temperature))
+    ESP_LOGE(TAG, "Couldn't invalidate firing %u. Retry cancel", (unsigned) end.id);
 }
 
 std::string KilnApi::get_state() {
@@ -147,6 +168,10 @@ std::string KilnApi::get_state() {
     check = check_recovery(*firing, this->now_(), this->kiln_->current_temperature, this->recovery_limits_);
     recovery.emplace(RecoveryView{*firing, *check, this->reset_reason_});
   }
+  // Apply the publication timeout only to the idle display and opening advisory.
+  const float temperature =
+      runner_.running() || firing ? kiln_->current_temperature : reading_.value_at(esp_timer_get_time());
+  const bool recent = summary_ && summary_->recent(now_(), uptime_seconds());
   return json::build_json([&](JsonObject root) {
     write_state(root, {
                           .id = this->runner_.running() ? this->firing_id_ : 0,
@@ -154,11 +179,14 @@ std::string KilnApi::get_state() {
                           .step = this->runner_.current_step(),
                           .started_at = this->started_at_,
                           .start_temperature = this->runner_.start_temperature(),
-                          .temperature = this->kiln_->current_temperature,
+                          .temperature = temperature,
                           .target_temperature = this->kiln_->target_temperature,
                           .schedule_name = this->schedule_name,
                           .steps = this->runner_.steps(),
                           .recovery = recovery ? &*recovery : nullptr,
+                          .last_firing = recent ? &*summary_ : nullptr,
+                          .ready_temperature = ready_temperature_,
+                          .heater_off = kiln_->mode == climate::CLIMATE_MODE_OFF,
                       });
   });
 }
@@ -175,6 +203,9 @@ void KilnApi::update() {
     }
     return;
   }
+  const float current = kiln_->current_temperature;
+  if (runner_.running())
+    peak_temperature_ = firing_peak(peak_temperature_, current);
   if (this->pending_mode_change_) {
     if (this->pending_mode_countdown_ > 0) {
       this->pending_mode_countdown_--;
@@ -190,21 +221,17 @@ void KilnApi::update() {
   }
 
   const int step = this->runner_.current_step();
-  const float current = kiln_->current_temperature;
   float target = kiln_->target_temperature;
   const ScheduleRunner::Event event = this->runner_.tick(current, target);
 
   // shutdown kiln when last step done
   if (event == ScheduleRunner::Event::FINISHED) {
     ESP_LOGI(TAG, "Shutdown kiln: current_step=%d schedule_size=%d", step, (int) this->runner_.steps().size());
-    const uint32_t ended = this->firing_id_;
-    this->reset_progress();
+    const auto ended = finish_progress_(FiringOutcome::COMPLETED);
     this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
-    this->end_firing_(ended, FiringOutcome::COMPLETED);
+    this->end_firing_(ended);
     return;
   }
-  if (!std::isnan(current) && current > this->peak_temperature_)
-    this->peak_temperature_ = current;
 
   // invalidate ETag (temperature changes each second)
   this->state_etag_++;

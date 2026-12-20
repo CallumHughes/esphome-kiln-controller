@@ -202,14 +202,7 @@ test("waits for a fresh reading before offering to start", async () => {
 	fireEvent.click(screen.getByRole("button", { name: "Start firing" }));
 	expect(await within(dialog()).findByText("Checking the kiln…")).toBeDefined();
 	expect(dialogButton("Start firing").disabled).toBe(true);
-	reading.resolve(
-		Response.json({
-			...heating,
-			running: false,
-			step: 0,
-			schedule: { name: "", steps: [] },
-		})
-	);
+	reading.resolve(Response.json(idle));
 	await waitFor(() =>
 		expect(dialogButton("Start firing").disabled).toBe(false)
 	);
@@ -427,7 +420,7 @@ test.each([
 		"is interrupted",
 		heating,
 		{
-			...idle,
+			...recovery,
 			recovery: { ...recovery.recovery, id: heating.id },
 		},
 	],
