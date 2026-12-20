@@ -36,6 +36,7 @@ Only the essentials are kept here.
 
 - Renovate (the hosted Mend app) is configured in `.github/renovate.json`. It runs weekly and keeps a Dependency Dashboard issue. It covers npm and the `pnpm-workspace.yaml` catalog, GitHub Actions (pinned to commit digests), `.nvmrc`, `engines.node`, `packageManager`, and the `esphome==` pins in `firmware/package.json`, through a custom regex manager. Dependabot only sends security alerts.
 - Only non-major updates to `@types/*` (except React's), lint/format tooling and test tooling automerge, and only once every check passes. Nothing else automerges: ESPHome, Node, pnpm, Actions, UI runtime deps, build tooling and majors all need review.
+- `.github/workflows/renovate-claude.yml` has Claude verify each Renovate PR that won't automerge. It runs the checks and e2e, pushes minimal fixes to the branch and comments. It never edits `firmware/`. Add the `claude-verify` label to run it again. It needs the `CLAUDE_CODE_OAUTH_TOKEN` secret.
 - Never automerge an ESPHome bump. Follow its PR notes: compile the firmware, run the firmware tests, check the ArduinoJson pin in `firmware/test/CMakeLists.txt`, and owe a test firing before release.
 
 ## Agent skills
