@@ -10,7 +10,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { scheduleKey } from "./lib/schedule-library";
+import { LIBRARY_LIMITS, scheduleKey } from "./lib/schedule-library";
 import type { FakeKiln } from "./test-kiln";
 import { fakeKiln, renderApp } from "./test-kiln";
 
@@ -413,7 +413,7 @@ test("shows a newer revision from elsewhere while there are no edits", async () 
 	expect(screen.queryByLabelText("Step 2 Target (°C)")).toBeNull();
 });
 
-test("keeps at least one step and at most the library limit", () => {
+test("keeps at least one step and focuses Add step after removing the last row", () => {
 	fakeKiln();
 	renderApp("/new");
 	expect(button("Remove step 1").disabled).toBe(true);
@@ -424,9 +424,16 @@ test("keeps at least one step and at most the library limit", () => {
 	expect(screen.queryByLabelText("Step 2 Ramp (°C/h)")).toBeNull();
 	// Removing the last step moves focus to Add step.
 	expect(document.activeElement).toBe(button("Add step"));
-	for (let count = 1; count < 40; count += 1) {
-		press("Add step");
-	}
+});
+
+test("disables Add step when the schedule reaches the library limit", async () => {
+	const schedule = Array.from(
+		{ length: LIBRARY_LIMITS.steps - 1 },
+		(): ScheduleStep => [100, 600, 0]
+	);
+	fakeKiln([{ name: "Bisque", schedule }]);
+	await openSchedule();
+	press("Add step");
 	expect(screen.getByText("40 steps")).toBeDefined();
 	expect(button("Add step").disabled).toBe(true);
 	expect(screen.getByText("A schedule can have up to 40 steps.")).toBeDefined();
