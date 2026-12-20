@@ -7,7 +7,7 @@ import {
 	Thermometer,
 	WifiOff,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -190,19 +190,62 @@ function FiringPlan({
 	);
 }
 
+type Connection = "connecting" | "reconnecting" | "connected" | "disconnected";
+
+const CONNECTION_LABELS: Record<Connection, string> = {
+	connecting: "Connecting…",
+	reconnecting: "Reconnecting…",
+	connected: "Connected",
+	disconnected: "Disconnected",
+};
+
+// Why Stop shows while the page can't confirm the kiln's state. A stop
+// request is sent once and never retried.
+const UNCONFIRMED_STOP_NOTES: Partial<Record<Connection, string>> = {
+	reconnecting:
+		"Waiting for the kiln to respond. Stop stays available in case it's firing.",
+	disconnected:
+		"The kiln isn't responding, so a stop request may not reach it. It's sent once and not retried.",
+};
+
+/**
+ * Whether Status offers Stop firing. `state` is the firing to show: the
+ * reading, unless it's idle and no successful poll since mount confirms it.
+ *
+ * - Connected: only while a firing runs.
+ * - Reconnecting (a cached reading, the first poll in flight): always. A
+ *   cached idle reading can predate a start acknowledged moments ago.
+ * - Disconnected: always, with or without a reading. A failed poll doesn't
+ *   prove a stop can't arrive (ESPHome answers `{}` when the state overflows
+ *   its buffer), and a stale page must never block a stop.
+ * - Connecting (no reading yet, the first poll in flight): not yet. Nothing
+ *   on the page has said a firing runs, so no Stop is lost. Stop appears as
+ *   soon as that poll reports a firing or fails.
+ */
+function offersStop(connection: Connection, state?: KilnState) {
+	if (connection === "connecting") {
+		return false;
+	}
+	return !state || state.running;
+}
+
 function Firing({
 	confirmed,
+	connection,
 	onStop,
 	state,
 	updatedAt,
 }: {
 	confirmed: boolean;
+	connection: Connection;
 	onStop: () => void;
 	state?: KilnState;
 	updatedAt: number;
 }) {
 	const count = state?.schedule.steps.length ?? 0;
 	const finished = state?.running && state.step >= count;
+	const note = UNCONFIRMED_STOP_NOTES[connection];
+	const noteId = useId();
 	return (
 		<Card className="min-w-0">
 			<CardHeader>
@@ -221,22 +264,38 @@ function Firing({
 				) : null}
 			</CardHeader>
 			<CardContent className="grid gap-4">
-				{!state || state.running ? (
-					<div className="flex flex-wrap items-center justify-between gap-3">
-						<h3 className="text-2xl font-semibold wrap-anywhere">
-							{state
-								? state.schedule.name || "Unnamed schedule"
-								: "Firing status unknown"}
-						</h3>
-						{/* Stays enabled while disconnected: a stale page must never block a stop. */}
-						<Button className={touch} onClick={onStop} variant="destructive">
-							<Square aria-hidden data-icon="inline-start" />
-							Stop firing
-						</Button>
+				{offersStop(connection, state) ? (
+					<div className="grid gap-2">
+						<div className="flex flex-wrap items-center justify-between gap-3">
+							<h3 className="text-2xl font-semibold wrap-anywhere">
+								{state
+									? state.schedule.name || "Unnamed schedule"
+									: "Firing status unknown"}
+							</h3>
+							{/* Never disabled: a stale page must never block a stop. */}
+							<Button
+								aria-describedby={note ? noteId : undefined}
+								className={touch}
+								onClick={onStop}
+								variant="destructive"
+							>
+								<Square aria-hidden data-icon="inline-start" />
+								Stop firing
+							</Button>
+						</div>
+						{note ? (
+							<p className="text-muted-foreground text-sm" id={noteId}>
+								{note}
+							</p>
+						) : null}
 					</div>
-				) : (
+				) : null}
+				{connection === "connecting" ? (
+					<p className="text-xl font-semibold">Waiting for the kiln…</p>
+				) : null}
+				{state && !state.running ? (
 					<p className="text-xl font-semibold">No schedule running</p>
-				)}
+				) : null}
 				{state?.running ? (
 					<>
 						{isPlannable(state) ? (
@@ -297,11 +356,11 @@ export function Status() {
 			focusHeading();
 		}
 	}, [focusHeading, started]);
-	let connection = "Connected";
+	let connection: Connection = "connected";
 	if (!confirmed) {
-		connection = state ? "Reconnecting…" : "Connecting…";
+		connection = state ? "reconnecting" : "connecting";
 	} else if (isError) {
-		connection = "Disconnected";
+		connection = "disconnected";
 	}
 	return (
 		<>
@@ -317,7 +376,7 @@ export function Status() {
 					role="status"
 					variant={disconnected ? "destructive" : "secondary"}
 				>
-					{connection}
+					{CONNECTION_LABELS[connection]}
 				</Badge>
 			</div>
 			{!confirmed && state ? (
@@ -347,6 +406,7 @@ export function Status() {
 			</div>
 			<Firing
 				confirmed={confirmed}
+				connection={connection}
 				onStop={openStop}
 				state={firing}
 				updatedAt={dataUpdatedAt}
