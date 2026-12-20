@@ -12,5 +12,9 @@
 	},
 	"recovery": null,
 	"last_firing": null,
-	"opening": { "phase": "unknown", "ready_temperature": 50 }
+	"opening": {
+		"phase": "unknown",
+		"ready_temperature": 50,
+		"valid_for_ms": 0
+	}
 }

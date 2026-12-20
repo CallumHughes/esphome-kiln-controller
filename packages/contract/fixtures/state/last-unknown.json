@@ -25,6 +25,7 @@
 	},
 	"opening": {
 		"phase": "unknown",
-		"ready_temperature": 50
+		"ready_temperature": 50,
+		"valid_for_ms": 0
 	}
 }

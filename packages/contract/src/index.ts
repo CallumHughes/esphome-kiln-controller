@@ -256,6 +256,8 @@ export const KilnState = z
 			.strictObject({
 				phase: z.enum(["unknown", "cooling", "ready", "idle"]),
 				ready_temperature: z.int().min(0).max(1400),
+				// Whole milliseconds left before the sensor publication expires.
+				valid_for_ms: z.int().min(0).max(5000),
 			})
 			.nullable(),
 	})
@@ -268,9 +270,9 @@ export const KilnState = z
 				return false;
 			}
 			if (opening.phase === "unknown") {
-				return true;
+				return opening.valid_for_ms === 0;
 			}
-			if (temperature === null) {
+			if (temperature === null || opening.valid_for_ms === 0) {
 				return false;
 			}
 			if (temperature > opening.ready_temperature) {

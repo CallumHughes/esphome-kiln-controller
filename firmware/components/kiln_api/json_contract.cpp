@@ -1,6 +1,7 @@
 #include "json_contract.h"
 
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <utility>
 
@@ -50,7 +51,8 @@ static void write_opening(JsonObject root, const KilnStateView &state) {
   }
 
   const char *phase = "unknown";
-  if (state.heater_off && std::isfinite(state.temperature)) {
+  const bool valid = state.heater_off && state.reading_remaining_ms > 0 && std::isfinite(state.temperature);
+  if (valid) {
     if (state.temperature > state.ready_temperature)
       phase = "cooling";
     else
@@ -58,6 +60,7 @@ static void write_opening(JsonObject root, const KilnStateView &state) {
   }
   root["opening"]["phase"] = phase;
   root["opening"]["ready_temperature"] = state.ready_temperature;
+  root["opening"]["valid_for_ms"] = valid ? state.reading_remaining_ms : 0;
 }
 
 void write_state(JsonObject root, const KilnStateView &state) {
@@ -66,7 +69,15 @@ void write_state(JsonObject root, const KilnStateView &state) {
   root["running"] = state.running;
   root["started_at"] = state.started_at;
   root["start_temperature"] = state.start_temperature;
-  root["temperature"] = state.temperature;
+  if (!state.running && !state.recovery && std::isfinite(state.temperature)) {
+    // ArduinoJson can round the next float above the threshold down to it.
+    // Keep enough significant digits to round-trip the reading used by write_opening().
+    char number[24];
+    std::snprintf(number, sizeof(number), "%.*g", std::numeric_limits<float>::max_digits10, state.temperature);
+    root["temperature"] = ArduinoJson::serialized(number);
+  } else {
+    root["temperature"] = state.temperature;
+  }
   root["target_temperature"] = state.target_temperature;
   root["schedule"]["name"] = state.schedule_name;
   root["schedule"]["steps"] = state.steps;

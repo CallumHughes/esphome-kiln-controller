@@ -154,6 +154,12 @@ started, outcome, start and end times, start temperature and peak reading.
 Starting another firing clears the summary. A firing under review takes
 precedence, and discarding one leaves no summary.
 
+**Peak temperature** (`peak_temperature`) is the highest measured temperature
+the controller samples at the start, during its one-second control loop or
+when the firing ends. It can differ from the schedule's highest target and
+can miss brief peaks between samples. For a longer-term history of sensor
+readings, we recommend recording the kiln's temperature in Home Assistant.
+
 The controller measures those 24 hours using uptime. A timestamp of 0
 means NTP was unavailable at that point and the UI shows “Unknown”.
 On reboot, the controller reuses the [snapshot and end record](#storage-and-checkpoints)

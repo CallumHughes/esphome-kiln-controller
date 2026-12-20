@@ -505,10 +505,53 @@ test("a hot kiln still shows Cooling without a recent summary", async () => {
 		Response.json({
 			...idle,
 			temperature: 100,
-			opening: { phase: "cooling", ready_temperature: 40 },
+			opening: { phase: "cooling", ready_temperature: 40, valid_for_ms: 5000 },
 		})
 	);
 	expect(await screen.findByText("Cooling")).toBeDefined();
 	expect(screen.queryByText("Last firing")).toBeNull();
 	expect(screen.getByText("Advisory opening threshold · 40 °C")).toBeDefined();
+});
+
+test("expires guidance from the request start while keeping the summary and connection", async () => {
+	vi.useFakeTimers();
+	const client = renderStatus(
+		vi
+			.fn<typeof fetch>()
+			.mockImplementationOnce(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 300));
+				return Response.json({
+					...ready,
+					opening: { ...ready.opening, valid_for_ms: 500 },
+				});
+			})
+			.mockResolvedValueOnce(new Response(null, { status: 304 }))
+			.mockResolvedValueOnce(Response.json(ready))
+	);
+	await act(() => vi.advanceTimersByTimeAsync(400));
+	expect(screen.getByText("Ready to open")).toBeDefined();
+	await act(() => client.refetchQueries());
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.queryByText("Ready to open")).toBeNull();
+	expect(screen.getByText("Opening status unavailable")).toBeDefined();
+	expect(screen.getByText("Connected")).toBeDefined();
+	expect(screen.getByText("Cancelled")).toBeDefined();
+	await act(() => client.refetchQueries());
+	await act(() => vi.advanceTimersByTimeAsync(10));
+	expect(screen.getByText("Ready to open")).toBeDefined();
+});
+
+test("a cached ready reading cannot revive expired opening guidance on return", async () => {
+	vi.useFakeTimers();
+	const client = new QueryClient();
+	const read = async () => Response.json(ready);
+	renderStatus(read, client);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Ready to open")).toBeDefined();
+	cleanup();
+	await vi.advanceTimersByTimeAsync(5000);
+	renderStatus(read, client);
+	expect(screen.getByText("Connected")).toBeDefined();
+	expect(screen.getByText("Opening status unavailable")).toBeDefined();
+	expect(screen.queryByText("Ready to open")).toBeNull();
 });

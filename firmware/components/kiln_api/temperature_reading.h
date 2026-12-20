@@ -12,8 +12,12 @@ struct TemperatureReading {
   float temperature = NAN;
   int64_t published_at_us = 0;
 
-  float value_at(int64_t now_us) const {
-    return now_us - published_at_us < TIMEOUT_US && std::isfinite(temperature) ? temperature : NAN;
+  // Round down so the advisory never outlives the publication.
+  uint32_t remaining_ms(int64_t now_us) const {
+    const int64_t age = now_us - published_at_us;
+    if (!std::isfinite(temperature) || age < 0 || age >= TIMEOUT_US)
+      return 0;
+    return (TIMEOUT_US - age) / 1000;
   }
 };
 

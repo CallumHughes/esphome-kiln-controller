@@ -5,6 +5,7 @@ import { STEP_LIMITS } from "./schedule-library";
 
 export interface Reading {
 	etag: string | null;
+	openingExpiresAt: number;
 	/** The temperature is still useful, but the recovery has been resumed. */
 	resumed?: boolean;
 	state: KilnState;
@@ -127,14 +128,15 @@ function validOpening(state: Record<string, unknown>) {
 	if (
 		!(isObject(opening) && isNumber(opening.ready_temperature)) ||
 		opening.ready_temperature < 0 ||
-		opening.ready_temperature > 1400
+		opening.ready_temperature > 1400 ||
+		!inRange(opening.valid_for_ms, { min: 0, max: 5000 })
 	) {
 		return false;
 	}
 	if (opening.phase === "unknown") {
-		return true;
+		return opening.valid_for_ms === 0;
 	}
-	if (!isNumber(temperature)) {
+	if (!isNumber(temperature) || opening.valid_for_ms === 0) {
 		return false;
 	}
 	if (temperature > opening.ready_temperature) {
@@ -193,6 +195,9 @@ async function readState(
 	signal: AbortSignal,
 	previous?: Reading
 ): Promise<Reading> {
+	// Count the whole round trip against the advisory. A slow response or a
+	// cached 304 must never extend the life of a sensor publication.
+	const requestedAt = Date.now();
 	const response = await fetch(`${import.meta.env.VITE_KILN_URL}kiln/state`, {
 		cache: "no-store",
 		headers: previous?.etag ? { "If-None-Match": previous.etag } : {},
@@ -211,6 +216,7 @@ async function readState(
 	return {
 		state: { ...state, id: state.id ?? 0, recovery: state.recovery ?? null },
 		etag: response.headers.get("ETag"),
+		openingExpiresAt: requestedAt + (state.opening?.valid_for_ms ?? 0),
 	};
 }
 
@@ -244,7 +250,11 @@ export function useKilnState({
 		queryFn: ({ client, queryKey, signal }) =>
 			readState(signal, client.getQueryData<Reading>(queryKey)),
 		retry: false,
-		refetchInterval: POLL_INTERVAL,
+		// Leave time for the next poll before a typical 1 Hz reading expires.
+		refetchInterval: (query) => {
+			const phase = query.state.data?.state.opening?.phase;
+			return phase === "ready" || phase === "cooling" ? 3000 : POLL_INTERVAL;
+		},
 		refetchOnMount,
 		staleTime: LIVE_READING_LIMIT,
 		networkMode: "always",

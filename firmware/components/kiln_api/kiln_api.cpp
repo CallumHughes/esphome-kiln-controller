@@ -169,8 +169,9 @@ std::string KilnApi::get_state() {
     recovery.emplace(RecoveryView{*firing, *check, this->reset_reason_});
   }
   // Apply the publication timeout only to the idle display and opening advisory.
-  const float temperature =
-      runner_.running() || firing ? kiln_->current_temperature : reading_.value_at(esp_timer_get_time());
+  const uint32_t remaining_ms = reading_.remaining_ms(esp_timer_get_time());
+  const float temperature = runner_.running() || firing ? kiln_->current_temperature
+                                                       : (remaining_ms ? reading_.temperature : NAN);
   const bool recent = summary_ && summary_->recent(now_(), uptime_seconds());
   return json::build_json([&](JsonObject root) {
     write_state(root, {
@@ -187,6 +188,7 @@ std::string KilnApi::get_state() {
                           .last_firing = recent ? &*summary_ : nullptr,
                           .ready_temperature = ready_temperature_,
                           .heater_off = kiln_->mode == climate::CLIMATE_MODE_OFF,
+                          .reading_remaining_ms = remaining_ms,
                       });
   });
 }

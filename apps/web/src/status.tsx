@@ -10,7 +10,14 @@ import {
 	Trash2,
 	WifiOff,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -368,7 +375,26 @@ function offersStop(connection: Connection, state?: KilnState) {
 	return !state || state.running;
 }
 
-function Opening({ opening }: { opening: NonNullable<KilnState["opening"]> }) {
+function Opening({
+	opening,
+	expiresAt,
+}: {
+	opening: NonNullable<KilnState["opening"]>;
+	expiresAt: number;
+}) {
+	// Check the original deadline on mount too, including returns from another page.
+	const subscribe = useCallback(
+		(notify: () => void) => {
+			const remaining = expiresAt - Date.now();
+			if (remaining <= 0) {
+				return () => undefined;
+			}
+			const timer = setTimeout(notify, remaining);
+			return () => clearTimeout(timer);
+		},
+		[expiresAt]
+	);
+	const fresh = useSyncExternalStore(subscribe, () => Date.now() < expiresAt);
 	const messages = {
 		cooling: ["Cooling", "Heater off. Keep the kiln closed."],
 		ready: [
@@ -381,7 +407,7 @@ function Opening({ opening }: { opening: NonNullable<KilnState["opening"]> }) {
 		],
 		idle: ["Idle", "Heater off."],
 	};
-	const [title, detail] = messages[opening.phase];
+	const [title, detail] = messages[fresh ? opening.phase : "unknown"];
 	return (
 		<Card>
 			<CardHeader>
@@ -588,6 +614,7 @@ function useStatusReading() {
 		dataUpdatedAt,
 		disconnected,
 		firing,
+		openingExpiresAt: data?.openingExpiresAt ?? 0,
 		state,
 	};
 }
@@ -600,6 +627,7 @@ export function Status() {
 		dataUpdatedAt,
 		disconnected,
 		firing,
+		openingExpiresAt,
 		state,
 	} = useStatusReading();
 	const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -657,7 +685,7 @@ export function Status() {
 			<div className="grid gap-4 sm:grid-cols-2 sm:gap-6">
 				<Temperature value={state?.temperature} />
 				{firing?.opening && firing.opening.phase !== "idle" ? (
-					<Opening opening={firing.opening} />
+					<Opening expiresAt={openingExpiresAt} opening={firing.opening} />
 				) : (
 					<Temperature
 						target

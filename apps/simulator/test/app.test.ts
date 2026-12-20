@@ -547,7 +547,10 @@ describe("opening status", () => {
 			kiln.tick();
 		}
 		expect(kiln.mode).toBe("OFF");
-		expect((await getState()).opening?.phase).toBe("ready");
+		expect((await getState()).opening).toMatchObject({
+			phase: "ready",
+			valid_for_ms: 5000,
+		});
 		kiln.currentTemperature = Number.NaN;
 		expect((await getState()).opening?.phase).toBe("unknown");
 		kiln.currentTemperature = 51;
@@ -587,7 +590,7 @@ describe("opening status", () => {
 		kiln.faultShutdown("sensor");
 		expect(kiln.state()).toMatchObject({
 			last_firing: { started_at: 0, ended_at: 0, outcome: "fault" },
-			opening: { phase: "unknown" },
+			opening: { phase: "unknown", valid_for_ms: 0 },
 		});
 		kiln.powerCut(0);
 		expect(kiln.state().last_firing).toBeNull();

@@ -142,6 +142,8 @@ describe("KilnState", () => {
 			{ temperature: 51 },
 			{ last_firing: null },
 			{ opening: null },
+			{ opening: { ...ready.opening, valid_for_ms: 0 } },
+			{ opening: { ...ready.opening, valid_for_ms: 5001 } },
 		]) {
 			expect(KilnState.safeParse({ ...ready, ...change }).success).toBe(false);
 		}

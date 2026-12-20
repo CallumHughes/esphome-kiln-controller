@@ -355,11 +355,17 @@
 							"type": "integer",
 							"minimum": 0,
 							"maximum": 1400
+						},
+						"valid_for_ms": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 5000
 						}
 					},
 					"required": [
 						"phase",
-						"ready_temperature"
+						"ready_temperature",
+						"valid_for_ms"
 					],
 					"additionalProperties": false
 				},

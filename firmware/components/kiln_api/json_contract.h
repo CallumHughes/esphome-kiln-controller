@@ -66,6 +66,7 @@ struct KilnStateView {
   const FiringSummary *last_firing = nullptr;
   int ready_temperature = 50;
   bool heater_off = true;
+  uint32_t reading_remaining_ms = 0;
 };
 
 void write_state(JsonObject root, const KilnStateView &state);

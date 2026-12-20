@@ -211,6 +211,7 @@ export class SimulatedKiln {
 	state(): KilnState {
 		const idle = !(this.runner.running || this.recoveryPending);
 		const last = idle ? this.#lastFiring() : null;
+		const phase = this.#openingPhase(Boolean(last));
 		return {
 			id: this.runner.running ? this.#firingId : 0,
 			step: this.runner.currentStep,
@@ -229,8 +230,10 @@ export class SimulatedKiln {
 			last_firing: last,
 			opening: idle
 				? {
-						phase: this.#openingPhase(Boolean(last)),
+						phase,
 						ready_temperature: this.#readyTemperature,
+						// The model publishes on every simulated tick.
+						valid_for_ms: phase === "unknown" ? 0 : 5000,
 					}
 				: null,
 			recovery: this.#recovery(),
