@@ -284,7 +284,7 @@ export function Status() {
 	// say nothing certain about the kiln now: until a request made since this
 	// page mounted answers, they're shown as last known and never as
 	// "Disconnected".
-	const confirmed = isFetchedAfterMount || !(isStale || isError);
+	const confirmed = isError ? isFetchedAfterMount : !isStale;
 	const disconnected = isFetchedAfterMount && isError;
 	// An old idle reading can predate an acknowledged start. Keep Stop
 	// available until a successful poll actually confirms the kiln is idle.

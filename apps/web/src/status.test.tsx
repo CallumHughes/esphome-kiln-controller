@@ -84,6 +84,29 @@ test("keeps the last reading across unchanged and failed requests, then recovers
 
 const LAST_KNOWN = "Showing the last known readings until the kiln responds.";
 
+test("an idle reading expires while the next poll is still pending", async () => {
+	vi.useFakeTimers();
+	const poll = Promise.withResolvers<Response>();
+	renderStatus(
+		vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(Response.json(idle))
+			.mockReturnValue(poll.promise)
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Connected")).toBeDefined();
+	await act(() => vi.advanceTimersByTimeAsync(LIVE_READING_LIMIT));
+	expect(screen.getByText("Reconnecting…")).toBeDefined();
+	expect(screen.getByText(LAST_KNOWN)).toBeDefined();
+	expect(screen.getByText("Firing status unknown")).toBeDefined();
+	expect(screen.getByRole("button", { name: "Stop firing" })).toBeDefined();
+
+	poll.resolve(Response.json(idle));
+	await act(() => vi.advanceTimersByTimeAsync(10));
+	expect(screen.getByText("Connected")).toBeDefined();
+	expect(screen.getByText("No schedule running")).toBeDefined();
+});
+
 /** Renders Status once with a reading, then leaves the page. */
 async function visitWith(response: () => Promise<Response>) {
 	const client = renderStatus(response, new QueryClient());

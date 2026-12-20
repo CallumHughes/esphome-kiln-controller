@@ -10,6 +10,7 @@ import {
 import { afterEach, expect, test, vi } from "vitest";
 import heating from "../../../packages/contract/fixtures/state/heating-ramp.json";
 import idle from "../../../packages/contract/fixtures/state/idle.json";
+import { kilnStateKey } from "./lib/kiln-state";
 import type { FakeKiln } from "./test-kiln";
 import { fakeKiln, renderApp } from "./test-kiln";
 
@@ -144,6 +145,33 @@ test("waits for a fresh reading before offering to start", async () => {
 	await waitFor(() =>
 		expect(dialogButton("Start firing").disabled).toBe(false)
 	);
+});
+
+test("a poll started before opening the dialog cannot enable Start", async () => {
+	const kiln = fakeKiln([bisque]);
+	const { client } = renderApp("/schedules/1-1");
+	await screen.findByRole("heading", { name: "Bisque", level: 1 });
+	const earlier = Promise.withResolvers<typeof idle>();
+	const fresh = Promise.withResolvers<Response>();
+	// The editor currently sits outside the polling shell. Simulate another
+	// consumer already fetching the shared state when Start is pressed.
+	const poll = client.prefetchQuery({
+		queryKey: kilnStateKey,
+		queryFn: async () => ({ state: await earlier.promise, etag: null }),
+	});
+	const read = vi.fn(() => fresh.promise);
+	kiln.fetch.mockImplementationOnce(read);
+	fireEvent.click(screen.getByRole("button", { name: "Start firing" }));
+	await screen.findByRole("alertdialog");
+	earlier.resolve(idle);
+	await act(() => poll);
+	expect(read).toHaveBeenCalledOnce();
+	expect(dialogButton("Start firing").disabled).toBe(true);
+
+	fresh.resolve(Response.json(heating));
+	expect(
+		await within(dialog()).findByRole("button", { name: "Stop firing" })
+	).toBeDefined();
 });
 
 test("a running firing must be stopped, then the start confirmed separately", async () => {
