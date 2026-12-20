@@ -97,6 +97,7 @@ describe("schedule error fixtures", () => {
 			recoveryNone,
 			recoveryChanged,
 			recoveryUnavailable,
+			endFailed,
 			...validation
 		} = ERROR_REASONS;
 		expect([...reasons].sort()).toEqual(Object.values(validation).sort());

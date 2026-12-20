@@ -365,6 +365,26 @@ test("a power cut during a cooling ramp resumes and completes", () => {
 	expect(kiln.store.lastEnd?.outcome).toBe("completed");
 });
 
+test("simulated seconds before a cut and during review count toward max_outage", () => {
+	const kiln = new SimulatedKiln({
+		limits: { ...DEFAULT_RECOVERY_LIMITS, maxOutage: 3600 },
+	});
+	kiln.startSchedule("test", RECOVERY_SCHEDULE);
+	for (let i = 0; i < 10; i += 1) {
+		kiln.tick();
+	}
+	kiln.powerCut(20);
+	expect(review(kiln)?.offline_seconds).toBe(30);
+	for (let i = 0; i < 3570; i += 1) {
+		kiln.tick();
+	}
+	expect(review(kiln)?.offline_seconds).toBe(3600);
+	expect(review(kiln)?.eligible).toBe(true);
+	kiln.tick();
+	expect(review(kiln)?.reasons).toEqual(["outage_too_long"]);
+	expect(kiln.resume(interruptedId(kiln))).toBe("recovery not available");
+});
+
 test("an outage longer than max_outage can't be resumed", () => {
 	const limits = { ...DEFAULT_RECOVERY_LIMITS, maxTemperatureDrop: 1400 };
 	const kiln = recoverable({ limits });

@@ -8,7 +8,7 @@
 
 #include "firing_store.h"
 #include "schedule_library.h"
-#include "support/memory_storage.h"
+#include "support/controller.h"
 
 using namespace esphome::kiln_api;
 
@@ -166,18 +166,65 @@ TEST_CASE("resuming keeps the firing's id and stops offering it") {
   }
   FiringStore store(storage);
     boot(store);
-  CHECK_FALSE(store.resume(id + 1));
+  CHECK_FALSE(store.resume(id + 1, 1797630100, 980));
   CHECK(store.has_interrupted());
-  CHECK(store.resume(id));
+  CHECK(store.resume(id, 1797630100, 980));
   CHECK_FALSE(store.has_interrupted());
-  FiringProgress resumed = progress_of(id);
-  resumed.resumes = 1;
-  REQUIRE(store.checkpoint(resumed));
   // cut off again: offered again, with the resume counted
   auto firing = offered(storage);
   REQUIRE(firing);
   CHECK(firing->snapshot.id == id);
+  REQUIRE(firing->progress);
   CHECK(firing->progress->resumes == 1);
+  CHECK(firing->progress->saved_at == 1797630100);
+  CHECK(firing->progress->target_temperature == 980);
+  CHECK(firing->progress->temperature == 980);
+  CHECK(firing->progress->hold_remaining == 600);
+}
+
+TEST_CASE("resume requires a verified checkpoint before heating") {
+  test::Controller controller;
+  REQUIRE(controller.start({{3600, 800, 10}}));
+  const auto id = controller.firing_id;
+  controller.boot();
+  SUBCASE("no space") { controller.storage.fault = MemoryStorage::Fault::FULL; }
+  SUBCASE("readback mismatch") { controller.storage.fault = MemoryStorage::Fault::CORRUPT; }
+  const char *reason = controller.resume(id);
+  REQUIRE(reason != nullptr);
+  CHECK(std::string(reason) == "recovery not available");
+  CHECK_FALSE(controller.heating);
+  CHECK_FALSE(controller.kiln.runner.running());
+  CHECK(controller.interrupted_id() == id);
+  controller.storage.fault = MemoryStorage::Fault::NONE;
+  controller.boot();
+  REQUIRE(controller.resume(id) == nullptr);
+  controller.boot();
+  REQUIRE(controller.review());
+  CHECK_FALSE(controller.review()->eligible());
+}
+
+TEST_CASE("failed stop stays retryable when either progress copy survives") {
+  test::Controller controller;
+  REQUIRE(controller.start({{3600, 800, 10}}));
+  controller.checkpoint();
+  SUBCASE("cancel a running firing") { controller.storage.fail_erase_key = FIRING_PROGRESS_KEY; }
+  SUBCASE("discard an interrupted firing") {
+    controller.boot();
+    controller.storage.fail_erase_key = FIRING_PROGRESS_KEY + 1;
+  }
+  controller.storage.fault = MemoryStorage::Fault::FULL;
+  CHECK_FALSE(controller.cancel());
+  CHECK_FALSE(controller.heating);
+  CHECK_FALSE(controller.kiln.runner.running());
+  CHECK_FALSE(controller.start({{3600, 800, 10}}));
+  CHECK_FALSE(controller.cancel());
+  controller.storage.fault = MemoryStorage::Fault::NONE;
+  auto surviving = offered(controller.storage);
+  REQUIRE(surviving);
+  REQUIRE(surviving->progress);
+  CHECK(controller.cancel());
+  controller.boot();
+  CHECK_FALSE(controller.review());
 }
 
 TEST_CASE("a reset during a checkpoint write leaves the one before") {
@@ -201,7 +248,7 @@ TEST_CASE("a reset during a checkpoint write leaves the one before") {
   SUBCASE("and the next checkpoint overwrites the damaged copy, not the good one") {
     FiringStore store(storage);
     boot(store);
-    REQUIRE(store.resume(id));
+    REQUIRE(store.resume(id, 1797630100, 980));
     storage.fault = MemoryStorage::Fault::INTERRUPT;
     CHECK_FALSE(store.checkpoint(progress_of(id, 1, FiringPhase::HOLD, 500)));
     storage.fault = MemoryStorage::Fault::NONE;
@@ -260,7 +307,7 @@ TEST_CASE("with no valid checkpoint the firing is shown, without progress") {
   SUBCASE("a checkpoint past the end of its schedule") {
     FiringStore store(storage);
     boot(store);
-    REQUIRE(store.resume(id));
+    REQUIRE(store.resume(id, 1797630100, 980));
     storage.records.erase(FIRING_PROGRESS_KEY);
     storage.records.erase(FIRING_PROGRESS_KEY + 1);
     REQUIRE(store.checkpoint(progress_of(id, 3, FiringPhase::RAMP)));
@@ -268,7 +315,7 @@ TEST_CASE("with no valid checkpoint the firing is shown, without progress") {
   SUBCASE("a hold longer than its step's") {
     FiringStore store(storage);
     boot(store);
-    REQUIRE(store.resume(id));
+    REQUIRE(store.resume(id, 1797630100, 980));
     storage.records.erase(FIRING_PROGRESS_KEY);
     storage.records.erase(FIRING_PROGRESS_KEY + 1);
     REQUIRE(store.checkpoint(progress_of(id, 1, FiringPhase::HOLD, 15 * 60 + 1)));
@@ -342,11 +389,11 @@ TEST_CASE("ending a firing when its end can't be written") {
     REQUIRE(store.checkpoint(progress_of(id)));
   }
 
-  SUBCASE("storage full: the progress is erased, so nothing is offered") {
+  SUBCASE("storage full: verified erasure leaves no resumable progress") {
     FiringStore store(storage);
     boot(store);
     storage.fault = MemoryStorage::Fault::FULL;
-    CHECK_FALSE(store.end(id, FiringOutcome::DISCARDED, 0, 0));
+    CHECK(store.end(id, FiringOutcome::DISCARDED, 0, 0));
     // forgotten in RAM even so, so a new firing can start
     CHECK_FALSE(store.has_interrupted());
     storage.fault = MemoryStorage::Fault::NONE;
@@ -359,9 +406,9 @@ TEST_CASE("ending a firing when its end can't be written") {
   SUBCASE("reset mid-write: a damaged end record offers nothing") {
     FiringStore store(storage);
     boot(store);
-    REQUIRE(store.resume(id));
+    REQUIRE(store.resume(id, 1797630100, 980));
     storage.fault = MemoryStorage::Fault::INTERRUPT;
-    CHECK_FALSE(store.end(id, FiringOutcome::CANCELLED, 0, 0));
+    CHECK(store.end(id, FiringOutcome::CANCELLED, 0, 0));
     storage.fault = MemoryStorage::Fault::NONE;
     // put the progress back, as if the reset came before the erase
     storage.records[FIRING_PROGRESS_KEY] = encode_progress(progress_of(id));

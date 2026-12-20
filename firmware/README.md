@@ -217,8 +217,8 @@ current reading, as a new firing does:
 
 - **Heating or cooling ramp:** ramps on at the step's rate from where the kiln
   is now. A cooling step the kiln has already cooled past ends at once.
-- **Hold:** climbs back to the hold's target at the step's ramp rate, then
-  holds for the time that was left at the checkpoint. Time offline never counts
+- **Hold:** heats or cools from the current reading to the hold's target at
+  the step's ramp rate, regardless of the original ramp direction, then holds for the time that was left at the checkpoint. Time offline never counts
   as time at temperature.
 
 `started_at` keeps the original start, so the UI shows the firing behind its
@@ -253,20 +253,24 @@ which is a larger write, measured about 5 ms. A checkpoint is smaller and runs
 inside the 1 s control loop. Remeasure on hardware as the
 [NVS log](../docs/device-tests/2026-12-20-nvs-storage.md) describes.
 
-Failures leave the firing running and never offer a recovery that can't be
-trusted:
+Storage failures affect recovery as follows:
 
 - A firing is offered only if its snapshot and a checkpoint with the same id
   are intact and newer than the end record. A reset during any write leaves the
   other copy.
 - If the snapshot can't be saved (storage full or failing), the firing runs
   without checkpoints and can't be recovered.
-- If a checkpoint can't be saved, the next one tries again.
-- Cancel, completion, a fault shutdown and discard switch the heater off first,
-  then write the end record. Cancel replies only after that write, so a stop
-  that was acknowledged is never offered after a reset. If the end can't be
-  written, the progress copies are erased (which needs no free space). A
-  half-written end record offers nothing.
+- If a routine checkpoint fails, the next one tries again. Resume requires a
+  verified checkpoint with the incremented resume count before enabling heat.
+  If it fails, the heater stays off and the firing remains under review.
+- Cancel, completion, fault shutdown and discard stop heating and write the
+  end record. If the write fails, the controller erases both progress copies
+  and verifies their absence. A surviving snapshot without progress may
+  appear as damaged after reboot but cannot resume.
+- If neither operation can be verified, cancel and subsequent starts return
+  HTTP 500 with `could not persist firing stop, retry cancel` for a stopped
+  runner. A failed discard also returns 500 and keeps the firing under review.
+  Retry cancel before resetting, as a surviving checkpoint may still resume.
 - A read error or a record from newer firmware disables firing records
   entirely. They are never overwritten.
 

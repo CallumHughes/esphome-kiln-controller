@@ -44,8 +44,9 @@ logged firing records its firmware commit, so this is still owed:
   - Note how long a checkpoint takes (the 1 s loop's "took a long time"
     warnings, if any).
 - **Short supervised firing with a resume**, after the test above: start a
-  short schedule, cut the power during its hold, resume, and check it
-  completes and switches off.
+  short schedule with a hold after a cooling ramp. Interrupt the hold and
+  resume below its target. Check that the kiln reheats at the step rate
+  before counting down the remaining hold, then completes and switches off.
 
 Add an item whenever a merged change needs a firing. Remove it once a log
 covers it, and list that log below.

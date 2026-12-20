@@ -95,6 +95,7 @@ class FiringStore {
   // The firing to offer for resuming, if any.
   std::optional<InterruptedFiring> interrupted() const;
   bool has_interrupted() const;
+  bool has_pending_end() const;
   // The last firing that stopped, if its record survived.
   std::optional<FiringEnd> last_end() const;
 
@@ -103,14 +104,18 @@ class FiringStore {
   uint32_t begin(FiringSnapshot snapshot);
   // Save the progress of firing `progress.id`. Does nothing for id 0.
   bool checkpoint(FiringProgress progress);
-  // The interrupted firing `id` runs again under the same id.
-  bool resume(uint32_t id);
+  // Verify the incremented resume count before releasing the firing.
+  bool resume(uint32_t id, uint32_t now, float temperature);
+  // Cancel a running firing, retry a failed stop or discard an interruption.
+  bool cancel(uint32_t running_id, uint32_t now, float peak_temperature);
   // Firing `id` (running or interrupted) has stopped: write its end, so no
   // later boot offers it. If that write fails, erase its progress instead.
-  // The interrupted firing is forgotten in RAM even then.
+  // False if neither operation could be verified. Retry with the same id.
   bool end(uint32_t id, FiringOutcome outcome, uint32_t ended_at, float peak_temperature);
 
  protected:
+  bool checkpoint_(FiringProgress progress);
+  bool end_(FiringEnd end);
   bool write_checked_(size_t key, const RecordBytes &bytes);
 
   RecordStorage &storage_;
@@ -122,6 +127,7 @@ class FiringStore {
   unsigned progress_copy_ = 1;
   std::optional<InterruptedFiring> interrupted_;
   std::optional<FiringEnd> last_end_;
+  std::optional<FiringEnd> pending_end_;
 };
 
 }  // namespace esphome::kiln_api

@@ -17,6 +17,7 @@ export const LIMITS = {
 // The `reason` strings the firmware sends back, byte for byte (json_contract.cpp
 // and schedule_runner.cpp).
 export const ERROR_REASONS = {
+	endFailed: "could not persist firing stop, retry cancel",
 	sensorNotReady: "temperature sensor not ready",
 	// POST /kiln/schedule while another schedule runs: cancel it first
 	scheduleRunning: "schedule already running",
@@ -247,7 +248,8 @@ export type OkResponse = z.infer<typeof OkResponse>;
 
 // Sent with HTTP 409 (sensor not ready, a schedule already running, an
 // interrupted firing awaiting review, or a resume refused), 400 (body not
-// delivered whole) or 422 (not a valid schedule or resume request). `reason` is one of ERROR_REASONS today, but clients
+// delivered whole), 422 (invalid schedule or resume request) or 500 (could
+// not persist a stop). `reason` is one of ERROR_REASONS today, but clients
 // should show any string they get, whatever the status.
 export const ErrorResponse = z.strictObject({
 	status: z.literal("error"),

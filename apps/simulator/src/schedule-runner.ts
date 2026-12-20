@@ -35,6 +35,7 @@ export class ScheduleRunner {
 	#remainingHold = -1;
 	#startTemperature = 0;
 	#resumedHold = -1;
+	#returnHeating: boolean | undefined;
 
 	// Reason one step is rejected, or undefined if it's accepted.
 	static validateStep(
@@ -98,6 +99,7 @@ export class ScheduleRunner {
 	// Forget the schedule. startTemperature keeps its value, as on the device.
 	reset(): void {
 		this.#steps = [];
+		this.#returnHeating = undefined;
 		this.#currentStep = 0;
 		this.#remainingHold = -1;
 		this.#resumedHold = -1;
@@ -160,7 +162,12 @@ export class ScheduleRunner {
 			this.#currentStep === 0
 				? this.#startTemperature
 				: (this.#steps[this.#currentStep - 1] as Step)[1];
-		const heatingStep = target >= rampStart;
+		let heatingStep = target >= rampStart;
+		if (this.#resumedHold > 0) {
+			// Keep the direction from the initial setpoint until the kiln catches up.
+			this.#returnHeating ??= target >= targetTemp;
+			heatingStep = this.#returnHeating;
+		}
 
 		if (!heatingStep) {
 			rampCalculated = -rampCalculated;

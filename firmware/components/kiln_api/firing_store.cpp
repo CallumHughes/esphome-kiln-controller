@@ -146,6 +146,7 @@ bool FiringStore::load() {
   ready_ = false;
   interrupted_.reset();
   last_end_.reset();
+  pending_end_.reset();
   next_id_ = 1;
   next_sequence_ = 1;
   progress_copy_ = 1;
@@ -234,6 +235,11 @@ bool FiringStore::has_interrupted() const {
   return interrupted_.has_value();
 }
 
+bool FiringStore::has_pending_end() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return pending_end_.has_value();
+}
+
 std::optional<FiringEnd> FiringStore::last_end() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return last_end_;
@@ -246,7 +252,7 @@ bool FiringStore::write_checked_(size_t key, const RecordBytes &bytes) {
 
 uint32_t FiringStore::begin(FiringSnapshot snapshot) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!ready_)
+  if (!ready_ || pending_end_)
     return 0;
   interrupted_.reset();
   snapshot.id = next_id_++;
@@ -257,6 +263,10 @@ uint32_t FiringStore::begin(FiringSnapshot snapshot) {
 
 bool FiringStore::checkpoint(FiringProgress progress) {
   std::lock_guard<std::mutex> lock(mutex_);
+  return checkpoint_(progress);
+}
+
+bool FiringStore::checkpoint_(FiringProgress progress) {
   if (!ready_ || !progress.id)
     return false;
   progress.sequence = next_sequence_++;
@@ -267,30 +277,66 @@ bool FiringStore::checkpoint(FiringProgress progress) {
   return true;
 }
 
-bool FiringStore::resume(uint32_t id) {
+bool FiringStore::resume(uint32_t id, uint32_t now, float temperature) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!interrupted_ || interrupted_->snapshot.id != id)
+  if (!interrupted_ || interrupted_->snapshot.id != id || !interrupted_->progress)
+    return false;
+  FiringProgress progress = *interrupted_->progress;
+  progress.saved_at = now;
+  progress.target_temperature = temperature;
+  progress.temperature = temperature;
+  ++progress.resumes;
+  if (!checkpoint_(progress))
     return false;
   interrupted_.reset();
   return true;
 }
 
+bool FiringStore::cancel(uint32_t running_id, uint32_t now, float peak_temperature) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (pending_end_)
+    return end_(*pending_end_);
+  if (interrupted_) {
+    const float peak = interrupted_->progress ? interrupted_->progress->peak_temperature : 0;
+    return end_({interrupted_->snapshot.id, FiringOutcome::DISCARDED, now, peak});
+  }
+  return !running_id || end_({running_id, FiringOutcome::CANCELLED, now, peak_temperature});
+}
+
 bool FiringStore::end(uint32_t id, FiringOutcome outcome, uint32_t ended_at, float peak_temperature) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (interrupted_ && interrupted_->snapshot.id == id)
-    interrupted_.reset();
-  if (!ready_ || !id)
+  return end_({id, outcome, ended_at, peak_temperature});
+}
+
+bool FiringStore::end_(FiringEnd end) {
+  if (!ready_ || !end.id)
     return false;
-  const FiringEnd end{id, outcome, ended_at, finite(peak_temperature) ? peak_temperature : 0};
+  if (!finite(end.peak_temperature))
+    end.peak_temperature = 0;
   if (write_checked_(FIRING_END_KEY, encode_end(end))) {
     last_end_ = end;
-    return true;
+  } else {
+    // Either copy could make the firing resumable. Attempt both even if
+    // the first erase fails, and verify absence before acknowledging.
+    bool cleared = true;
+    for (unsigned copy = 0; copy < 2; ++copy) {
+      const size_t key = FIRING_PROGRESS_KEY + copy;
+      RecordBytes check;
+      if (!storage_.erase(key) || storage_.read(key, check) != RecordStorage::Read::MISSING)
+        cleared = false;
+    }
+    if (!cleared) {
+      // A stopped runner has already forgotten its id. Keep it for retries.
+      // A failed discard still has the interrupted firing to retry against.
+      if (!interrupted_)
+        pending_end_ = end;
+      return false;
+    }
   }
-  // No end record, so make sure no boot can pair this firing's snapshot
-  // with a checkpoint. A half-written end record offers nothing either.
-  storage_.erase(FIRING_PROGRESS_KEY);
-  storage_.erase(FIRING_PROGRESS_KEY + 1);
-  return false;
+  pending_end_.reset();
+  if (interrupted_ && interrupted_->snapshot.id == end.id)
+    interrupted_.reset();
+  return true;
 }
 
 }  // namespace esphome::kiln_api

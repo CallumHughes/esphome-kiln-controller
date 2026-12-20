@@ -84,6 +84,7 @@ class ScheduleRunner {
   int remaining_hold_ = -1;
   int start_temperature_ = 0;
   int resumed_hold_ = -1;
+  std::optional<bool> return_heating_;
 };
 
 }  // namespace kiln_api

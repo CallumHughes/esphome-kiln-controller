@@ -74,6 +74,7 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   // save the running firing's progress (see "Firing recovery" in README.md)
   void checkpoint_();
   // record that firing `id` stopped, after the heater has been told to stop
+  static constexpr int CHECKPOINT_INTERVAL = 60;
   void end_firing_(uint32_t id, FiringOutcome outcome);
   // whether the request's buffered body is complete and belongs to it
   bool body_complete_(AsyncWebServerRequest *request) const;

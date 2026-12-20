@@ -121,10 +121,18 @@ export class FiringStore {
 		this.#progressCopy = copy;
 	}
 
-	resume(id: number): boolean {
-		if (this.#interrupted?.snapshot.id !== id) {
+	resume(id: number, now: number, temperature: number): boolean {
+		const progress = this.#interrupted?.progress;
+		if (!progress || progress.id !== id) {
 			return false;
 		}
+		this.checkpoint({
+			...progress,
+			savedAt: now,
+			targetTemperature: temperature,
+			temperature,
+			resumes: progress.resumes + 1,
+		});
 		this.#interrupted = null;
 		return true;
 	}

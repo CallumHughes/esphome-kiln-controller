@@ -51,6 +51,7 @@ void ScheduleRunner::reset() {
   this->steps_.clear();
   this->current_step_ = 0;
   this->remaining_hold_ = -1;
+  this->return_heating_.reset();
   this->resumed_hold_ = -1;
 }
 
@@ -78,6 +79,13 @@ ScheduleRunner::Event ScheduleRunner::tick(float current_temp, float &target_tem
   float ramp_start =
       (current_step_ == 0) ? (float) this->start_temperature_ : (float) this->steps_[current_step_ - 1][1];
   bool heating_step = target >= ramp_start;
+  if (this->resumed_hold_ > 0) {
+    // The initial setpoint is the reading at resume. Keep that direction
+    // even once the setpoint reaches the target ahead of the kiln.
+    if (!this->return_heating_.has_value())
+      this->return_heating_ = target >= target_temp;
+    heating_step = *this->return_heating_;
+  }
 
   // if cooling cycle, negate ramp_calculated
   if (!heating_step) {

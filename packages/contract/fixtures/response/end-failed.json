@@ -1,0 +1,4 @@
+{
+	"status": "error",
+	"reason": "could not persist firing stop, retry cancel"
+}

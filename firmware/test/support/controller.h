@@ -55,7 +55,7 @@ struct Controller {
 
   // POST /kiln/schedule once the request is valid; false for a 409
   bool start(std::vector<ScheduleStep> steps, std::string schedule = "test") {
-    if (kiln.runner.running() || store->has_interrupted())
+    if (kiln.runner.running() || store->has_pending_end() || store->has_interrupted())
       return false;
     kiln.start(std::move(steps));
     name = std::move(schedule);
@@ -99,7 +99,7 @@ struct Controller {
 
   // KilnApi::update()
   Event update() {
-    if (store->has_interrupted()) {
+    if (store->has_pending_end() || store->has_interrupted()) {
       heating = false;
       return Event::NONE;
     }
@@ -118,11 +118,12 @@ struct Controller {
   }
 
   // POST /kiln/schedule/cancel: stops a firing and discards one under review
-  void cancel() {
-    end(FiringOutcome::CANCELLED);
-    if (auto firing = store->interrupted())
-      store->end(firing->snapshot.id, FiringOutcome::DISCARDED, clock(),
-                 firing->progress ? firing->progress->peak_temperature : 0);
+  bool cancel() {
+    const uint32_t id = firing_id;
+    firing_id = 0;
+    kiln.reset_progress();
+    heating = false;
+    return store->cancel(id, clock(), peak);
   }
 
   // KilnApi::fault_shutdown()
@@ -143,7 +144,8 @@ struct Controller {
       return "no interrupted firing";
     if (firing->snapshot.id != id)
       return "interrupted firing has changed";
-    if (!check_recovery(*firing, clock(), kiln.current_temperature, limits).eligible() || !store->resume(id))
+    if (!check_recovery(*firing, clock(), kiln.current_temperature, limits).eligible() ||
+        !store->resume(id, clock(), kiln.current_temperature))
       return "recovery not available";
     const FiringProgress &progress = *firing->progress;
     kiln.resume(firing->snapshot.steps, firing->snapshot.start_temperature, progress.step,
@@ -152,7 +154,7 @@ struct Controller {
     firing_id = id;
     resumes = progress.resumes + 1;
     peak = progress.peak_temperature;
-    checkpoint();
+    countdown = CHECKPOINT_INTERVAL;
     heating = true;
     return nullptr;
   }

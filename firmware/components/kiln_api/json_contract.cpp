@@ -9,6 +9,7 @@ namespace kiln_api {
 
 const char *const SENSOR_NOT_READY_REASON = "temperature sensor not ready";
 const char *const SCHEDULE_RUNNING_REASON = "schedule already running";
+const char *const END_FAILED_REASON = "could not persist firing stop, retry cancel";
 const char *const INVALID_BODY_REASON = "invalid or missing JSON body";
 const char *const MISSING_KEY_REASON = "missing name or schedule key in JSON";
 const char *const NAME_REASON = "name must be a string";

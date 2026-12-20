@@ -416,7 +416,7 @@ test("resume climbs back to a hold's target, then holds for what was left", () =
 
 test("a resumed hold starts at once in a kiln still at its target", () => {
 	const kiln = new Kiln();
-	kiln.currentTemperature = 25.5;
+	kiln.currentTemperature = 25;
 	kiln.resume(
 		[
 			[3600, 20, 0],
@@ -429,6 +429,45 @@ test("a resumed hold starts at once in a kiln still at its target", () => {
 	expect(kiln.update()).toBe(Event.HOLD_STARTED);
 	expect(kiln.targetTemperature).toBe(25);
 	expect(kiln.runner.remainingHold).toBe(30 - 1);
+});
+
+describe("a resumed hold returns to target independently of the original ramp direction", () => {
+	it.each([
+		{
+			name: "reheat after a cooling step",
+			previous: 900,
+			current: 750,
+			first: 751,
+		},
+		{
+			name: "cool after a heating step",
+			previous: 700,
+			current: 850,
+			first: 849,
+		},
+	])("$name", ({ previous, current, first }) => {
+		const kiln = new Kiln();
+		kiln.currentTemperature = current;
+		kiln.resume(
+			[
+				[3600, previous, 0],
+				[3600, 800, 2],
+			],
+			20,
+			1,
+			30
+		);
+		expect(kiln.update()).toBe(Event.NONE);
+		expect(kiln.targetTemperature).toBe(first);
+		tickQuietly(kiln, 60);
+		expect(kiln.targetTemperature).toBe(800);
+		expect(kiln.holdToSave()).toBe(30);
+		kiln.currentTemperature = 800;
+		expect(kiln.update()).toBe(Event.HOLD_STARTED);
+		expect(kiln.runner.remainingHold).toBe(29);
+		tickQuietly(kiln, 28);
+		expect(kiln.update()).toBe(Event.STEP_ADVANCED);
+	});
 });
 
 test("only the resumed step gets the shortened hold", () => {

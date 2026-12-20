@@ -376,11 +376,35 @@ TEST_CASE("resume climbs back to a hold's target, then holds for what was left")
 
 TEST_CASE("a resumed hold starts at once in a kiln still at its target") {
   Kiln kiln;
-  kiln.current_temperature = 25.5f;
+  kiln.current_temperature = 25.0f;
   kiln.resume({{3600, 20, 0}, {3600, 25, 2}}, 20, 1, 30);
   CHECK(kiln.update() == Event::HOLD_STARTED);
   CHECK(kiln.target_temperature == 25.0f);
   CHECK(kiln.runner.remaining_hold() == 30 - 1);
+}
+
+TEST_CASE("a resumed hold returns to target independently of the original ramp direction") {
+  Kiln kiln;
+  SUBCASE("reheat after a cooling step") {
+    kiln.current_temperature = 750;
+    kiln.resume({{3600, 900, 0}, {3600, 800, 2}}, 20, 1, 30);
+    REQUIRE(kiln.update() == Event::NONE);
+    CHECK(kiln.target_temperature == 751);
+  }
+  SUBCASE("cool after a heating step") {
+    kiln.current_temperature = 850;
+    kiln.resume({{3600, 700, 0}, {3600, 800, 2}}, 20, 1, 30);
+    REQUIRE(kiln.update() == Event::NONE);
+    CHECK(kiln.target_temperature == 849);
+  }
+  tick_quietly(kiln, 60);
+  CHECK(kiln.target_temperature == 800);
+  CHECK(kiln.hold_to_save() == 30);
+  kiln.current_temperature = 800;
+  REQUIRE(kiln.update() == Event::HOLD_STARTED);
+  CHECK(kiln.runner.remaining_hold() == 29);
+  tick_quietly(kiln, 28);
+  CHECK(kiln.update() == Event::STEP_ADVANCED);
 }
 
 TEST_CASE("only the resumed step gets the shortened hold") {

@@ -54,15 +54,11 @@ void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
     this->reset_progress();
     this->pending_mode_ = climate::CLIMATE_MODE_OFF;
     this->pending_mode_change_ = true;
-    // Reply only once the end is recorded, so an acknowledged stop can't
-    // be offered for resuming after a reset.
-    this->end_firing_(ended, FiringOutcome::CANCELLED);
-    // Cancel also discards a firing awaiting review.
-    if (auto firing = this->firing_store_.interrupted()) {
-      ESP_LOGI(TAG, "Discarded interrupted firing %s", firing->snapshot.name.c_str());
-      const float peak = firing->progress ? firing->progress->peak_temperature : 0;
-      if (!this->firing_store_.end(firing->snapshot.id, FiringOutcome::DISCARDED, this->now_(), peak))
-        ESP_LOGE(TAG, "Couldn't record the discard; erased the firing's progress instead");
+    // Stop even if flash fails, but acknowledge only a durable stop.
+    if (!this->firing_store_.cancel(ended, this->now_(), this->peak_temperature_)) {
+      ESP_LOGE(TAG, "Couldn't persist firing stop. Retry cancel");
+      request->send(request->beginResponse(500, "application/json", error_response(END_FAILED_REASON)));
+      return;
     }
     AsyncWebServerResponse *response = request->beginResponse(200, "application/json", OK_RESPONSE);
     request->send(response);
@@ -118,6 +114,11 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
       AsyncWebServerResponse *err =
           request->beginResponse(409, "application/json", error_response(SCHEDULE_RUNNING_REASON));
       request->send(err);
+      return;
+    }
+
+    if (this->firing_store_.has_pending_end()) {
+      request->send(request->beginResponse(500, "application/json", error_response(END_FAILED_REASON)));
       return;
     }
 
@@ -197,8 +198,9 @@ void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
     return;
   }
   const float current = kiln_->current_temperature;
-  if (!check_recovery(*firing, this->now_(), current, this->recovery_limits_).eligible() ||
-      !this->firing_store_.resume(id)) {
+  const uint32_t now = this->now_();
+  if (!check_recovery(*firing, now, current, this->recovery_limits_).eligible() ||
+      !this->firing_store_.resume(id, now, current)) {
     refuse(409, RECOVERY_UNAVAILABLE_REASON);
     return;
   }
@@ -215,7 +217,7 @@ void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
   this->resumes_ = progress.resumes + 1;
   this->peak_temperature_ = progress.peak_temperature;
   ESP_LOGI(TAG, "Resuming schedule %s at step %d, heating kiln", this->schedule_name.c_str(), progress.step);
-  this->checkpoint_();
+  this->checkpoint_countdown_ = CHECKPOINT_INTERVAL;
   this->pending_mode_ = climate::CLIMATE_MODE_HEAT;
   this->pending_mode_countdown_ = 2;
   this->pending_mode_change_ = true;

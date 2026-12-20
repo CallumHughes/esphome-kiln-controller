@@ -13,9 +13,6 @@ namespace esphome {
 namespace kiln_api {
 
 namespace {
-// seconds between checkpoints while firing; see "Firing recovery" in README.md
-constexpr int CHECKPOINT_INTERVAL = 60;
-
 ResetReason read_reset_reason() {
   switch (esp_reset_reason()) {
     case ESP_RST_POWERON:
@@ -138,7 +135,7 @@ void KilnApi::checkpoint_() {
 
 void KilnApi::end_firing_(uint32_t id, FiringOutcome outcome) {
   if (id && !this->firing_store_.end(id, outcome, this->now_(), this->peak_temperature_))
-    ESP_LOGE(TAG, "Couldn't record the end of the firing; erased its progress instead");
+    ESP_LOGE(TAG, "Couldn't invalidate firing %u. Retry cancel", (unsigned) id);
 }
 
 std::string KilnApi::get_state() {
@@ -168,9 +165,9 @@ std::string KilnApi::get_state() {
 void KilnApi::update() {
   // The heater stays off while an interrupted firing awaits review, even if
   // Home Assistant asks for HEAT.
-  if (this->firing_store_.has_interrupted()) {
+  if (this->firing_store_.has_pending_end() || this->firing_store_.has_interrupted()) {
     if (this->kiln_->mode != climate::CLIMATE_MODE_OFF) {
-      ESP_LOGW(TAG, "Heater kept off: an interrupted firing awaits review");
+      ESP_LOGW(TAG, "Heater kept off: firing end or recovery pending");
       this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
     }
     return;

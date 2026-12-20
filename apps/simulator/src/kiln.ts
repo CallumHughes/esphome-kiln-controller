@@ -33,7 +33,7 @@ export type ClimateMode = "OFF" | "HEAT";
 export interface SimulatedKilnOptions {
 	limits?: RecoveryLimits;
 	model?: ThermalModel;
-	// unix seconds, for started_at. Return 0 to act as if NTP never synced.
+	// Unix epoch at simulator start. Return 0 to act as if NTP never synced.
 	now?: () => number;
 	// starting kiln temperature in °C; NaN is a sensor with no reading yet
 	temperature?: number;
@@ -74,7 +74,7 @@ export class SimulatedKiln {
 	#resumes = 0;
 	#peak = 0;
 	#checkpointCountdown = 0;
-	// added to the clock by power cuts, so time passes while it's off
+	// Simulated seconds since startup, including time without power.
 	#clockOffset = 0;
 
 	#pendingModeChange = false;
@@ -86,12 +86,13 @@ export class SimulatedKiln {
 	constructor({
 		model = new ThermalModel(),
 		temperature = model.ambient,
-		now = () => Math.floor(Date.now() / 1000),
+		now,
 		limits = DEFAULT_RECOVERY_LIMITS,
 	}: SimulatedKilnOptions = {}) {
 		this.model = model;
 		this.currentTemperature = f32(temperature);
-		this.#now = now;
+		const epoch = Math.floor(Date.now() / 1000);
+		this.#now = now ?? (() => epoch);
 		this.limits = limits;
 		this.store.load();
 	}
@@ -303,11 +304,12 @@ export class SimulatedKiln {
 			return "interrupted firing has changed";
 		}
 		const current = this.currentTemperature;
-		const check = checkRecovery(firing, this.now(), current, this.limits);
+		const now = this.now();
+		const check = checkRecovery(firing, now, current, this.limits);
 		if (
 			check.reasons.length > 0 ||
 			!firing.progress ||
-			!this.store.resume(id)
+			!this.store.resume(id, now, current)
 		) {
 			return "recovery not available";
 		}
@@ -329,7 +331,7 @@ export class SimulatedKiln {
 			"I",
 			`Resuming schedule ${snapshot.name} at step ${progress.step}, heating kiln`
 		);
-		this.#checkpoint();
+		this.#checkpointCountdown = CHECKPOINT_INTERVAL;
 		this.#pendingMode = "HEAT";
 		this.#pendingModeCountdown = 2;
 		this.#pendingModeChange = true;
@@ -458,6 +460,7 @@ export class SimulatedKiln {
 				this.mode === "HEAT"
 			);
 		}
+		this.#clockOffset += 1;
 		return event;
 	}
 }
