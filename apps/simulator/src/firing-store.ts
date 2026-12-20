@@ -55,6 +55,8 @@ export class FiringStore {
 	#interrupted: InterruptedFiring | null = null;
 	#nextId = 1;
 	#nextSequence = 1;
+	// the running firing whose snapshot is saved, or 0
+	#recorded = 0;
 	#progressCopy = 1;
 
 	// FiringStore::load(), at boot
@@ -64,6 +66,7 @@ export class FiringStore {
 		const progress = this.#progress.filter((copy) => copy !== undefined);
 		const ids = [ended, snapshot?.id ?? 0, ...progress.map((copy) => copy.id)];
 		this.#nextId = Math.max(...ids) + 1;
+		this.#recorded = 0;
 		this.#nextSequence =
 			Math.max(0, ...progress.map((copy) => copy.sequence)) + 1;
 		const [first, second] = this.#progress;
@@ -102,17 +105,24 @@ export class FiringStore {
 		return this.#end;
 	}
 
-	// Record a new firing and return its id.
+	// Record a new firing and return its id, never 0. The firmware gives an
+	// id to a firing it couldn't save too; here every save succeeds.
 	begin(snapshot: Omit<FiringSnapshot, "id">): number {
 		this.#interrupted = null;
 		const id = this.#nextId;
 		this.#nextId += 1;
 		this.#snapshots[id % 2] = { ...snapshot, id };
+		this.#recorded = id;
 		return id;
 	}
 
+	// whether firing `id` has its snapshot saved: begun or resumed, not ended
+	recorded(id: number): boolean {
+		return id !== 0 && id === this.#recorded;
+	}
+
 	checkpoint(progress: Omit<FiringProgress, "sequence">): void {
-		if (!progress.id) {
+		if (!this.recorded(progress.id)) {
 			return;
 		}
 		const copy = 1 - this.#progressCopy;
@@ -126,6 +136,7 @@ export class FiringStore {
 		if (!progress || progress.id !== id) {
 			return false;
 		}
+		this.#recorded = id;
 		this.checkpoint({
 			...progress,
 			savedAt: now,
@@ -145,6 +156,9 @@ export class FiringStore {
 	): void {
 		if (this.#interrupted?.snapshot.id === id) {
 			this.#interrupted = null;
+		}
+		if (this.#recorded === id) {
+			this.#recorded = 0;
 		}
 		if (id) {
 			this.#end = { id, outcome, endedAt, peakTemperature };

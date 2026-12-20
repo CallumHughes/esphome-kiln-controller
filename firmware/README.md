@@ -163,8 +163,15 @@ interrupted firing awaits review, the control loop keeps the climate OFF
 
 ### API
 
-`GET /kiln/state` has a `recovery` field. It is `null`, or, while no schedule
-runs, the interrupted firing:
+`GET /kiln/state` has an `id` field: the running firing's id, or 0 when idle.
+Every firing gets one, even if it couldn't be saved for recovery, and a resumed
+firing keeps the id it had under review. Ids are unique within a boot, and
+across boots while the firing records work. With the records disabled (see
+below), they start from 1 again on each boot. Stopping a firing never needs
+its id: `POST /kiln/schedule/cancel` takes no body.
+
+It also has a `recovery` field. It is `null`, or, while no schedule runs, the
+interrupted firing:
 
 | Field | |
 | --- | --- |
@@ -221,7 +228,7 @@ current reading, as a new firing does:
   the step's ramp rate, regardless of the original ramp direction, then holds for the time that was left at the checkpoint. Time offline never counts
   as time at temperature.
 
-`started_at` keeps the original start, so the UI shows the firing behind its
+`id` and `started_at` keep their values, so the UI shows the firing behind its
 plan by the time it was off.
 
 ### Storage and checkpoints
@@ -259,7 +266,9 @@ Storage failures affect recovery as follows:
   are intact and newer than the end record. A reset during any write leaves the
   other copy.
 - If the snapshot can't be saved (storage full or failing), the firing runs
-  without checkpoints and can't be recovered.
+  without checkpoints and can't be recovered. It still has an id. Nothing of
+  it is on flash, so stopping it writes no end record and can't fail, and a
+  later boot may reuse its id.
 - If a routine checkpoint fails, the next one tries again. Resume requires a
   verified checkpoint with the incremented resume count before enabling heat.
   If it fails, the heater stays off and the firing remains under review.

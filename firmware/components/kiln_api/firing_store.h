@@ -99,10 +99,15 @@ class FiringStore {
   // The last firing that stopped, if its record survived.
   std::optional<FiringEnd> last_end() const;
 
-  // Record a new firing. Returns its id, or 0 if the snapshot couldn't be
-  // saved: the firing still runs, but can't be recovered.
+  // Record a new firing and return its id, never 0. If the snapshot couldn't
+  // be saved, or the store isn't ready, the firing still gets an id and runs,
+  // but recorded() is false for it and it can't be recovered. Ids are unique
+  // within a boot, and across boots only while the store works: a disabled
+  // store numbers from 1 again on each boot.
   uint32_t begin(FiringSnapshot snapshot);
-  // Save the progress of firing `progress.id`. Does nothing for id 0.
+  // Whether firing `id` has its snapshot saved: begun or resumed, and not ended.
+  bool recorded(uint32_t id) const;
+  // Save the progress of firing `progress.id`. Does nothing unless recorded().
   bool checkpoint(FiringProgress progress);
   // Verify the incremented resume count before releasing the firing.
   bool resume(uint32_t id, uint32_t now, float temperature);
@@ -111,11 +116,15 @@ class FiringStore {
   // Firing `id` (running or interrupted) has stopped: write its end, so no
   // later boot offers it. If that write fails, erase its progress instead.
   // False if neither operation could be verified. Retry with the same id.
+  // True at once for a firing that was never recorded: nothing to invalidate.
   bool end(uint32_t id, FiringOutcome outcome, uint32_t ended_at, float peak_temperature);
 
  protected:
   bool checkpoint_(FiringProgress progress);
   bool end_(FiringEnd end);
+  // not running as recorded, under review or awaiting its end: nothing of
+  // firing `id` is on flash to invalidate
+  bool unrecorded_(uint32_t id) const;
   bool write_checked_(size_t key, const RecordBytes &bytes);
 
   RecordStorage &storage_;
@@ -123,6 +132,8 @@ class FiringStore {
   bool ready_ = false;
   uint32_t next_id_ = 1;
   uint32_t next_sequence_ = 1;
+  // the running firing whose snapshot is saved, or 0
+  uint32_t recorded_ = 0;
   // the progress copy (0 or 1) holding the latest checkpoint
   unsigned progress_copy_ = 1;
   std::optional<InterruptedFiring> interrupted_;

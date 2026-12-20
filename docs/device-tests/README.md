@@ -38,6 +38,8 @@ logged firing records its firmware commit, so this is still owed:
   - Cut the power straight after `POST /kiln/schedule/cancel` returns. No
     recovery should be offered.
   - Cut again after a resume. Recovery should be refused with `repeated_resets`.
+  - Check `/kiln/state`'s `id`: at least 1 while firing, the same as
+    `recovery.id` during review and after the resume, and 0 after cancel.
   - Boot with no network time. Recovery should be refused with
     `time_unavailable` until NTP syncs, then stay refused if the checkpoint
     had no time.

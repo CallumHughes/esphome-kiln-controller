@@ -141,6 +141,14 @@ describe("KilnState", () => {
 	it("rejects unknown fields", () => {
 		expect(KilnState.safeParse({ ...idle, extra: 1 }).success).toBe(false);
 	});
+	it("has id 0 exactly when idle", () => {
+		const [[, holding]] = fixtures("state").filter(
+			([f]) => f === "holding.json"
+		) as [[string, KilnState]];
+		expect(KilnState.safeParse({ ...idle, id: 1 }).success).toBe(false);
+		expect(KilnState.safeParse({ ...holding, id: 0 }).success).toBe(false);
+		expect(KilnState.safeParse({ ...holding, id: 1.5 }).success).toBe(false);
+	});
 	it("rejects a missing field", () => {
 		const { temperature: _, ...rest } = idle;
 		expect(KilnState.safeParse(rest).success).toBe(false);
@@ -157,6 +165,14 @@ describe("Recovery", () => {
 		recovery: { ...recovery, ...change },
 	});
 
+	it("keeps its id once resumed", () => {
+		const [[, resumed]] = fixtures("state").filter(
+			([f]) => f === "resumed-hold.json"
+		) as [[string, KilnState]];
+		expect(resumed.id).toBe(recovery.id);
+		expect(resumed.schedule).toEqual(recovery.schedule);
+		expect(resumed.started_at).toBe(recovery.started_at);
+	});
 	it("is only reported while no schedule runs", () => {
 		const [[, holding]] = fixtures("state").filter(
 			([f]) => f === "holding.json"

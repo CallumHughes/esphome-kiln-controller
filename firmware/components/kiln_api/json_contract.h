@@ -49,6 +49,9 @@ struct RecoveryView {
 
 // What GET /kiln/state reports. Field for field, the KilnState schema.
 struct KilnStateView {
+  // the firing's id while running, 0 when idle. A resumed firing keeps the
+  // id its recovery had.
+  uint32_t id;
   bool running;
   int step;
   time_t started_at;

@@ -204,6 +204,11 @@ export type ResumeRequest = z.infer<typeof ResumeRequest>;
 // Strict: an unknown field is a contract change, not something to ignore.
 export const KilnState = z
 	.strictObject({
+		// the firing's id while running, 0 when idle. The firmware numbers every
+		// firing, whether or not it could be saved for recovery. Unique within a
+		// boot, and across boots while the controller's firing records work. A
+		// resumed firing keeps the id its recovery had.
+		id: z.int().min(0).max(4_294_967_295),
 		// true while a schedule is loaded
 		running: z.boolean(),
 		// index into schedule.steps; equals steps.length for the one tick between
@@ -229,6 +234,9 @@ export const KilnState = z
 		}),
 		// an interrupted firing awaiting review, or null
 		recovery: Recovery.nullable(),
+	})
+	.refine((s) => s.running === s.id > 0, {
+		error: "id must be at least 1 exactly while running, and 0 when idle",
 	})
 	.refine((s) => s.recovery === null || !s.running, {
 		error: "recovery must be null while a schedule runs",

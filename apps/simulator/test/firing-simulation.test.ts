@@ -475,3 +475,27 @@ test("a new firing is refused until the interrupted one is resumed or discarded"
 	kiln.cancel();
 	expect(kiln.recoveryPending).toBe(false);
 });
+
+test("a resumed firing keeps its id", () => {
+	const kiln = new SimulatedKiln({ now: () => START });
+	expect(kiln.state().id).toBe(0);
+	kiln.startSchedule("test", RECOVERY_SCHEDULE);
+	const { id } = kiln.state();
+	expect(id).toBeGreaterThan(0);
+	runUntil(kiln, () => kiln.runner.remainingHold >= 0);
+	kiln.powerCut(60);
+	expect(kiln.state().id).toBe(0);
+	expect(interruptedId(kiln)).toBe(id);
+	expect(kiln.resume(id)).toBeUndefined();
+	expect(kiln.state().id).toBe(id);
+	// the resume itself is saved under the same id
+	kiln.powerCut(10);
+	expect(interruptedId(kiln)).toBe(id);
+	expect(kiln.store.interrupted?.progress?.resumes).toBe(1);
+	kiln.cancel();
+	expect(kiln.state().id).toBe(0);
+	expect(kiln.store.lastEnd?.id).toBe(id);
+	// the next firing gets a new id
+	kiln.startSchedule("test", RECOVERY_SCHEDULE);
+	expect(kiln.state().id).toBe(id + 1);
+});

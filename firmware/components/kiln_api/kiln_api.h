@@ -92,7 +92,8 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   FiringStore firing_store_{firing_storage_};
   RecoveryLimits recovery_limits_;
   ResetReason reset_reason_ = ResetReason::UNKNOWN;
-  // the running firing's id in firing_store_, 0 if it couldn't be recorded
+  // the running firing's id from firing_store_, 0 when idle. Set even when
+  // the firing couldn't be recorded (see FiringStore::recorded()).
   uint32_t firing_id_ = 0;
   // times the running firing has been resumed
   uint8_t resumes_ = 0;

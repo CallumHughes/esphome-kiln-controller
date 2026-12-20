@@ -379,6 +379,9 @@ TEST_CASE("the schema check catches what it should") {
     return !schema_errors("KilnState", doc.as<JsonVariantConst>()).empty();
   };
   CHECK(broken([](JsonDocument &d) { d["running"] = 1; }));
+  CHECK(broken([](JsonDocument &d) { d["id"] = -1; }));
+  CHECK(broken([](JsonDocument &d) { d["id"] = 1.5; }));
+  CHECK(broken([](JsonDocument &d) { d.remove("id"); }));
   CHECK(broken([](JsonDocument &d) { d["step"] = 1.5; }));
   CHECK(broken([](JsonDocument &d) { d["step"] = -1; }));
   CHECK(broken([](JsonDocument &d) { d["started_at"] = "0"; }));
@@ -421,6 +424,7 @@ TEST_CASE("write_state writes every state fixture back as it is") {
     if (recovery)
       recovery_view.emplace(RecoveryView{recovery->firing, recovery->check, recovery->reset_reason});
     KilnStateView view{
+        f["id"].as<uint32_t>(),
         f["running"].as<bool>(),
         f["step"].as<int>(),
         static_cast<time_t>(f["started_at"].as<long long>()),
@@ -446,9 +450,10 @@ TEST_CASE("every state of a firing matches the KilnState schema") {
   test::ThermalModel model;
   std::string name;
   time_t started_at = 0;
+  const uint32_t id = 3;
   auto check = [&](const char *when) {
     CAPTURE(when);
-    KilnStateView view{kiln.runner.running(),    kiln.runner.current_step(), started_at,
+    KilnStateView view{kiln.runner.running() ? id : 0, kiln.runner.running(),    kiln.runner.current_step(), started_at,
                        kiln.runner.start_temperature(), kiln.current_temperature, kiln.target_temperature,
                        name,                     kiln.runner.steps(), nullptr};
     JsonDocument out = state_json(view);
@@ -457,12 +462,13 @@ TEST_CASE("every state of a firing matches the KilnState schema") {
     REQUIRE_MESSAGE(errors.empty(), to_json(state) << "\nKilnState.json:" << join(errors));
     // the refinements the JSON Schema can't express
     CHECK(state["running"].as<bool>() == (state["schedule"]["steps"].size() > 0));
+    CHECK(state["running"].as<bool>() == (state["id"].as<uint32_t>() > 0));
     CHECK(state["step"].as<size_t>() <= state["schedule"]["steps"].size());
   };
 
   kiln.current_temperature = NAN;
   check("idle, sensor not ready");
-  CHECK(state_json({false, 0, 0, 0, NAN, 0, name, kiln.runner.steps(), nullptr})["temperature"].isNull());
+  CHECK(state_json({0, false, 0, 0, 0, NAN, 0, name, kiln.runner.steps(), nullptr})["temperature"].isNull());
 
   kiln.current_temperature = 20.4f;
   name = "test";
@@ -500,7 +506,7 @@ TEST_CASE("a firing awaiting review matches the KilnState schema") {
     RecoveryView recovery{*firing, review, reset_reason};
     const std::vector<ScheduleStep> none;
     const std::string idle;
-    JsonDocument out = state_json({false, 0, 0, 0, c.kiln.current_temperature, 0, idle, none, &recovery});
+    JsonDocument out = state_json({0, false, 0, 0, 0, c.kiln.current_temperature, 0, idle, none, &recovery});
     JsonVariantConst state = out.as<JsonVariantConst>();
     std::vector<std::string> errors = schema_errors("KilnState", state);
     REQUIRE_MESSAGE(errors.empty(), to_json(state) << "\nKilnState.json:" << join(errors));

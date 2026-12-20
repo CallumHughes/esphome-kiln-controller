@@ -113,7 +113,7 @@ void KilnApi::checkpoint_() {
   const int step = this->runner_.current_step();
   // Nothing to save past the last step, which finishes on the next tick, or
   // without a reading: the failsafe is about to end the firing.
-  if (!this->firing_id_ || std::isnan(temperature) || step >= (int) this->runner_.steps().size())
+  if (!this->firing_store_.recorded(this->firing_id_) || std::isnan(temperature) || step >= (int) this->runner_.steps().size())
     return;
   this->checkpoint_countdown_ = CHECKPOINT_INTERVAL;
   FiringProgress progress;
@@ -148,6 +148,7 @@ std::string KilnApi::get_state() {
   }
   return json::build_json([&](JsonObject root) {
     write_state(root, {
+                          .id = this->runner_.running() ? this->firing_id_ : 0,
                           .running = this->runner_.running(),
                           .step = this->runner_.current_step(),
                           .started_at = this->started_at_,

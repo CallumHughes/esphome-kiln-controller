@@ -54,7 +54,33 @@ TEST_CASE("an empty store offers nothing and numbers firings from 1") {
   CHECK_FALSE(store.has_interrupted());
   CHECK_FALSE(store.last_end());
   CHECK(store.begin(bisque()) == 1);
+  CHECK(store.recorded(1));
   CHECK(store.begin(bisque()) == 2);
+  CHECK(store.recorded(2));
+  CHECK_FALSE(store.recorded(1));
+}
+
+TEST_CASE("only the recorded firing takes checkpoints, until it ends") {
+  MemoryStorage storage;
+  uint32_t id;
+  {
+    FiringStore store(storage);
+    boot(store);
+    id = store.begin(bisque());
+    CHECK_FALSE(store.checkpoint(progress_of(id + 1)));
+    REQUIRE(store.checkpoint(progress_of(id)));
+  }
+  FiringStore store(storage);
+  boot(store);
+  // after a reset, only a resume records it again
+  CHECK_FALSE(store.recorded(id));
+  CHECK_FALSE(store.checkpoint(progress_of(id)));
+  REQUIRE(store.resume(id, 1797630300, 990));
+  CHECK(store.recorded(id));
+  CHECK(store.checkpoint(progress_of(id)));
+  REQUIRE(store.end(id, FiringOutcome::COMPLETED, 0, 0));
+  CHECK_FALSE(store.recorded(id));
+  CHECK_FALSE(store.checkpoint(progress_of(id)));
 }
 
 TEST_CASE("a firing cut off mid-way is offered after a reboot, as it was saved") {
@@ -354,9 +380,16 @@ TEST_CASE("a snapshot that couldn't be saved leaves the firing unrecoverable") {
   {
     FiringStore store(storage);
     boot(store);
-    CHECK(store.begin(bisque()) == 0);
-    // KilnApi skips checkpoints for id 0; the store refuses them too
-    CHECK_FALSE(store.checkpoint(progress_of(0)));
+    // the firing still gets an id, but isn't recorded
+    const uint32_t id = store.begin(bisque());
+    CHECK(id == 2);
+    CHECK_FALSE(store.recorded(id));
+    // KilnApi skips checkpoints for an unrecorded firing; the store refuses them too
+    CHECK_FALSE(store.checkpoint(progress_of(id)));
+    // and ending it has nothing to invalidate
+    const unsigned writes = storage.writes;
+    CHECK(store.end(id, FiringOutcome::CANCELLED, 0, 0));
+    CHECK(storage.writes == writes);
   }
   storage.fault = MemoryStorage::Fault::NONE;
   FiringStore store(storage);
@@ -461,9 +494,13 @@ TEST_CASE("records from newer firmware, or unreadable storage, disable the store
   storage.fault = MemoryStorage::Fault::NONE;
   const auto before = storage.records;
   const unsigned writes = storage.writes;
-  CHECK(store.begin(bisque()) == 0);
-  CHECK_FALSE(store.checkpoint(progress_of(1)));
-  CHECK_FALSE(store.end(1, FiringOutcome::CANCELLED, 0, 0));
+  // firings are still numbered, from 1 on every boot, but never recorded
+  const uint32_t id = store.begin(bisque());
+  CHECK(id == 1);
+  CHECK_FALSE(store.recorded(id));
+  CHECK_FALSE(store.checkpoint(progress_of(id)));
+  CHECK(store.end(id, FiringOutcome::CANCELLED, 0, 0));
+  CHECK(store.cancel(store.begin(bisque()), 0, 0));
   CHECK(storage.writes == writes);
   CHECK(storage.records == before);
 }
@@ -517,4 +554,73 @@ TEST_CASE("records round-trip and reject what doesn't fit") {
     record::seal(bytes);
     CHECK_FALSE(decode_end(bytes, read_end));
   }
+}
+
+// ---- KilnApi around a store that can't save: support/controller.h. The
+// simulator's store never fails, so these have no TS port. ----
+
+namespace {
+
+const std::vector<ScheduleStep> SCHEDULE = {{600, 300, 10}, {300, 200, 0}};
+
+void ramp_to(test::Controller &c, const test::ThermalModel &model, float target) {
+  for (int t = 0; t < 24 * 3600 && c.kiln.target_temperature < target; t++)
+    c.tick(model);
+  REQUIRE(c.kiln.target_temperature >= target);
+}
+
+}  // namespace
+
+TEST_CASE("a firing that couldn't be saved still has an id, but no checkpoints") {
+  test::Controller c;
+  test::ThermalModel model;
+  REQUIRE(c.start(SCHEDULE));
+  const uint32_t first = c.state_id();
+  REQUIRE(c.cancel());
+  c.storage.fault = MemoryStorage::Fault::FULL;
+  REQUIRE(c.start(SCHEDULE));
+  const uint32_t id = c.state_id();
+  CHECK(id == first + 1);
+  CHECK_FALSE(c.store->recorded(id));
+  // storage works again, but the firing has no snapshot to checkpoint against
+  c.storage.fault = MemoryStorage::Fault::NONE;
+  const unsigned writes = c.storage.writes;
+  ramp_to(c, model, 150.0f);
+  CHECK(c.state_id() == id);
+
+  SUBCASE("a power cut offers nothing") {
+    CHECK(c.storage.writes == writes);
+    c.power_cut(60, model);
+    CHECK_FALSE(c.review());
+  }
+  SUBCASE("stopping it writes nothing and leaves nothing pending") {
+    CHECK(c.cancel());
+    CHECK(c.storage.writes == writes);
+    CHECK_FALSE(c.store->has_pending_end());
+    CHECK(c.store->last_end()->id == first);
+    // within a boot the next firing's id is still new
+    REQUIRE(c.start(SCHEDULE));
+    CHECK(c.state_id() == id + 1);
+  }
+}
+
+TEST_CASE("with the firing records disabled, firings still have ids") {
+  test::Controller c;
+  test::ThermalModel model;
+  c.storage.fault = MemoryStorage::Fault::READ_ERROR;
+  c.store = std::make_unique<FiringStore>(c.storage);
+  REQUIRE_FALSE(c.store->load());
+  c.storage.fault = MemoryStorage::Fault::NONE;
+  const unsigned writes = c.storage.writes;
+  REQUIRE(c.start(SCHEDULE));
+  CHECK(c.state_id() == 1);
+  ramp_to(c, model, 150.0f);
+  // stopping succeeds: there's nothing on flash to invalidate
+  CHECK(c.cancel());
+  REQUIRE(c.start(SCHEDULE));
+  CHECK(c.state_id() == 2);
+  c.fault();
+  CHECK_FALSE(c.store->has_pending_end());
+  // nothing is written: the store never overwrites what it couldn't read
+  CHECK(c.storage.writes == writes);
 }

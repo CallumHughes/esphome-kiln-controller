@@ -62,7 +62,7 @@ struct Controller {
     peak = kiln.current_temperature;
     resumes = 0;
     firing_id = store->begin({0, clock(), kiln.runner.start_temperature(), name, kiln.runner.steps()});
-    if (firing_id)
+    if (store->recorded(firing_id))
       checkpoint();
     heating = true;
     return true;
@@ -71,7 +71,7 @@ struct Controller {
   // KilnApi::checkpoint_()
   void checkpoint() {
     const int step = kiln.runner.current_step();
-    if (!firing_id || std::isnan(kiln.current_temperature) || step >= (int) kiln.runner.steps().size())
+    if (!store->recorded(firing_id) || std::isnan(kiln.current_temperature) || step >= (int) kiln.runner.steps().size())
       return;
     countdown = CHECKPOINT_INTERVAL;
     FiringProgress progress;
@@ -158,6 +158,9 @@ struct Controller {
     heating = true;
     return nullptr;
   }
+
+  // /kiln/state's id: the firing's while running, else 0
+  uint32_t state_id() const { return kiln.runner.running() ? firing_id : 0; }
 
   // the interrupted firing's id, or 0
   uint32_t interrupted_id() const {

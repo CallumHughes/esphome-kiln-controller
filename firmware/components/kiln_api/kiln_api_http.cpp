@@ -144,7 +144,7 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     this->firing_id_ = this->firing_store_.begin({0, static_cast<uint32_t>(this->started_at_),
                                                   this->runner_.start_temperature(), this->schedule_name,
                                                   this->runner_.steps()});
-    if (this->firing_id_)
+    if (this->firing_store_.recorded(this->firing_id_))
       this->checkpoint_();
     else
       ESP_LOGW(TAG, "Couldn't save the firing: it can't be recovered after a reset");

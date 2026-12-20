@@ -23,6 +23,8 @@ How strict the contract is compared with the firmware, and why. Change one only 
 
 5. **`recovery` is never omitted.** It is `null` without an interrupted firing, so the strict schema still catches a missing field. Three of its rules are zod-only, like decision 2: `recovery` is null while `running`; `eligible` exactly when `reasons` is empty; and `checkpoint` is null exactly when `reasons` includes `checkpoint_damaged` (`checkpoint.step` must also be within the snapshot's steps). `firmware/test/contract` checks them on states of a firing under review. `reasons` and `reset_reason` are enums: a new code is a contract change on both sides (`RECOVERY_REASONS` and `RESET_REASONS`, `firing_recovery.cpp`).
 
+6. **`id` is always present.** The firing's id while `running`, at least 1; 0 when idle (zod-only rule, like decision 2; `firmware/test/contract` checks it on every state of its test firing). The firmware numbers every firing, including one it couldn't save for recovery, and a resumed firing keeps its `recovery.id` (`state/resumed-hold.json` continues `recovery-eligible-hold.json`). Ids are unique within a boot, and across boots only while the firing records work. Requests to start or cancel take no id: stopping must never depend on it.
+
 ## Checks
 
 `pnpm --filter @esphome-kiln-controller/contract test` (vitest) and `check-types`.

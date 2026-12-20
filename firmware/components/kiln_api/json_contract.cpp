@@ -29,6 +29,7 @@ std::string error_response(const std::string &reason) {
 }
 
 void write_state(JsonObject root, const KilnStateView &state) {
+  root["id"] = state.id;
   root["step"] = state.step;
   root["running"] = state.running;
   root["started_at"] = state.started_at;

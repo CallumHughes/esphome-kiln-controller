@@ -149,6 +149,7 @@ bool FiringStore::load() {
   pending_end_.reset();
   next_id_ = 1;
   next_sequence_ = 1;
+  recorded_ = 0;
   progress_copy_ = 1;
 
   // FOUND, MISSING, or false from load() for a read error or a newer format
@@ -252,17 +253,30 @@ bool FiringStore::write_checked_(size_t key, const RecordBytes &bytes) {
 
 uint32_t FiringStore::begin(FiringSnapshot snapshot) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!ready_ || pending_end_)
-    return 0;
-  interrupted_.reset();
   snapshot.id = next_id_++;
-  if (!write_checked_(FIRING_SNAPSHOT_KEY + (snapshot.id & 1), encode_snapshot(snapshot)))
-    return 0;
+  recorded_ = 0;
+  if (!ready_ || pending_end_)
+    return snapshot.id;
+  interrupted_.reset();
+  if (write_checked_(FIRING_SNAPSHOT_KEY + (snapshot.id & 1), encode_snapshot(snapshot)))
+    recorded_ = snapshot.id;
   return snapshot.id;
+}
+
+bool FiringStore::recorded(uint32_t id) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return id && id == recorded_;
+}
+
+bool FiringStore::unrecorded_(uint32_t id) const {
+  return id != recorded_ && !(interrupted_ && interrupted_->snapshot.id == id) &&
+         !(pending_end_ && pending_end_->id == id);
 }
 
 bool FiringStore::checkpoint(FiringProgress progress) {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (!progress.id || progress.id != recorded_)
+    return false;
   return checkpoint_(progress);
 }
 
@@ -289,6 +303,7 @@ bool FiringStore::resume(uint32_t id, uint32_t now, float temperature) {
   if (!checkpoint_(progress))
     return false;
   interrupted_.reset();
+  recorded_ = id;
   return true;
 }
 
@@ -300,15 +315,22 @@ bool FiringStore::cancel(uint32_t running_id, uint32_t now, float peak_temperatu
     const float peak = interrupted_->progress ? interrupted_->progress->peak_temperature : 0;
     return end_({interrupted_->snapshot.id, FiringOutcome::DISCARDED, now, peak});
   }
-  return !running_id || end_({running_id, FiringOutcome::CANCELLED, now, peak_temperature});
+  // a firing that was never recorded left nothing to invalidate
+  return !running_id || unrecorded_(running_id) ||
+         end_({running_id, FiringOutcome::CANCELLED, now, peak_temperature});
 }
 
 bool FiringStore::end(uint32_t id, FiringOutcome outcome, uint32_t ended_at, float peak_temperature) {
   std::lock_guard<std::mutex> lock(mutex_);
+  // a firing that was never recorded left nothing to invalidate
+  if (id && unrecorded_(id))
+    return true;
   return end_({id, outcome, ended_at, peak_temperature});
 }
 
 bool FiringStore::end_(FiringEnd end) {
+  if (recorded_ == end.id)
+    recorded_ = 0;
   if (!ready_ || !end.id)
     return false;
   if (!finite(end.peak_temperature))

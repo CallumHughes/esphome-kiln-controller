@@ -161,6 +161,7 @@ export class SimulatedKiln {
 	// GET /kiln/state, in write_state()'s key order
 	state(): KilnState {
 		return {
+			id: this.runner.running ? this.#firingId : 0,
 			step: this.runner.currentStep,
 			running: this.runner.running,
 			started_at: this.startedAt,
@@ -182,8 +183,7 @@ export class SimulatedKiln {
 	#checkpoint(): void {
 		const step = this.runner.currentStep;
 		if (
-			// biome-ignore lint/suspicious/noUnnecessaryConditions: Biome reads the field's initial 0 as its type; start and resume set it.
-			!this.#firingId ||
+			!this.store.recorded(this.#firingId) ||
 			Number.isNaN(this.currentTemperature) ||
 			step >= this.runner.steps.length
 		) {

@@ -395,3 +395,28 @@ TEST_CASE("a new firing is refused until the interrupted one is resumed or disca
   c.cancel();
   CHECK(c.start({{100, 100, 0}}));
 }
+
+TEST_CASE("a resumed firing keeps its id") {
+  Controller c;
+  ThermalModel model;
+  CHECK(c.state_id() == 0);
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  const uint32_t id = c.state_id();
+  REQUIRE(id > 0);
+  run_until(c, model, [&] { return c.kiln.runner.remaining_hold() >= 0; });
+  c.power_cut(60, model);
+  CHECK(c.state_id() == 0);
+  CHECK(c.interrupted_id() == id);
+  REQUIRE(c.resume(id) == nullptr);
+  CHECK(c.state_id() == id);
+  // the resume itself is saved under the same id
+  c.power_cut(10, model);
+  CHECK(c.interrupted_id() == id);
+  CHECK(c.store->interrupted()->progress->resumes == 1);
+  REQUIRE(c.cancel());
+  CHECK(c.state_id() == 0);
+  CHECK(c.store->last_end()->id == id);
+  // the next firing gets a new id
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  CHECK(c.state_id() == id + 1);
+}

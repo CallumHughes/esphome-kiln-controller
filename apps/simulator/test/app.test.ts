@@ -94,6 +94,7 @@ describe("POST /kiln/schedule", () => {
 		);
 		const r = request as { name: string; schedule: unknown };
 		expect(await getState()).toEqual({
+			id: 1,
 			running: true,
 			step: 0,
 			started_at: NOW,
@@ -288,6 +289,7 @@ describe("recovery after a power cut", () => {
 		const { getState, kiln } = await interrupted();
 		const state = await getState();
 		expect(state).toMatchObject({
+			id: 0,
 			running: false,
 			target_temperature: 0,
 			schedule: { name: "", steps: [] },
@@ -347,6 +349,8 @@ describe("recovery after a power cut", () => {
 		expect(await res.json()).toEqual(fixture("response/ok.json"));
 		const state = await getState();
 		expect(state).toMatchObject({
+			// the id the recovery had
+			id: before.recovery?.id,
 			running: true,
 			step: 0,
 			started_at: NOW,
