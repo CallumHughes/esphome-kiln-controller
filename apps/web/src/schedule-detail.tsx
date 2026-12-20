@@ -2,6 +2,7 @@ import type {
 	SavedSchedule,
 	ScheduleStep,
 } from "@esphome-kiln-controller/contract";
+import { useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, Copy, Flame, SearchX, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -17,7 +18,7 @@ import {
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { arrival, useArrival } from "@/lib/arrival";
-import { usePreviewTemperature } from "@/lib/kiln-state";
+import { kilnStateKey, usePreviewTemperature } from "@/lib/kiln-state";
 import {
 	LIBRARY_LIMITS,
 	LIBRARY_REASONS,
@@ -134,7 +135,12 @@ function StartFiring({
 }) {
 	const navigate = useNavigate();
 	const [firing, setFiring] = useState<SavedSchedule | null>(null);
-	const open = useCallback(() => setFiring(schedule), [schedule]);
+	const client = useQueryClient();
+	const open = useCallback(() => {
+		// Ensure the dialog's mount refetch can't join an earlier state request.
+		void client.cancelQueries({ queryKey: kilnStateKey });
+		setFiring(schedule);
+	}, [client, schedule]);
 	const close = useCallback(() => setFiring(null), []);
 	const showStatus = useCallback(
 		() => navigate("/status", { state: arrival("started") }),

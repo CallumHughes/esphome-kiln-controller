@@ -275,12 +275,17 @@ function Firing({
 }
 
 export function Status() {
-	const { data, dataUpdatedAt, isError, isFetchedAfterMount } = useKilnState();
+	const { data, dataUpdatedAt, isError, isFetchedAfterMount, isStale } =
+		useKilnState();
 	const state = data?.state;
-	// Cached readings and errors from an earlier visit say nothing about the
-	// kiln now, so only a request made since this page mounted sets the status.
-	const confirmed = isFetchedAfterMount;
-	const disconnected = confirmed && isError;
+	// The app shell keeps polling on other pages, so a return visit usually
+	// finds a live reading (see LIVE_READING_LIMIT) and shows it at once.
+	// Older readings, readings from before a start or stop, and cached errors
+	// say nothing certain about the kiln now: until a request made since this
+	// page mounted answers, they're shown as last known and never as
+	// "Disconnected".
+	const confirmed = isError ? isFetchedAfterMount : !isStale;
+	const disconnected = isFetchedAfterMount && isError;
 	// An old idle reading can predate an acknowledged start. Keep Stop
 	// available until a successful poll actually confirms the kiln is idle.
 	const firing = state?.running || (confirmed && !isError) ? state : undefined;
@@ -300,7 +305,7 @@ export function Status() {
 	let connection = "Connected";
 	if (!confirmed) {
 		connection = state ? "Reconnecting…" : "Connecting…";
-	} else if (isError) {
+	} else if (disconnected) {
 		connection = "Disconnected";
 	}
 	return (

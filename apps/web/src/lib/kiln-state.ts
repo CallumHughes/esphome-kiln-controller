@@ -108,13 +108,39 @@ async function readState(
 	return { state, etag: response.headers.get("ETag") };
 }
 
-export function useKilnState() {
+/** How often the UI reads the kiln's state while a page that uses it is open. */
+export const POLL_INTERVAL = 5000;
+
+export const kilnStateKey = ["kiln", "state"] as const;
+
+/**
+ * How long a reading counts as live. This UI controls a heater that reaches
+ * 1400 °C, so a reading is shown as live only while it's this recent: two
+ * poll intervals, so one slow or failed poll doesn't flip the page to
+ * last-known. Older readings, and any reading a firing start or stop has
+ * invalidated, are stale and labelled as last known until a new one arrives.
+ * Status reads this as the query's `isStale`.
+ */
+export const LIVE_READING_LIMIT = 2 * POLL_INTERVAL;
+
+/**
+ * Polls `/kiln/state`. Every caller polls, and calls share one request.
+ * Pass `refetchOnMount: "always"` to read the kiln on mount even when the
+ * cached reading is live. This still joins any in-flight request.
+ */
+export function useKilnState({
+	refetchOnMount = true,
+}: {
+	refetchOnMount?: true | "always";
+} = {}) {
 	return useQuery({
-		queryKey: ["kiln", "state"],
+		queryKey: kilnStateKey,
 		queryFn: ({ client, queryKey, signal }) =>
 			readState(signal, client.getQueryData<Reading>(queryKey)),
 		retry: false,
-		refetchInterval: 5000,
+		refetchInterval: POLL_INTERVAL,
+		refetchOnMount,
+		staleTime: LIVE_READING_LIMIT,
 		networkMode: "always",
 	});
 }
