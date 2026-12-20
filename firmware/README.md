@@ -35,13 +35,26 @@ esphome run devices/local/kiln.yaml
 When this upload completes you will find a new Wifi access point, connect to this
 and follow the steps on how to connect it to your local Wifi.
 
-If that completes (and your router supports mDNS) you will be able to visit
-[http://kiln.local](http://kiln.local)
+Then open [http://kiln.local](http://kiln.local), or see
+[Reaching the kiln](#reaching-the-kiln) if it doesn't load.
 
-If that doesn't work check the DHCP leases in your router or something like
-[Angry IP scanner](https://angryip.org/download/) to find the device on your network.
+You can also set the WiFi network in the config instead of through the access
+point ([docs](https://esphome.io/components/wifi/)).
 
-Of course you could setup the network with Esphome as well [docs](https://esphome.io/components/wifi/)
+## Reaching the kiln
+
+The device announces `<name>.local` over mDNS, where `<name>` is
+`esphome: name:` in your config (not `friendly_name`). If `http://kiln.local`
+doesn't open:
+
+- Check the name. `name_add_mac_suffix: true` adds the MAC address, and
+  `mdns: disabled: true` turns the `.local` name off.
+- Type `http://` in full. The device doesn't serve HTTPS.
+- Older Android, some Windows setups, guest WiFi, VLANs and some mesh routers
+  don't pass mDNS.
+
+Otherwise, reserve the kiln's IP address in your router and use that, or give it
+a local DNS name such as `kiln.home.arpa`.
 
 ## Updating firmware
 

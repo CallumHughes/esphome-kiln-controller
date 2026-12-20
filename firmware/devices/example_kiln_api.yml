@@ -6,6 +6,11 @@
 # Orca copies it from the primary checkout into new workspaces.
 
 esphome:
+  # The hostname: the device answers at http://<name>.local (here
+  # http://kiln.local). Change it and the address changes with it.
+  # friendly_name is only a display name and doesn't affect the address.
+  # Don't add `name_add_mac_suffix: true`: it appends the MAC address
+  # (kiln-a1b2c3.local) and you'd have to look the name up.
   name: kiln
   friendly_name: Kiln
   # Startup delay for the KMeter-ISO.
@@ -81,6 +86,10 @@ wifi:
   ap: {}
   reboot_timeout: 0s
 captive_portal:
+
+# mdns is on by default and announces <name>.local. Don't add
+# `mdns: disabled: true`: http://kiln.local stops working and you'll need the
+# IP address instead. See "Reaching the kiln" in firmware/README.md.
 
 # I2C bus for the KMeter-ISO on the AtomS3 Grove port (G2 = SDA, G1 = SCL)
 i2c:
