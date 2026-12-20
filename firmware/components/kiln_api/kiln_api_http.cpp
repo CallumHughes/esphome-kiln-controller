@@ -50,9 +50,20 @@ void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
     request->send(response);
   } else if (request->method() == HTTP_POST) {
     ESP_LOGI(TAG, "Cancelled schedule %s, shutdown kiln", this->schedule_name.c_str());
+    const uint32_t ended = this->firing_id_;
     this->reset_progress();
     this->pending_mode_ = climate::CLIMATE_MODE_OFF;
     this->pending_mode_change_ = true;
+    // Reply only once the end is recorded, so an acknowledged stop can't
+    // be offered for resuming after a reset.
+    this->end_firing_(ended, FiringOutcome::CANCELLED);
+    // Cancel also discards a firing awaiting review.
+    if (auto firing = this->firing_store_.interrupted()) {
+      ESP_LOGI(TAG, "Discarded interrupted firing %s", firing->snapshot.name.c_str());
+      const float peak = firing->progress ? firing->progress->peak_temperature : 0;
+      if (!this->firing_store_.end(firing->snapshot.id, FiringOutcome::DISCARDED, this->now_(), peak))
+        ESP_LOGE(TAG, "Couldn't record the discard; erased the firing's progress instead");
+    }
     AsyncWebServerResponse *response = request->beginResponse(200, "application/json", OK_RESPONSE);
     request->send(response);
   } else {
@@ -78,14 +89,7 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
       return;
     }
 
-    // web_server_idf delivers application/json bodies through handleBody() before
-    // calling handleRequest(), so the body is already buffered in body_. It only
-    // belongs to this request if it is complete and matches this request's
-    // Content-Length: an earlier request that dropped mid-body never reaches
-    // handleRequest(), so its partial body can still be sitting in body_.
-    bool body_complete = !this->body_.empty() && this->body_.size() == this->body_total_ &&
-                         request->contentLength() == this->body_total_;
-    if (this->body_too_large_ || !body_complete) {
+    if (!this->body_complete_(request)) {
       AsyncWebServerResponse *err =
           request->beginResponse(400, "application/json", error_response(INVALID_BODY_REASON));
       request->send(err);
@@ -117,6 +121,14 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
       return;
     }
 
+    // an interrupted firing must be resumed or discarded first
+    if (this->firing_store_.has_interrupted()) {
+      AsyncWebServerResponse *err =
+          request->beginResponse(409, "application/json", error_response(RECOVERY_PENDING_REASON));
+      request->send(err);
+      return;
+    }
+
     // request is valid and the kiln is idle: start the new schedule
     this->reset_progress();
     // set the target temperature to the current temperature for the update loop to start at the right temp
@@ -126,8 +138,15 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     this->schedule_name = std::move(parsed.name);
 
     ESP_LOGI(TAG, "Starting schedule %s, heating kiln", this->schedule_name.c_str());
-    auto now = this->time_->now();
-    this->started_at_ = now.is_valid() ? now.timestamp : 0;
+    this->started_at_ = this->now_();
+    this->peak_temperature_ = kiln_->current_temperature;
+    this->firing_id_ = this->firing_store_.begin({0, static_cast<uint32_t>(this->started_at_),
+                                                  this->runner_.start_temperature(), this->schedule_name,
+                                                  this->runner_.steps()});
+    if (this->firing_id_)
+      this->checkpoint_();
+    else
+      ESP_LOGW(TAG, "Couldn't save the firing: it can't be recovered after a reset");
     this->pending_mode_ = climate::CLIMATE_MODE_HEAT;
     this->pending_mode_countdown_ = 2;
     this->pending_mode_change_ = true;
@@ -136,6 +155,81 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
   } else {  // unsupported method
     request->send(405, "text/plain", "Method Not Allowed");
   }
+}
+
+void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
+  if (request->method() == HTTP_OPTIONS) {
+    AsyncWebServerResponse *response = request->beginResponse(204, "text/plain");
+    response->addHeader("Access-Control-Allow-Methods", "OPTIONS, POST");
+    response->addHeader("Access-Control-Allow-Headers", "*");
+    response->addHeader("Access-Control-Max-Age", "86400");
+    request->send(response);
+    return;
+  }
+  if (request->method() != HTTP_POST) {
+    request->send(405, "text/plain", "Method Not Allowed");
+    return;
+  }
+  auto refuse = [request](int status, const char *reason) {
+    request->send(request->beginResponse(status, "application/json", error_response(reason)));
+  };
+  if (!this->body_complete_(request)) {
+    refuse(400, INVALID_BODY_REASON);
+    return;
+  }
+  uint32_t id = 0;
+  std::optional<std::string> parse_error = RECOVERY_ID_REASON;
+  json::parse_json(this->body_, [&](JsonObject x) -> bool {
+    parse_error = parse_resume_request(x, id);
+    return true;
+  });
+  if (parse_error) {
+    refuse(422, RECOVERY_ID_REASON);
+    return;
+  }
+  auto firing = this->firing_store_.interrupted();
+  if (!firing) {
+    refuse(409, RECOVERY_NONE_REASON);
+    return;
+  }
+  if (firing->snapshot.id != id) {
+    refuse(409, RECOVERY_CHANGED_REASON);
+    return;
+  }
+  const float current = kiln_->current_temperature;
+  if (!check_recovery(*firing, this->now_(), current, this->recovery_limits_).eligible() ||
+      !this->firing_store_.resume(id)) {
+    refuse(409, RECOVERY_UNAVAILABLE_REASON);
+    return;
+  }
+
+  // Carry on from where the kiln is now: see ScheduleRunner::resume().
+  const FiringProgress &progress = *firing->progress;
+  this->reset_progress();
+  kiln_->target_temperature = current;
+  this->runner_.resume(firing->snapshot.steps, firing->snapshot.start_temperature, progress.step,
+                       progress.phase == FiringPhase::HOLD ? progress.hold_remaining : -1);
+  this->schedule_name = firing->snapshot.name;
+  this->started_at_ = firing->snapshot.started_at;
+  this->firing_id_ = id;
+  this->resumes_ = progress.resumes + 1;
+  this->peak_temperature_ = progress.peak_temperature;
+  ESP_LOGI(TAG, "Resuming schedule %s at step %d, heating kiln", this->schedule_name.c_str(), progress.step);
+  this->checkpoint_();
+  this->pending_mode_ = climate::CLIMATE_MODE_HEAT;
+  this->pending_mode_countdown_ = 2;
+  this->pending_mode_change_ = true;
+  request->send(request->beginResponse(200, "application/json", OK_RESPONSE));
+}
+
+// web_server_idf delivers application/json bodies through handleBody() before
+// calling handleRequest(), so the body is already buffered in body_. It only
+// belongs to this request if it is complete and matches this request's
+// Content-Length: an earlier request that dropped mid-body never reaches
+// handleRequest(), so its partial body can still be sitting in body_.
+bool KilnApi::body_complete_(AsyncWebServerRequest *request) const {
+  return !this->body_too_large_ && !this->body_.empty() && this->body_.size() == this->body_total_ &&
+         request->contentLength() == this->body_total_;
 }
 
 void KilnApi::handleBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
@@ -205,6 +299,10 @@ void KilnApi::dispatch_request_(AsyncWebServerRequest *request) {
   }
   if (path == "/schedule/cancel") {
     this->handle_cancel_request(request);
+    return;
+  }
+  if (path == "/recovery/resume") {
+    this->handle_resume_request(request);
     return;
   }
   if (path == "/state") {

@@ -1,11 +1,15 @@
 #pragma once
 
-#include "schedule_library.h"
+// RecordStorage in memory, with the faults flash can have.
+
+#include "record_codec.h"
 #include <map>
 
 namespace esphome::kiln_api {
-struct MemoryStorage : LibraryStorage {
+struct MemoryStorage : RecordStorage {
   std::map<size_t, RecordBytes> records;
+  // INTERRUPT: power lost mid-write, leaving half the record.
+  // CORRUPT: the write lands with a flipped bit and reports success.
   enum class Fault { NONE, FULL, INTERRUPT, CORRUPT, READ_ERROR } fault = Fault::NONE;
   unsigned writes = 0;
 
@@ -29,6 +33,13 @@ struct MemoryStorage : LibraryStorage {
     }
     if (fault == Fault::CORRUPT)
       records[key].back() ^= 1;
+    return true;
+  }
+
+  bool erase(size_t key) override {
+    if (fault == Fault::READ_ERROR)
+      return false;
+    records.erase(key);
     return true;
   }
 };

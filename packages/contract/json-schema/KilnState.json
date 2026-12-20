@@ -68,6 +68,176 @@
 				"steps"
 			],
 			"additionalProperties": false
+		},
+		"recovery": {
+			"anyOf": [
+				{
+					"type": "object",
+					"properties": {
+						"id": {
+							"type": "integer",
+							"minimum": 1,
+							"maximum": 4294967295
+						},
+						"schedule": {
+							"type": "object",
+							"properties": {
+								"name": {
+									"type": "string"
+								},
+								"steps": {
+									"minItems": 1,
+									"type": "array",
+									"items": {
+										"type": "array",
+										"items": [
+											{
+												"type": "integer",
+												"minimum": 1,
+												"maximum": 9999
+											},
+											{
+												"type": "integer",
+												"minimum": 1,
+												"maximum": 1400
+											},
+											{
+												"type": "integer",
+												"minimum": 0,
+												"maximum": 43200
+											}
+										],
+										"additionalItems": false,
+										"minItems": 3,
+										"maxItems": 3
+									}
+								}
+							},
+							"required": [
+								"name",
+								"steps"
+							],
+							"additionalProperties": false
+						},
+						"started_at": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 4294967295
+						},
+						"start_temperature": {
+							"type": "integer",
+							"minimum": -9007199254740991,
+							"maximum": 9007199254740991
+						},
+						"checkpoint": {
+							"anyOf": [
+								{
+									"type": "object",
+									"properties": {
+										"step": {
+											"type": "integer",
+											"minimum": 0,
+											"maximum": 9007199254740991
+										},
+										"phase": {
+											"type": "string",
+											"enum": [
+												"ramp",
+												"hold"
+											]
+										},
+										"hold_remaining": {
+											"type": "integer",
+											"minimum": 0,
+											"maximum": 2592000
+										},
+										"target_temperature": {
+											"type": "number"
+										},
+										"temperature": {
+											"type": "number"
+										},
+										"saved_at": {
+											"type": "integer",
+											"minimum": 0,
+											"maximum": 4294967295
+										}
+									},
+									"required": [
+										"step",
+										"phase",
+										"hold_remaining",
+										"target_temperature",
+										"temperature",
+										"saved_at"
+									],
+									"additionalProperties": false
+								},
+								{
+									"type": "null"
+								}
+							]
+						},
+						"offline_seconds": {
+							"anyOf": [
+								{
+									"type": "integer",
+									"minimum": 0,
+									"maximum": 4294967295
+								},
+								{
+									"type": "null"
+								}
+							]
+						},
+						"reset_reason": {
+							"type": "string",
+							"enum": [
+								"unknown",
+								"power_on",
+								"brownout",
+								"panic",
+								"watchdog",
+								"software",
+								"external"
+							]
+						},
+						"eligible": {
+							"type": "boolean"
+						},
+						"reasons": {
+							"type": "array",
+							"items": {
+								"type": "string",
+								"enum": [
+									"checkpoint_damaged",
+									"sensor_not_ready",
+									"time_unavailable",
+									"outage_too_long",
+									"temperature_dropped",
+									"temperature_rose",
+									"repeated_resets"
+								]
+							}
+						}
+					},
+					"required": [
+						"id",
+						"schedule",
+						"started_at",
+						"start_temperature",
+						"checkpoint",
+						"offline_seconds",
+						"reset_reason",
+						"eligible",
+						"reasons"
+					],
+					"additionalProperties": false
+				},
+				{
+					"type": "null"
+				}
+			]
 		}
 	},
 	"required": [
@@ -77,7 +247,8 @@
 		"start_temperature",
 		"temperature",
 		"target_temperature",
-		"schedule"
+		"schedule",
+		"recovery"
 	],
 	"additionalProperties": false
 }

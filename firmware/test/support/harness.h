@@ -35,6 +35,21 @@ struct Kiln {
     runner.start(std::move(steps), target_temperature);
   }
 
+  // KilnApi::handle_resume_request() once the firing may resume: carry on
+  // from what checkpoint_() saved, ramping from where the kiln is now
+  void resume(std::vector<ScheduleStep> steps, int start_temperature, int step, int hold_left) {
+    reset_progress();
+    target_temperature = current_temperature;
+    runner.resume(std::move(steps), start_temperature, step, hold_left);
+  }
+
+  // the hold seconds KilnApi::checkpoint_() saves: what's left of a hold
+  // under way, or of a resumed one still climbing back to its target
+  int hold_to_save() const {
+    int hold = runner.remaining_hold() < 0 ? runner.resumed_hold() : runner.remaining_hold();
+    return hold > 0 ? hold : 0;
+  }
+
   Event update() {
     if (!runner.running()) {
       return Event::NONE;

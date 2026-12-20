@@ -7,6 +7,7 @@
 #include <cmath>
 #include <vector>
 
+#include "support/controller.h"
 #include "support/harness.h"
 
 using namespace test;
@@ -180,4 +181,217 @@ TEST_CASE("starting a firing in a hot kiln cools to the first target") {
   REQUIRE(firing.finished_at > 0);
   CHECK(firing.steps[0].temperature_at_target <= 400.0f);
   CHECK(firing.steps[0].ended_at >= int(250 * 3600.0f / 200) + 5 * 60 - 1);
+}
+
+// ---- power cuts: Controller (support/controller.h) runs KilnApi's
+// checkpoints, review and resume around the same kiln ----
+
+namespace {
+
+// 600 °C/h to 300 with a 10 minute hold, then a controlled cool to 200
+const std::vector<ScheduleStep> RECOVERY_SCHEDULE = {{600, 300, 10}, {300, 200, 0}};
+constexpr int MAX_TICKS = 24 * 3600;
+
+// tick until `done` or the firing finishes; the ticks it took
+template<typename Done> int run_until(Controller &c, const ThermalModel &model, Done done) {
+  for (int t = 1; t <= MAX_TICKS; t++) {
+    if (c.tick(model) == Event::FINISHED || done())
+      return t;
+  }
+  FAIL("ran out of ticks");
+  return MAX_TICKS;
+}
+
+int run_to_end(Controller &c, const ThermalModel &model) {
+  return run_until(c, model, [&] { return c.kiln.shut_down; });
+}
+
+// cut the power, then resume as the operator would after checking the review
+void cut_and_resume(Controller &c, const ThermalModel &model, int seconds) {
+  c.power_cut(seconds, model);
+  REQUIRE_FALSE(c.heating);
+  auto review = c.review();
+  REQUIRE(review);
+  CHECK(review->eligible());
+  REQUIRE(c.resume(c.interrupted_id()) == nullptr);
+  CHECK(c.heating);
+  CHECK_FALSE(c.review());
+}
+
+}  // namespace
+
+TEST_CASE("a power cut during a heating ramp resumes and completes") {
+  Controller c;
+  ThermalModel model;
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  run_until(c, model, [&] { return c.kiln.target_temperature >= 150.0f; });
+  const float before = c.kiln.current_temperature;
+  cut_and_resume(c, model, 120);
+  CHECK(c.kiln.runner.current_step() == 0);
+  // the ramp carries on from where the kiln cooled to
+  CHECK(c.kiln.target_temperature < before);
+
+  int hold_ticks = 0;
+  for (int t = 0; t < MAX_TICKS && !c.kiln.shut_down; t++) {
+    c.tick(model);
+    hold_ticks += c.kiln.runner.remaining_hold() >= 0 ? 1 : 0;
+  }
+  CHECK(c.kiln.shut_down);
+  // the hold hadn't begun, so it runs in full (less its last tick, as in fire())
+  CHECK(hold_ticks == 10 * 60 - 1);
+  CHECK(c.store->last_end()->outcome == FiringOutcome::COMPLETED);
+}
+
+TEST_CASE("a power cut during a hold resumes with what was left of the hold") {
+  Controller c;
+  ThermalModel model;
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  run_until(c, model, [&] { return c.kiln.runner.remaining_hold() == 10 * 60 - 300; });
+  const int left = c.kiln.runner.remaining_hold();
+  c.power_cut(300, model);
+  auto firing = c.store->interrupted();
+  REQUIRE(firing);
+  REQUIRE(firing->progress);
+  CHECK(firing->progress->phase == FiringPhase::HOLD);
+  // at most one checkpoint interval of the hold is lost, never gained
+  const int saved = firing->progress->hold_remaining;
+  CHECK(saved >= left);
+  CHECK(saved <= left + Controller::CHECKPOINT_INTERVAL);
+  // the kiln cooled while the power was off
+  CHECK(c.kiln.current_temperature < 295.0f);
+
+  REQUIRE(c.resume(firing->snapshot.id) == nullptr);
+  // climbs back to the hold's target first, then holds for what was saved
+  int climbing = 0, holding = 0, hold_started_at = -1;
+  float temperature_at_hold = NAN;
+  for (int t = 0; t < MAX_TICKS && c.kiln.runner.current_step() == 0; t++) {
+    const float before = c.kiln.current_temperature;
+    if (c.tick(model) == Event::HOLD_STARTED) {
+      hold_started_at = t;
+      temperature_at_hold = before;
+    }
+    if (hold_started_at < 0)
+      climbing++;
+    else
+      holding++;
+  }
+  CHECK(temperature_at_hold >= 300.0f);
+  CHECK(climbing > 60);
+  CHECK(holding == saved);
+  CHECK(run_to_end(c, model) > 0);
+  CHECK(c.store->last_end()->outcome == FiringOutcome::COMPLETED);
+}
+
+TEST_CASE("a power cut during a cooling ramp resumes and completes") {
+  Controller c;
+  ThermalModel model;
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  run_until(c, model, [&] { return c.kiln.runner.current_step() == 1 && c.kiln.target_temperature <= 260.0f; });
+  cut_and_resume(c, model, 600);
+  CHECK(c.kiln.runner.current_step() == 1);
+  CHECK(c.kiln.target_temperature == c.kiln.current_temperature);
+  CHECK(run_to_end(c, model) > 0);
+  CHECK(c.store->last_end()->outcome == FiringOutcome::COMPLETED);
+}
+
+TEST_CASE("an outage longer than max_outage can't be resumed") {
+  Controller c;
+  ThermalModel model;
+  c.limits.max_temperature_drop = 1400;
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  run_until(c, model, [&] { return c.kiln.runner.remaining_hold() > 0; });
+  c.power_cut(int(c.limits.max_outage) + 120, model);
+  auto review = c.review();
+  REQUIRE(review);
+  CHECK(review->reasons == std::vector<const char *>{OUTAGE_TOO_LONG});
+  CHECK(std::string(c.resume(c.interrupted_id())) == "recovery not available");
+  CHECK_FALSE(c.heating);
+  // discard it, and a new firing can start
+  c.cancel();
+  CHECK_FALSE(c.review());
+  CHECK(c.store->last_end()->outcome == FiringOutcome::DISCARDED);
+  CHECK(c.start(RECOVERY_SCHEDULE));
+}
+
+TEST_CASE("a second reset after resuming can't be resumed") {
+  Controller c;
+  ThermalModel model;
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  run_until(c, model, [&] { return c.kiln.target_temperature >= 100.0f; });
+  cut_and_resume(c, model, 30);
+  run_until(c, model, [&] { return c.kiln.target_temperature >= 150.0f; });
+  c.power_cut(30, model);
+  auto review = c.review();
+  REQUIRE(review);
+  CHECK(review->reasons == std::vector<const char *>{REPEATED_RESETS});
+  CHECK(std::string(c.resume(c.interrupted_id())) == "recovery not available");
+}
+
+TEST_CASE("a firing that ended leaves nothing to recover") {
+  Controller c;
+  ThermalModel model;
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  run_until(c, model, [&] { return c.kiln.target_temperature >= 100.0f; });
+  FiringOutcome outcome = FiringOutcome::COMPLETED;
+
+  SUBCASE("completed") { CHECK(run_to_end(c, model) > 0); }
+  SUBCASE("cancelled") {
+    c.cancel();
+    outcome = FiringOutcome::CANCELLED;
+  }
+  SUBCASE("fault shutdown") {
+    c.fault();
+    outcome = FiringOutcome::FAULT;
+  }
+
+  CHECK_FALSE(c.heating);
+  c.power_cut(10, model);
+  CHECK_FALSE(c.review());
+  CHECK(c.store->last_end()->outcome == outcome);
+  CHECK(c.store->last_end()->peak_temperature >= 100.0f);
+  CHECK(std::string(c.resume(1)) == "no interrupted firing");
+}
+
+TEST_CASE("without a synced clock a firing can't be resumed") {
+  Controller c;
+  ThermalModel model;
+  c.clock_synced = false;
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  run_until(c, model, [&] { return c.kiln.target_temperature >= 100.0f; });
+  c.power_cut(30, model);
+  REQUIRE(c.review());
+  CHECK(c.review()->reasons == std::vector<const char *>{TIME_UNAVAILABLE});
+  // syncing now doesn't help: the checkpoint has no time to compare with
+  c.clock_synced = true;
+  CHECK(c.review()->reasons == std::vector<const char *>{TIME_UNAVAILABLE});
+}
+
+TEST_CASE("the heater stays off while a firing awaits review") {
+  Controller c;
+  ThermalModel model;
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  run_until(c, model, [&] { return c.kiln.target_temperature >= 100.0f; });
+  c.power_cut(30, model);
+  const float after_boot = c.kiln.current_temperature;
+  // something else (Home Assistant) asks for heat; the control loop reverts it
+  c.heating = true;
+  for (int t = 0; t < 600; t++)
+    c.tick(model);
+  CHECK_FALSE(c.heating);
+  CHECK(c.kiln.current_temperature < after_boot);
+  CHECK_FALSE(c.kiln.runner.running());
+}
+
+TEST_CASE("a new firing is refused until the interrupted one is resumed or discarded") {
+  Controller c;
+  ThermalModel model;
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  run_until(c, model, [&] { return c.kiln.target_temperature >= 100.0f; });
+  c.power_cut(30, model);
+  CHECK_FALSE(c.start({{100, 100, 0}}));
+  CHECK_FALSE(c.kiln.runner.running());
+  // a stale id is refused too
+  CHECK(std::string(c.resume(c.interrupted_id() + 1)) == "interrupted firing has changed");
+  c.cancel();
+  CHECK(c.start({{100, 100, 0}}));
 }

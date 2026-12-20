@@ -6,17 +6,62 @@
 #include "kiln_api.h"
 #include "esphome.h"
 #include "json_contract.h"
+#include <esp_system.h>
+#include <cmath>
 
 namespace esphome {
 namespace kiln_api {
 
+namespace {
+// seconds between checkpoints while firing; see "Firing recovery" in README.md
+constexpr int CHECKPOINT_INTERVAL = 60;
+
+ResetReason read_reset_reason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:
+      return ResetReason::POWER_ON;
+    case ESP_RST_BROWNOUT:
+    case ESP_RST_PWR_GLITCH:
+      return ResetReason::BROWNOUT;
+    case ESP_RST_PANIC:
+    case ESP_RST_CPU_LOCKUP:
+      return ResetReason::PANIC;
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:
+      return ResetReason::WATCHDOG;
+    case ESP_RST_SW:
+      return ResetReason::SOFTWARE;
+    case ESP_RST_EXT:
+      return ResetReason::EXTERNAL;
+    default:
+      return ResetReason::UNKNOWN;
+  }
+}
+}  // namespace
+
 void KilnApi::setup() {
+  // ESPHome's PID climate has just restored the mode and setpoint saved
+  // before the reset, or with nothing saved, chosen HEAT. Either could heat
+  // with no schedule to advance or stop it. Nothing heats until a firing is
+  // started or resumed.
+  this->kiln_->target_temperature = 0;
+  this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
+
   this->time_->add_on_time_sync_callback([this]() {
     ESP_LOGI(TAG, "Clock synchronized via NTP");
   });
 
   if (!library_.load())
     ESP_LOGE(TAG, "Schedule library unavailable");
+
+  this->reset_reason_ = read_reset_reason();
+  if (!this->firing_store_.load()) {
+    ESP_LOGE(TAG, "Firing records unavailable: firings will run, but can't be recovered after a reset");
+  } else if (auto firing = this->firing_store_.interrupted()) {
+    ESP_LOGW(TAG, "Firing %s was interrupted (reset reason: %s). Heater off until it's resumed or discarded",
+             firing->snapshot.name.c_str(), reset_reason_name(this->reset_reason_));
+  }
   base_->add_handler(this);
 }
 
@@ -31,6 +76,8 @@ void KilnApi::set_kiln_mode(climate::ClimateMode mode) {
 }
 
 void KilnApi::reset_progress() {
+  this->firing_id_ = 0;
+  this->resumes_ = 0;
   this->runner_.reset();
   this->schedule_name = "";
   this->started_at_ = 0;
@@ -41,8 +88,10 @@ void KilnApi::reset_progress() {
 }
 
 void KilnApi::fault_shutdown(const char *reason) {
+  uint32_t ended = 0;
   if (this->runner_.running()) {
     ESP_LOGW(TAG, "Fault: %s. Cancelled schedule %s, shutdown kiln", reason, this->schedule_name.c_str());
+    ended = this->firing_id_;
     this->reset_progress();
   } else if (this->pending_mode_change_) {
     // a just-posted schedule's HEAT must not land after the shutdown
@@ -54,10 +103,53 @@ void KilnApi::fault_shutdown(const char *reason) {
     ESP_LOGW(TAG, "Fault: %s. Heater off", reason);
     this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
   }
+  this->end_firing_(ended, FiringOutcome::FAULT);
+}
+
+uint32_t KilnApi::now_() {
+  auto now = this->time_->now();
+  return now.is_valid() && now.timestamp > 0 ? static_cast<uint32_t>(now.timestamp) : 0;
+}
+
+void KilnApi::checkpoint_() {
+  const float temperature = this->kiln_->current_temperature;
+  const int step = this->runner_.current_step();
+  // Nothing to save past the last step, which finishes on the next tick, or
+  // without a reading: the failsafe is about to end the firing.
+  if (!this->firing_id_ || std::isnan(temperature) || step >= (int) this->runner_.steps().size())
+    return;
+  this->checkpoint_countdown_ = CHECKPOINT_INTERVAL;
+  FiringProgress progress;
+  progress.id = this->firing_id_;
+  progress.step = step;
+  int hold = this->runner_.remaining_hold();
+  if (hold < 0)
+    hold = this->runner_.resumed_hold();
+  progress.phase = hold > 0 ? FiringPhase::HOLD : FiringPhase::RAMP;
+  progress.hold_remaining = hold > 0 ? hold : 0;
+  progress.target_temperature = this->kiln_->target_temperature;
+  progress.temperature = temperature;
+  progress.peak_temperature = this->peak_temperature_;
+  progress.saved_at = this->now_();
+  progress.resumes = this->resumes_;
+  if (!this->firing_store_.checkpoint(progress))
+    ESP_LOGW(TAG, "Couldn't save firing progress");
+}
+
+void KilnApi::end_firing_(uint32_t id, FiringOutcome outcome) {
+  if (id && !this->firing_store_.end(id, outcome, this->now_(), this->peak_temperature_))
+    ESP_LOGE(TAG, "Couldn't record the end of the firing; erased its progress instead");
 }
 
 std::string KilnApi::get_state() {
-  return json::build_json([this](JsonObject root) {
+  auto firing = this->firing_store_.interrupted();
+  std::optional<RecoveryCheck> check;
+  std::optional<RecoveryView> recovery;
+  if (firing) {
+    check = check_recovery(*firing, this->now_(), this->kiln_->current_temperature, this->recovery_limits_);
+    recovery.emplace(RecoveryView{*firing, *check, this->reset_reason_});
+  }
+  return json::build_json([&](JsonObject root) {
     write_state(root, {
                           .running = this->runner_.running(),
                           .step = this->runner_.current_step(),
@@ -67,12 +159,22 @@ std::string KilnApi::get_state() {
                           .target_temperature = this->kiln_->target_temperature,
                           .schedule_name = this->schedule_name,
                           .steps = this->runner_.steps(),
+                          .recovery = recovery ? &*recovery : nullptr,
                       });
   });
 }
 
 // controlloop, called every second
 void KilnApi::update() {
+  // The heater stays off while an interrupted firing awaits review, even if
+  // Home Assistant asks for HEAT.
+  if (this->firing_store_.has_interrupted()) {
+    if (this->kiln_->mode != climate::CLIMATE_MODE_OFF) {
+      ESP_LOGW(TAG, "Heater kept off: an interrupted firing awaits review");
+      this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
+    }
+    return;
+  }
   if (this->pending_mode_change_) {
     if (this->pending_mode_countdown_ > 0) {
       this->pending_mode_countdown_--;
@@ -95,10 +197,14 @@ void KilnApi::update() {
   // shutdown kiln when last step done
   if (event == ScheduleRunner::Event::FINISHED) {
     ESP_LOGI(TAG, "Shutdown kiln: current_step=%d schedule_size=%d", step, (int) this->runner_.steps().size());
+    const uint32_t ended = this->firing_id_;
     this->reset_progress();
     this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
+    this->end_firing_(ended, FiringOutcome::COMPLETED);
     return;
   }
+  if (!std::isnan(current) && current > this->peak_temperature_)
+    this->peak_temperature_ = current;
 
   // invalidate ETag (temperature changes each second)
   this->state_etag_++;
@@ -130,6 +236,9 @@ void KilnApi::update() {
     ESP_LOGD(TAG, "Ramp: step=%d new_target=%.2f current=%.2f", step, target, current);
     kiln_->target_temperature = target;
   }
+
+  if (event != ScheduleRunner::Event::NONE || --this->checkpoint_countdown_ <= 0)
+    this->checkpoint_();
 }
 
 }  // namespace kiln_api

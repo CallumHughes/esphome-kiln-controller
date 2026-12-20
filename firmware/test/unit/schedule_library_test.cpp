@@ -1,5 +1,5 @@
 #include <doctest/doctest.h>
-#include "support/library_storage.h"
+#include "support/memory_storage.h"
 #include "json_contract.h"
 
 using namespace esphome::kiln_api;

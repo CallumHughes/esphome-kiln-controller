@@ -1,0 +1,33 @@
+{
+	"running": false,
+	"step": 0,
+	"started_at": 0,
+	"start_temperature": 0,
+	"temperature": 985.5,
+	"target_temperature": 0,
+	"schedule": {
+		"name": "",
+		"steps": []
+	},
+	"recovery": {
+		"id": 7,
+		"schedule": {
+			"name": "bisque",
+			"steps": [[80, 600, 0], [150, 1000, 15], [150, 700, 30]]
+		},
+		"started_at": 1797600000,
+		"start_temperature": 21,
+		"checkpoint": {
+			"step": 1,
+			"phase": "hold",
+			"hold_remaining": 540,
+			"target_temperature": 1000,
+			"temperature": 1000.25,
+			"saved_at": 1797630000
+		},
+		"offline_seconds": 300,
+		"reset_reason": "power_on",
+		"eligible": true,
+		"reasons": []
+	}
+}

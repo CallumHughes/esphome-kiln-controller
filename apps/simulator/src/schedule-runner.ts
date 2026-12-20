@@ -34,6 +34,7 @@ export class ScheduleRunner {
 	#currentStep = 0;
 	#remainingHold = -1;
 	#startTemperature = 0;
+	#resumedHold = -1;
 
 	// Reason one step is rejected, or undefined if it's accepted.
 	static validateStep(
@@ -76,11 +77,30 @@ export class ScheduleRunner {
 		this.#steps = steps.map((s) => [s[0], s[1], s[2]] as const);
 	}
 
+	// Carry on a firing that a reset interrupted, at `step`, ramping on from
+	// where the kiln is now (the caller sets the target to it first). A
+	// holdLeft above 0 means the step's hold had begun with that many seconds
+	// still to run: once back at the target, the hold lasts that long. See
+	// ScheduleRunner::resume() in schedule_runner.h.
+	resume(
+		steps: readonly Step[],
+		startTemperature: number,
+		step: number,
+		holdLeft: number
+	): void {
+		this.reset();
+		this.#startTemperature = startTemperature;
+		this.#steps = steps.map((s) => [s[0], s[1], s[2]] as const);
+		this.#currentStep = step;
+		this.#resumedHold = holdLeft > 0 ? holdLeft : -1;
+	}
+
 	// Forget the schedule. startTemperature keeps its value, as on the device.
 	reset(): void {
 		this.#steps = [];
 		this.#currentStep = 0;
 		this.#remainingHold = -1;
+		this.#resumedHold = -1;
 	}
 
 	get running(): boolean {
@@ -98,6 +118,18 @@ export class ScheduleRunner {
 	}
 	get startTemperature(): number {
 		return this.#startTemperature;
+	}
+	// seconds of hold a resumed step will run once back at its target, or -1
+	get resumedHold(): number {
+		return this.#resumedHold;
+	}
+
+	// The step's hold in seconds, or what was left of it when a resumed
+	// firing was interrupted. Used up by the hold it starts.
+	#holdSeconds(hold: number): number {
+		const seconds = this.#resumedHold > 0 ? this.#resumedHold : hold * 60;
+		this.#resumedHold = -1;
+		return seconds;
 	}
 
 	// Advance one second. The C++ updates target_temp in place; here the new
@@ -158,7 +190,7 @@ export class ScheduleRunner {
 			// ramp short.
 			written = newTarget;
 			if (hold > 0) {
-				this.#remainingHold = hold * 60;
+				this.#remainingHold = this.#holdSeconds(hold);
 				event = Event.HOLD_STARTED;
 			} else {
 				this.#currentStep += 1;

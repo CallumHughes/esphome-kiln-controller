@@ -317,6 +317,103 @@ TEST_CASE("start replaces a running schedule") {
   CHECK(kiln.target_temperature == 21.0f);
 }
 
+TEST_CASE("resume carries on a heating ramp from where the kiln is") {
+  Kiln kiln;
+  kiln.current_temperature = 30.0f;
+  // interrupted at step 1 of 2; the kiln cooled to 30 while it was off
+  kiln.resume({{3600, 40, 0}, {3600, 50, 0}}, 20, 1, -1);
+  CHECK(kiln.runner.running());
+  CHECK(kiln.runner.current_step() == 1);
+  CHECK(kiln.runner.remaining_hold() == -1);
+  CHECK(kiln.runner.resumed_hold() == -1);
+  CHECK(kiln.runner.start_temperature() == 20);
+  CHECK(kiln.target_temperature == 30.0f);
+  // ramps at the step's rate from the reading, not from where it was cut off
+  CHECK(kiln.update() == Event::NONE);
+  CHECK(kiln.target_temperature == 31.0f);
+}
+
+TEST_CASE("resume carries on a cooling ramp from where the kiln is") {
+  Kiln kiln;
+
+  SUBCASE("still above the target, it ramps down from the reading") {
+    kiln.current_temperature = 70.0f;
+    kiln.resume({{3600, 80, 0}, {3600, 60, 0}}, 20, 1, -1);
+    CHECK(kiln.update() == Event::NONE);
+    CHECK(kiln.target_temperature == 69.0f);
+  }
+
+  SUBCASE("already below the target, the step ends at once") {
+    kiln.current_temperature = 50.0f;
+    kiln.resume({{3600, 80, 0}, {3600, 60, 0}, {3600, 70, 0}}, 20, 1, -1);
+    CHECK(kiln.update() == Event::STEP_ADVANCED);
+    CHECK(kiln.runner.current_step() == 2);
+    CHECK(kiln.target_temperature == 60.0f);
+  }
+}
+
+TEST_CASE("resume climbs back to a hold's target, then holds for what was left") {
+  Kiln kiln;
+  kiln.current_temperature = 20.0f;
+  // a 5 minute hold at 25 with 90 s left; the kiln cooled to 20
+  kiln.resume({{3600, 25, 5}}, 20, 0, 90);
+  CHECK(kiln.runner.resumed_hold() == 90);
+  CHECK(kiln.hold_to_save() == 90);
+  for (int expected = 21; expected <= 25; expected++) {
+    REQUIRE(kiln.update() == Event::NONE);
+    CHECK(kiln.target_temperature == float(expected));
+  }
+  // a checkpoint taken on the way back up keeps what's left of the hold
+  CHECK(kiln.hold_to_save() == 90);
+  kiln.current_temperature = 25.0f;
+  CHECK(kiln.update() == Event::HOLD_STARTED);
+  CHECK(kiln.runner.resumed_hold() == -1);
+  CHECK(kiln.runner.remaining_hold() == 90 - 1);
+  tick_quietly(kiln, 90 - 2);
+  CHECK(kiln.update() == Event::STEP_ADVANCED);
+  CHECK(kiln.hold_to_save() == 0);
+}
+
+TEST_CASE("a resumed hold starts at once in a kiln still at its target") {
+  Kiln kiln;
+  kiln.current_temperature = 25.5f;
+  kiln.resume({{3600, 20, 0}, {3600, 25, 2}}, 20, 1, 30);
+  CHECK(kiln.update() == Event::HOLD_STARTED);
+  CHECK(kiln.target_temperature == 25.0f);
+  CHECK(kiln.runner.remaining_hold() == 30 - 1);
+}
+
+TEST_CASE("only the resumed step gets the shortened hold") {
+  Kiln kiln;
+  kiln.current_temperature = 25.0f;
+  kiln.resume({{3600, 25, 1}, {3600, 26, 1}}, 20, 0, 2);
+  REQUIRE(kiln.update() == Event::HOLD_STARTED);
+  REQUIRE(kiln.update() == Event::STEP_ADVANCED);
+  kiln.current_temperature = 26.0f;
+  REQUIRE(kiln.update() == Event::HOLD_STARTED);
+  CHECK(kiln.runner.remaining_hold() == 60 - 1);
+}
+
+TEST_CASE("resume at the last step finishes the schedule") {
+  Kiln kiln;
+  kiln.current_temperature = 30.0f;
+  kiln.resume({{3600, 20, 0}, {3600, 30, 0}}, 20, 1, -1);
+  CHECK(kiln.update() == Event::STEP_ADVANCED);
+  CHECK(kiln.update() == Event::FINISHED);
+  CHECK(kiln.shut_down);
+}
+
+TEST_CASE("reset forgets a resumed hold") {
+  ScheduleRunner runner;
+  runner.resume({{3600, 25, 5}}, 20, 0, 90);
+  runner.reset();
+  CHECK(runner.resumed_hold() == -1);
+  runner.start({{3600, 21, 1}}, 21.0f);
+  float target = 21.0f;
+  CHECK(runner.tick(21.0f, target) == Event::HOLD_STARTED);
+  CHECK(runner.remaining_hold() == 60 - 1);
+}
+
 TEST_CASE("validation limits") {
   auto reason = [](std::vector<ScheduleStep> steps) { return ScheduleRunner::validate(steps).value_or(""); };
   const std::string ramp = "ramp must be between 1 and 9999 (deg/h)";

@@ -6,11 +6,13 @@ import operations from "../fixtures/library/operations.json" with {
 	type: "json",
 };
 import { jsonSchemas } from "../scripts/json-schema.ts";
+import type { RECOVERY_REASONS } from "../src/index.ts";
 import {
 	ERROR_REASONS,
 	ErrorResponse,
 	KilnState,
 	OkResponse,
+	ResumeRequest,
 	ScheduleRequest,
 	ScheduleResponse,
 	scheduleRequestError,
@@ -50,9 +52,17 @@ function validateFixture(schema: z.ZodType, name: string, value: unknown) {
 
 describe("state fixtures", () => {
 	const all = fixtures("state");
-	it("covers idle, heating, holding and cooling", () => {
+	it("covers idle, heating, holding, cooling and recovery", () => {
 		const names = all.map(([f]) => f);
-		for (const f of ["idle", "heating-ramp", "holding", "cooling"]) {
+		for (const f of [
+			"idle",
+			"heating-ramp",
+			"holding",
+			"cooling",
+			"recovery-eligible-hold",
+			"recovery-ineligible",
+			"recovery-checkpoint-damaged",
+		]) {
 			expect(names).toContain(`${f}.json`);
 		}
 	});
@@ -78,8 +88,17 @@ describe("schedule error fixtures", () => {
 		const reasons = new Set(
 			all.map(([, f]) => (f.response as { reason: string }).reason)
 		);
-		const { sensorNotReady, scheduleRunning, invalidBody, ...validation } =
-			ERROR_REASONS;
+		const {
+			sensorNotReady,
+			scheduleRunning,
+			invalidBody,
+			recoveryPending,
+			recoveryId,
+			recoveryNone,
+			recoveryChanged,
+			recoveryUnavailable,
+			...validation
+		} = ERROR_REASONS;
 		expect([...reasons].sort()).toEqual(Object.values(validation).sort());
 	});
 
@@ -124,6 +143,83 @@ describe("KilnState", () => {
 	it("rejects a missing field", () => {
 		const { temperature: _, ...rest } = idle;
 		expect(KilnState.safeParse(rest).success).toBe(false);
+	});
+});
+
+describe("Recovery", () => {
+	const [[, eligible]] = fixtures("state").filter(
+		([f]) => f === "recovery-eligible-hold.json"
+	) as [[string, KilnState]];
+	const recovery = eligible.recovery as NonNullable<KilnState["recovery"]>;
+	const withRecovery = (change: Partial<typeof recovery>) => ({
+		...eligible,
+		recovery: { ...recovery, ...change },
+	});
+
+	it("is only reported while no schedule runs", () => {
+		const [[, holding]] = fixtures("state").filter(
+			([f]) => f === "holding.json"
+		) as [[string, KilnState]];
+		expect(KilnState.safeParse({ ...holding, recovery }).success).toBe(false);
+	});
+	it("is eligible exactly when there are no reasons", () => {
+		expect(KilnState.safeParse(withRecovery({ eligible: false })).success).toBe(
+			false
+		);
+		expect(
+			KilnState.safeParse(withRecovery({ reasons: ["repeated_resets"] }))
+				.success
+		).toBe(false);
+	});
+	it("has no checkpoint exactly when it reports checkpoint_damaged", () => {
+		expect(
+			KilnState.safeParse(withRecovery({ checkpoint: null })).success
+		).toBe(false);
+		expect(
+			KilnState.safeParse(
+				withRecovery({ eligible: false, reasons: ["checkpoint_damaged"] })
+			).success
+		).toBe(false);
+	});
+	it("rejects a checkpoint past the end of its schedule", () => {
+		const checkpoint = recovery.checkpoint as NonNullable<
+			typeof recovery.checkpoint
+		>;
+		expect(
+			KilnState.safeParse(
+				withRecovery({ checkpoint: { ...checkpoint, step: 3 } })
+			).success
+		).toBe(false);
+	});
+	it("rejects unknown reasons", () => {
+		expect(
+			KilnState.safeParse(
+				withRecovery({
+					eligible: false,
+					reasons: ["unknown" as (typeof RECOVERY_REASONS)[number]],
+				})
+			).success
+		).toBe(false);
+	});
+});
+
+describe("resume requests", () => {
+	const cases = JSON.parse(
+		readFileSync(new URL("fixtures/resume/requests.json", root), "utf8")
+	) as { request: unknown; id?: number; reason?: string }[];
+	const valid = cases.filter((c) => c.reason === undefined);
+	const invalid = cases.filter((c) => c.reason !== undefined);
+
+	it.each(valid)("accepts $request", ({ request, id }) => {
+		validateFixture(ResumeRequest, "ResumeRequest", request);
+		expect(ResumeRequest.parse(request).id).toBe(id);
+	});
+	it.each(invalid)("rejects $request", ({ request, reason }) => {
+		expect(reason).toBe(ERROR_REASONS.recoveryId);
+		expect(ResumeRequest.safeParse(request).error?.issues[0]?.message).toBe(
+			reason
+		);
+		expect(jsonSchema.ResumeRequest?.(request)).toBe(false);
 	});
 });
 

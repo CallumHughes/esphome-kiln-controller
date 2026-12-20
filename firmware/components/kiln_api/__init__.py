@@ -10,6 +10,29 @@ from esphome.components import time as time_
 AUTO_LOAD = ["web_server_base", "pid"]
 
 CONF_TIME_ID = "time_id"
+CONF_RECOVERY = "recovery"
+CONF_MAX_OUTAGE = "max_outage"
+CONF_MAX_TEMPERATURE_DROP = "max_temperature_drop"
+CONF_MAX_TEMPERATURE_RISE = "max_temperature_rise"
+CONF_MAX_RESUMES = "max_resumes"
+
+# When an interrupted firing may be resumed. Keep the defaults in step with
+# RecoveryLimits in firing_recovery.h and firmware/README.md.
+RECOVERY_SCHEMA = cv.Schema(
+    {
+        cv.Optional(CONF_MAX_OUTAGE, default="60min"): cv.All(
+            cv.positive_time_period_seconds,
+            cv.Range(max=cv.TimePeriod(hours=24)),
+        ),
+        cv.Optional(CONF_MAX_TEMPERATURE_DROP, default=150): cv.float_range(
+            min=0, max=1400
+        ),
+        cv.Optional(CONF_MAX_TEMPERATURE_RISE, default=25): cv.float_range(
+            min=0, max=1400
+        ),
+        cv.Optional(CONF_MAX_RESUMES, default=1): cv.int_range(min=0, max=255),
+    }
+)
 
 kiln_api_ns = cg.esphome_ns.namespace("kiln_api")
 KilnApiHandler = kiln_api_ns.class_("KilnApi", cg.Component)
@@ -31,6 +54,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Required(CONF_TIME_ID): cv.use_id(
                 time_.RealTimeClock
             ),
+            cv.Optional(CONF_RECOVERY, default={}): RECOVERY_SCHEMA,
         },
     ).extend(cv.COMPONENT_SCHEMA),
 )
@@ -43,3 +67,13 @@ async def to_code(config):
 
     var = cg.new_Pvariable(config[CONF_ID], web_base, climate, time)
     await cg.register_component(var, config)
+
+    recovery = config[CONF_RECOVERY]
+    cg.add(
+        var.set_recovery_limits(
+            recovery[CONF_MAX_OUTAGE].total_seconds,
+            recovery[CONF_MAX_TEMPERATURE_DROP],
+            recovery[CONF_MAX_TEMPERATURE_RISE],
+            recovery[CONF_MAX_RESUMES],
+        )
+    )

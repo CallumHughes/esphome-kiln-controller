@@ -8,5 +8,6 @@
 	"schedule": {
 		"name": "",
 		"steps": []
-	}
+	},
+	"recovery": null
 }

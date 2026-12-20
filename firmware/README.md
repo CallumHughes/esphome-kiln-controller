@@ -68,8 +68,10 @@ The React UI has no firmware upload form. Update over the network with either:
 The example uses `ref: main` with `refresh: 0s`, so each build fetches the
 latest component. Set `ref:` to a commit or tag to pin a version.
 
-Update only while the kiln is idle. Flashing reboots the device, which ends a
-firing and loses its progress. The device doesn't check this for you.
+Update only while the kiln is idle. Flashing reboots the device, which stops a
+firing. After the reboot the firing waits for review with the heater off, as
+after a power cut (see [Firing recovery](#firing-recovery)). The device
+doesn't check this for you.
 `captive_portal` also enables web OTA at `/update`, without authentication.
 The device accepts an upload there even mid-firing.
 
@@ -120,7 +122,7 @@ record format starts with its format byte and ends with a CRC-32 of the rest.
 A slot with no valid copy, a read error, or a CRC-valid record in an unknown
 format disables the library to avoid overwriting it. The component never erases the partition.
 A factory reset, flash erase or ESPHome's own NVS recovery may erase schedules.
-This storage does not preserve firing progress.
+Firing progress has its own namespace (see [Firing recovery](#firing-recovery)).
 
 The simulator saves `schedules.db.json` in its working directory via a temporary
 file and rename. Run a single simulator per working directory. Browser tests
@@ -143,6 +145,146 @@ how to measure again).
 
 Results from the real kiln, and the test firings still owed before a release,
 are in [`docs/device-tests`](../docs/device-tests/README.md).
+
+## Firing recovery
+
+A reset or power cut stops a firing. The controller keeps a checkpoint of the
+running firing in flash, so after the reboot the operator can resume it or
+discard it. It never resumes on its own.
+
+### Boot
+
+ESPHome's PID climate restores the mode and setpoint it saved before the
+reset. With nothing saved, it picks HEAT. Either could heat with no schedule to
+advance or stop it. `kiln_api` sets up straight after the climate, before WiFi
+holds up the rest of setup, and switches it OFF with a setpoint of 0. While an
+interrupted firing awaits review, the control loop keeps the climate OFF
+(within a second) even if Home Assistant asks for HEAT.
+
+### API
+
+`GET /kiln/state` has a `recovery` field. It is `null`, or, while no schedule
+runs, the interrupted firing:
+
+| Field | |
+| --- | --- |
+| `id` | The firing's id. Send it back to resume. |
+| `schedule`, `started_at`, `start_temperature` | As they were when the firing started. Editing or deleting the library entry doesn't change them. |
+| `checkpoint` | `{step, phase, hold_remaining, target_temperature, temperature, saved_at}` from the last checkpoint, or `null` if none survived. `phase` is `hold` once the step's hold had begun. |
+| `offline_seconds` | Seconds since the checkpoint, or `null` without a synced clock |
+| `reset_reason` | `power_on`, `brownout`, `panic`, `watchdog`, `software`, `external` or `unknown` |
+| `eligible`, `reasons` | Whether resuming is allowed now, and every reason it isn't |
+
+| Request | Body | Response |
+| --- | --- | --- |
+| POST `/kiln/recovery/resume` | `{id}` | `{"status":"ok"}`, or 409: `no interrupted firing`, `interrupted firing has changed`, `recovery not available` |
+| POST `/kiln/schedule/cancel` | | Also discards the interrupted firing |
+
+`POST /kiln/schedule` answers 409 `interrupted firing awaiting review` until
+the firing is resumed or discarded.
+
+### When resuming is refused
+
+The reasons are checked on every state read and again on resume. Limits are
+optional keys under `kiln_api:` in the device YAML:
+
+```yaml
+kiln_api:
+  recovery:
+    max_outage: 60min          # time since the last checkpoint
+    max_temperature_drop: 150  # °C below the checkpoint's reading
+    max_temperature_rise: 25   # °C above it: the heater was off, so a stuck SSR?
+    max_resumes: 1             # per firing, so a reset loop can't keep restarting it
+```
+
+| Reason | When |
+| --- | --- |
+| `checkpoint_damaged` | No checkpoint of the firing survived intact |
+| `sensor_not_ready` | No thermocouple reading |
+| `time_unavailable` | The clock isn't synced yet, or wasn't when the checkpoint was saved. Without a time the outage can't be measured. |
+| `outage_too_long` | Offline longer than `max_outage` |
+| `temperature_dropped` | Cooled more than `max_temperature_drop` |
+| `temperature_rose` | Warmed more than `max_temperature_rise` |
+| `repeated_resets` | Already resumed `max_resumes` times |
+
+A panic or watchdog reset may be resumed like a power cut: the review shows the
+reason, and `max_resumes` stops a crash loop from restarting the firing twice.
+
+### How a firing resumes
+
+It carries on at the checkpoint's step, with the setpoint starting from the
+current reading, as a new firing does:
+
+- **Heating or cooling ramp:** ramps on at the step's rate from where the kiln
+  is now. A cooling step the kiln has already cooled past ends at once.
+- **Hold:** climbs back to the hold's target at the step's ramp rate, then
+  holds for the time that was left at the checkpoint. Time offline never counts
+  as time at temperature.
+
+`started_at` keeps the original start, so the UI shows the firing behind its
+plan by the time it was off.
+
+### Storage and checkpoints
+
+The `kiln_firing` NVS namespace holds five records, each framed like the
+library's, with a format byte and a CRC-32:
+
+- **Snapshot** (keys 0 and 1, chosen by firing id): the schedule as started. It
+  is written once, at the start. A firing's snapshot is kept after it ends,
+  until the next firing but one.
+- **Progress** (keys 2 and 3, alternating): step, phase, hold left, setpoint,
+  reading, peak reading, time and resume count. It is 37 bytes.
+- **End** (key 4): the id, outcome (completed, cancelled, fault or
+  discarded), end time and peak reading of the last firing that stopped. With
+  the snapshot this is enough for a last-firing summary
+  ([#69](https://github.com/CallumHughes/esphome-kiln-controller/issues/69)).
+
+Progress is saved at the start, when a hold starts, when a step ends, on
+resume, and every 60 s while firing. At most a minute of hold is lost.
+Interrupted ramps resume from the current reading anyway, so they lose
+nothing.
+
+Each save writes about three 32-byte NVS entries. A 24 h firing makes about
+1,440 saves, or 4,300 entries. The example's 448 KiB partition holds about
+14,000 entries, and NVS spreads the writes across it, so each flash sector is
+erased about once every three such firings. At the ESP32 flash's rated 100,000
+erase cycles, that allows hundreds of thousands of firings. A library save,
+which is a larger write, measured about 5 ms. A checkpoint is smaller and runs
+inside the 1 s control loop. Remeasure on hardware as the
+[NVS log](../docs/device-tests/2026-12-20-nvs-storage.md) describes.
+
+Failures leave the firing running and never offer a recovery that can't be
+trusted:
+
+- A firing is offered only if its snapshot and a checkpoint with the same id
+  are intact and newer than the end record. A reset during any write leaves the
+  other copy.
+- If the snapshot can't be saved (storage full or failing), the firing runs
+  without checkpoints and can't be recovered.
+- If a checkpoint can't be saved, the next one tries again.
+- Cancel, completion, a fault shutdown and discard switch the heater off first,
+  then write the end record. Cancel replies only after that write, so a stop
+  that was acknowledged is never offered after a reset. If the end can't be
+  written, the progress copies are erased (which needs no free space). A
+  half-written end record offers nothing.
+- A read error or a record from newer firmware disables firing records
+  entirely. They are never overwritten.
+
+### Automatic recovery: not enabled
+
+Resuming a brief interruption without the operator, say a few seconds' power
+dip, would save a load when nobody is watching. It stays off because:
+
+- the heater would switch on unattended after a fault that may have caused the
+  reset, such as a failing supply, a crash or a stuck SSR;
+- a reset loop could reheat the kiln repeatedly (`max_resumes` limits this, but
+  only per firing);
+- Home Assistant or the UI may not even show the reset happened.
+
+Enabling it would need: tighter limits (seconds offline, a few degrees of
+change), only `power_on` and `brownout` resets, a notification the operator
+can't miss, and a hardware test with the heater disconnected. Track it as its
+own issue.
 
 ## Local test
 

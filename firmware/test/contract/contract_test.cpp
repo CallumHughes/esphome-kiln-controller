@@ -16,8 +16,9 @@
 #include <vector>
 
 #include "json_contract.h"
+#include "support/controller.h"
 #include "support/harness.h"
-#include "support/library_storage.h"
+#include "support/memory_storage.h"
 
 namespace {
 
@@ -36,7 +37,8 @@ std::string read_file(const fs::path &path) {
 
 JsonDocument parse(const std::string &text, const std::string &what) {
   JsonDocument doc;
-  DeserializationError error = deserializeJson(doc, text);
+  // the JSON Schema nests deeper than ArduinoJson's default limit of 10
+  DeserializationError error = deserializeJson(doc, text, DeserializationOption::NestingLimit(32));
   REQUIRE_MESSAGE(!error, what << ": " << error.c_str());
   return doc;
 }
@@ -183,6 +185,21 @@ void check_schema(JsonVariantConst schema, JsonVariantConst value, const std::st
       }
       if (!ok)
         errors.push_back(path + ": " + to_json(value) + " is not of type " + to_json(arg));
+    } else if (key == "anyOf") {
+      bool ok = false;
+      for (JsonVariantConst option : arg.as<JsonArrayConst>()) {
+        std::vector<std::string> option_errors;
+        check_schema(option, value, path, option_errors);
+        ok = ok || option_errors.empty();
+      }
+      if (!ok)
+        errors.push_back(path + ": " + to_json(value) + " matches none of anyOf");
+    } else if (key == "enum") {
+      bool ok = false;
+      for (JsonVariantConst option : arg.as<JsonArrayConst>())
+        ok = ok || to_json(option) == to_json(value);
+      if (!ok)
+        errors.push_back(path + ": " + to_json(value) + " is not one of " + to_json(arg));
     } else if (key == "minLength") {
       REQUIRE(arg.as<int>() == 1);
       if (value.is<const char *>() && value.as<std::string>().empty())
@@ -295,6 +312,60 @@ bool plain_steps(JsonVariantConst request, std::vector<ScheduleStep> &steps) {
   return true;
 }
 
+// The recovery a state fixture reports, as the firmware holds it.
+struct FixtureRecovery {
+  InterruptedFiring firing;
+  RecoveryCheck check;
+  ResetReason reset_reason = ResetReason::UNKNOWN;
+};
+
+const char *const ALL_RECOVERY_REASONS[] = {CHECKPOINT_DAMAGED, TIME_UNAVAILABLE, OUTAGE_TOO_LONG,  SENSOR_NOT_READY,
+                                            TEMPERATURE_DROPPED, TEMPERATURE_ROSE, REPEATED_RESETS};
+
+std::optional<FixtureRecovery> recovery_of(JsonObjectConst f) {
+  JsonObjectConst r = f["recovery"];
+  if (!r)
+    return std::nullopt;
+  FixtureRecovery out;
+  FiringSnapshot &snapshot = out.firing.snapshot;
+  snapshot.id = r["id"].as<uint32_t>();
+  snapshot.name = r["schedule"]["name"].as<std::string>();
+  snapshot.steps = steps_of(r["schedule"]["steps"]);
+  snapshot.started_at = r["started_at"].as<uint32_t>();
+  snapshot.start_temperature = r["start_temperature"].as<int>();
+  JsonObjectConst c = r["checkpoint"];
+  if (c) {
+    FiringProgress progress;
+    progress.id = snapshot.id;
+    progress.step = c["step"].as<int>();
+    progress.phase = c["phase"].as<std::string>() == "hold" ? FiringPhase::HOLD : FiringPhase::RAMP;
+    progress.hold_remaining = c["hold_remaining"].as<int>();
+    progress.target_temperature = c["target_temperature"].as<float>();
+    progress.temperature = c["temperature"].as<float>();
+    progress.saved_at = c["saved_at"].as<uint32_t>();
+    out.firing.progress = progress;
+  }
+  if (!r["offline_seconds"].isNull())
+    out.check.offline_seconds = r["offline_seconds"].as<uint32_t>();
+  for (JsonVariantConst reason : r["reasons"].as<JsonArrayConst>()) {
+    const char *known = nullptr;
+    for (const char *candidate : ALL_RECOVERY_REASONS)
+      if (reason.as<std::string>() == candidate)
+        known = candidate;
+    REQUIRE_MESSAGE(known, "no firmware reason " << to_json(reason));
+    out.check.reasons.push_back(known);
+  }
+  bool found = false;
+  for (int i = 0; i <= int(ResetReason::EXTERNAL); i++) {
+    if (r["reset_reason"].as<std::string>() == reset_reason_name(ResetReason(i))) {
+      out.reset_reason = ResetReason(i);
+      found = true;
+    }
+  }
+  REQUIRE_MESSAGE(found, "no firmware reset reason " << to_json(r["reset_reason"]));
+  return out;
+}
+
 }  // namespace
 
 TEST_CASE("the schema check catches what it should") {
@@ -319,6 +390,23 @@ TEST_CASE("the schema check catches what it should") {
   CHECK(broken([](JsonDocument &d) { d["schedule"]["steps"][0] = parse("[1, 1, 0, 0]", "step").as<JsonArrayConst>(); }));
   CHECK(broken([](JsonDocument &d) { d["schedule"].remove("name"); }));
   CHECK(broken([](JsonDocument &d) { d["schedule"]["extra"] = 0; }));
+  CHECK(broken([](JsonDocument &d) { d.remove("recovery"); }));
+  CHECK(broken([](JsonDocument &d) { d["recovery"] = 0; }));
+
+  JsonDocument recovery = load(CONTRACT_DIR / "fixtures" / "state" / "recovery-eligible-hold.json");
+  REQUIRE(schema_errors("KilnState", recovery.as<JsonVariantConst>()).empty());
+  auto broken_recovery = [&](auto change) {
+    JsonDocument doc = recovery;
+    change(doc["recovery"]);
+    return !schema_errors("KilnState", doc.as<JsonVariantConst>()).empty();
+  };
+  CHECK(broken_recovery([](JsonVariant r) { r["reasons"].add("unknown"); }));
+  CHECK(broken_recovery([](JsonVariant r) { r["reset_reason"] = "power cut"; }));
+  CHECK(broken_recovery([](JsonVariant r) { r["checkpoint"]["phase"] = "soak"; }));
+  CHECK(broken_recovery([](JsonVariant r) { r["checkpoint"] = 0; }));
+  CHECK(broken_recovery([](JsonVariant r) { r["offline_seconds"] = -1; }));
+  CHECK(broken_recovery([](JsonVariant r) { r["id"] = 0; }));
+  CHECK_FALSE(broken_recovery([](JsonVariant r) { r["checkpoint"] = nullptr; }));
 }
 
 TEST_CASE("write_state writes every state fixture back as it is") {
@@ -328,6 +416,10 @@ TEST_CASE("write_state writes every state fixture back as it is") {
     JsonObjectConst f = fixture.as<JsonObjectConst>();
     std::string name = f["schedule"]["name"].as<std::string>();
     std::vector<ScheduleStep> steps = steps_of(f["schedule"]["steps"]);
+    std::optional<FixtureRecovery> recovery = recovery_of(f);
+    std::optional<RecoveryView> recovery_view;
+    if (recovery)
+      recovery_view.emplace(RecoveryView{recovery->firing, recovery->check, recovery->reset_reason});
     KilnStateView view{
         f["running"].as<bool>(),
         f["step"].as<int>(),
@@ -337,6 +429,7 @@ TEST_CASE("write_state writes every state fixture back as it is") {
         f["target_temperature"].as<float>(),
         name,
         steps,
+        recovery_view ? &*recovery_view : nullptr,
     };
     JsonDocument out = state_json(view);
     CHECK_MESSAGE(json_diff(out.as<JsonVariantConst>(), fixture.as<JsonVariantConst>()) == "",
@@ -357,7 +450,7 @@ TEST_CASE("every state of a firing matches the KilnState schema") {
     CAPTURE(when);
     KilnStateView view{kiln.runner.running(),    kiln.runner.current_step(), started_at,
                        kiln.runner.start_temperature(), kiln.current_temperature, kiln.target_temperature,
-                       name,                     kiln.runner.steps()};
+                       name,                     kiln.runner.steps(), nullptr};
     JsonDocument out = state_json(view);
     JsonVariantConst state = out.as<JsonVariantConst>();
     std::vector<std::string> errors = schema_errors("KilnState", state);
@@ -369,7 +462,7 @@ TEST_CASE("every state of a firing matches the KilnState schema") {
 
   kiln.current_temperature = NAN;
   check("idle, sensor not ready");
-  CHECK(state_json({false, 0, 0, 0, NAN, 0, name, kiln.runner.steps()})["temperature"].isNull());
+  CHECK(state_json({false, 0, 0, 0, NAN, 0, name, kiln.runner.steps(), nullptr})["temperature"].isNull());
 
   kiln.current_temperature = 20.4f;
   name = "test";
@@ -393,6 +486,51 @@ TEST_CASE("every state of a firing matches the KilnState schema") {
   CHECK(kiln.shut_down);
   CHECK(saw_hold);
   CHECK(saw_last_tick);
+}
+
+TEST_CASE("a firing awaiting review matches the KilnState schema") {
+  test::Controller c;
+  test::ThermalModel model;
+  REQUIRE(c.start({{600, 300, 10}, {300, 200, 0}}, "review"));
+  auto check = [&](const char *when, ResetReason reset_reason) {
+    CAPTURE(when);
+    auto firing = c.store->interrupted();
+    REQUIRE(firing);
+    RecoveryCheck review = *c.review();
+    RecoveryView recovery{*firing, review, reset_reason};
+    const std::vector<ScheduleStep> none;
+    const std::string idle;
+    JsonDocument out = state_json({false, 0, 0, 0, c.kiln.current_temperature, 0, idle, none, &recovery});
+    JsonVariantConst state = out.as<JsonVariantConst>();
+    std::vector<std::string> errors = schema_errors("KilnState", state);
+    REQUIRE_MESSAGE(errors.empty(), to_json(state) << "\nKilnState.json:" << join(errors));
+    // the refinements the JSON Schema can't express
+    JsonVariantConst r = state["recovery"];
+    CHECK(r["eligible"].as<bool>() == (r["reasons"].size() == 0));
+    bool damaged = false;
+    for (JsonVariantConst reason : r["reasons"].as<JsonArrayConst>())
+      damaged = damaged || reason.as<std::string>() == "checkpoint_damaged";
+    CHECK(r["checkpoint"].isNull() == damaged);
+    if (!r["checkpoint"].isNull())
+      CHECK(r["checkpoint"]["step"].as<size_t>() < r["schedule"]["steps"].size());
+  };
+
+  for (int t = 0; t < 600; t++)
+    c.tick(model);
+  c.power_cut(60, model);
+  check("ramping, eligible", ResetReason::POWER_ON);
+  REQUIRE(c.resume(c.interrupted_id()) == nullptr);
+  while (c.kiln.runner.remaining_hold() < 0)
+    c.tick(model);
+  c.power_cut(60, model);
+  check("holding, resumed once", ResetReason::BROWNOUT);
+  c.clock_synced = false;
+  c.kiln.current_temperature = NAN;
+  check("no clock or reading", ResetReason::WATCHDOG);
+  c.storage.records.erase(FIRING_PROGRESS_KEY);
+  c.storage.records.erase(FIRING_PROGRESS_KEY + 1);
+  c.boot();
+  check("no checkpoint", ResetReason::PANIC);
 }
 
 TEST_CASE("every valid request fixture is accepted") {
@@ -453,6 +591,10 @@ TEST_CASE("every reason the firmware sends has a contract fixture") {
       ScheduleRunner::validate_step(MIN_RAMP - 1, MIN_TARGET, MIN_HOLD).value_or("accepted"),
       ScheduleRunner::validate_step(MIN_RAMP, MIN_TARGET - 1, MIN_HOLD).value_or("accepted"),
       ScheduleRunner::validate_step(MIN_RAMP, MIN_TARGET, MIN_HOLD - 1).value_or("accepted"),
+      RECOVERY_PENDING_REASON,
+      RECOVERY_NONE_REASON,
+      RECOVERY_CHANGED_REASON,
+      RECOVERY_UNAVAILABLE_REASON,
   };
   for (const std::string &reason : reasons) {
     CAPTURE(reason);
@@ -467,6 +609,10 @@ TEST_CASE("the response bodies match the response fixtures") {
       {"sensor-not-ready.json", error_response(SENSOR_NOT_READY_REASON)},
       {"schedule-running.json", error_response(SCHEDULE_RUNNING_REASON)},
       {"invalid-body.json", error_response(INVALID_BODY_REASON)},
+      {"recovery-pending.json", error_response(RECOVERY_PENDING_REASON)},
+      {"recovery-none.json", error_response(RECOVERY_NONE_REASON)},
+      {"recovery-changed.json", error_response(RECOVERY_CHANGED_REASON)},
+      {"recovery-unavailable.json", error_response(RECOVERY_UNAVAILABLE_REASON)},
   };
   std::vector<fs::path> expected;
   for (const auto &entry : bodies) {
@@ -480,6 +626,39 @@ TEST_CASE("the response bodies match the response fixtures") {
   std::sort(expected.begin(), expected.end());
   // a new response fixture needs a firmware body to check against
   CHECK(fixtures("response") == expected);
+}
+
+TEST_CASE("resume requests are read as the contract reads them") {
+  JsonDocument cases = load(CONTRACT_DIR / "fixtures/resume/requests.json");
+  REQUIRE(cases.size() > 0);
+  for (JsonObjectConst c : cases.as<JsonArrayConst>()) {
+    CAPTURE(to_json(c["request"]));
+    JsonDocument body = parse(to_json(c["request"]), "request");
+    uint32_t id = 0;
+    std::optional<std::string> error = parse_resume_request(body.as<JsonObject>(), id);
+    if (c["reason"].is<const char *>()) {
+      CHECK(error.value_or("accepted") == c["reason"].as<std::string>());
+    } else {
+      CHECK(error.value_or("accepted") == "accepted");
+      CHECK(id == c["id"].as<uint32_t>());
+    }
+  }
+}
+
+TEST_CASE("every recovery reason and reset reason is in the contract") {
+  JsonDocument schema = load(CONTRACT_DIR / "json-schema" / "KilnState.json");
+  JsonObjectConst recovery = schema["properties"]["recovery"]["anyOf"][0]["properties"];
+  std::set<std::string> reasons, resets;
+  for (JsonVariantConst reason : recovery["reasons"]["items"]["enum"].as<JsonArrayConst>())
+    reasons.insert(reason.as<std::string>());
+  for (JsonVariantConst reason : recovery["reset_reason"]["enum"].as<JsonArrayConst>())
+    resets.insert(reason.as<std::string>());
+  std::set<std::string> firmware_reasons(std::begin(ALL_RECOVERY_REASONS), std::end(ALL_RECOVERY_REASONS));
+  CHECK(firmware_reasons == reasons);
+  std::set<std::string> firmware_resets;
+  for (int i = 0; i <= int(ResetReason::EXTERNAL); i++)
+    firmware_resets.insert(reset_reason_name(ResetReason(i)));
+  CHECK(firmware_resets == resets);
 }
 
 TEST_CASE("library operations survive reboot and match the shared HTTP fixtures") {

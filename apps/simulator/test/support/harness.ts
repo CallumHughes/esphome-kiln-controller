@@ -39,6 +39,27 @@ export class Kiln {
 		this.runner.start(steps, this.targetTemperature);
 	}
 
+	// KilnApi::handle_resume_request() once the firing may resume
+	resume(
+		steps: Step[],
+		startTemperature: number,
+		step: number,
+		holdLeft: number
+	): void {
+		this.resetProgress();
+		this.targetTemperature = this.currentTemperature;
+		this.runner.resume(steps, startTemperature, step, holdLeft);
+	}
+
+	// the hold seconds KilnApi::checkpoint_() saves
+	holdToSave(): number {
+		const hold =
+			this.runner.remainingHold < 0
+				? this.runner.resumedHold
+				: this.runner.remainingHold;
+		return Math.max(hold, 0);
+	}
+
 	update(): Event {
 		if (!this.runner.running) {
 			return Event.NONE;

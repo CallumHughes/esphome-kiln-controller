@@ -2,20 +2,27 @@
 
 A Hono (Node) app that plays the kiln: the `/kiln/*` API, driven by a TS port of the firmware's `ScheduleRunner` and a first-order thermal model. Root `pnpm dev` runs it on port 3000 next to `web`, whose Vite proxy points at it by default. Its log lines go to the console.
 
-| File                     | What                                                                                         |
-| ------------------------ | -------------------------------------------------------------------------------------------- |
-| `src/schedule-runner.ts` | Port of `firmware/components/kiln_api/schedule_runner.*`                                     |
-| `src/thermal-model.ts`   | Port of `ThermalModel` in `firmware/test/support/harness.h`                                  |
-| `src/kiln.ts`            | `SimulatedKiln`: what `KilnApi` does around the runner (pending-mode countdown, reset, logs) |
-| `src/app.ts`             | `createApp(kiln)`: the HTTP API and what ESPHome's `web_server_idf` does around it           |
-| `src/clock.ts`           | Runs the 1 s update loop at `SIM_SPEED` times real time                                      |
-| `src/index.ts`           | Entry: wires them up and serves                                                              |
+| File                     | What                                                                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `src/schedule-runner.ts` | Port of `firmware/components/kiln_api/schedule_runner.*`                                                                      |
+| `src/thermal-model.ts`   | Port of `ThermalModel` in `firmware/test/support/harness.h`                                                                   |
+| `src/firing-store.ts`    | `FiringStore` (`firing_store.*`) without the byte format: in memory, survives power cuts                                      |
+| `src/firing-recovery.ts` | Port of `check_recovery()` in `firing_recovery.cpp`                                                                           |
+| `src/kiln.ts`            | `SimulatedKiln`: what `KilnApi` does around the runner (pending-mode countdown, reset, logs, checkpoints, resume, power cuts) |
+| `src/app.ts`             | `createApp(kiln)`: the HTTP API and what ESPHome's `web_server_idf` does around it                                            |
+| `src/clock.ts`           | Runs the 1 s update loop at `SIM_SPEED` times real time                                                                       |
+| `src/index.ts`           | Entry: wires them up and serves                                                                                               |
 
 ## Keep it in step with the firmware
 
 - The UI should only notice a difference in how fast a firing runs. Copy the firmware exactly: paths, JSON shapes and key order, validation order and `reason` strings (from `packages/contract`), and the status codes in `firmware/AGENTS.md` (no 304; the firmware's 405s go out as 500; rejected schedules as 409/400/422). `src/app.ts` lists what comes from ESPHome itself (CORS header, which bodies reach the handler).
 - The firmware does its maths in 32-bit floats. The ports put every float result through `Math.fround` so they round the same way. Keep that when touching them.
 - `test/schedule-runner.test.ts` and `test/firing-simulation.test.ts` port `firmware/test/unit` and `firmware/test/simulation` case for case, with the same names. `test/parity.test.ts` fails if a C++ `TEST_CASE` or `SUBCASE` has no TS test of the same name. A change to `schedule_runner.cpp` needs the same change in `src/schedule-runner.ts` and both test suites.
+- `test/firing-recovery.test.ts` ports `firmware/test/unit/firing_recovery_test.cpp` the same way, and `parity.test.ts` checks it too. The simulation port drives `SimulatedKiln` where the C++ uses `test/support/controller.h`.
+
+## Power cuts
+
+`POST /sim/power-cut` with `{"outage_seconds": 300, "reset_reason": "power_on"}` (both optional) simulates a reset: RAM is lost, the kiln cools with the heater off, the clock moves on, and the kiln boots with any interrupted firing awaiting review. It isn't part of the device's API, so it lives outside `/kiln/`. The firing records are in memory only, so restarting the simulator forgets them. Try it with `SIM_SPEED=3600 pnpm dev`.
 
 ## Env
 

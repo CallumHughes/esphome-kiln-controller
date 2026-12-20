@@ -1,0 +1,33 @@
+{
+	"running": false,
+	"step": 0,
+	"started_at": 0,
+	"start_temperature": 0,
+	"temperature": 412.75,
+	"target_temperature": 0,
+	"schedule": {
+		"name": "",
+		"steps": []
+	},
+	"recovery": {
+		"id": 12,
+		"schedule": {
+			"name": "glaze",
+			"steps": [[100, 600, 0], [150, 1220, 10], [300, 700, 0]]
+		},
+		"started_at": 0,
+		"start_temperature": 21,
+		"checkpoint": {
+			"step": 0,
+			"phase": "ramp",
+			"hold_remaining": 0,
+			"target_temperature": 583.5,
+			"temperature": 582.75,
+			"saved_at": 0
+		},
+		"offline_seconds": null,
+		"reset_reason": "panic",
+		"eligible": false,
+		"reasons": ["time_unavailable", "temperature_dropped", "repeated_resets"]
+	}
+}

@@ -10,12 +10,17 @@ firmware/
     kiln_api_http.cpp        KilnApi's /kiln/* request handlers and body buffering
     json_contract.h / .cpp   the /kiln/* JSON: state body, schedule request parsing, response bodies. ArduinoJson only, no other ESPHome.
     json_converters.h        ArduinoJson converters for std::vector / std::array
-    schedule_runner.h / .cpp ScheduleRunner: ramp/hold/step logic and validation. No ESPHome includes.
+    schedule_runner.h / .cpp ScheduleRunner: ramp/hold/step logic, resume and validation. No ESPHome includes.
+    schedule_library.h / .cpp ScheduleLibrary: the saved schedules (#37). No ESPHome includes.
+    firing_store.h / .cpp    FiringStore: the running firing's checkpoint, for recovery after a reset (#55). No ESPHome includes.
+    firing_recovery.h / .cpp check_recovery(): when an interrupted firing may resume. No ESPHome includes.
+    record_codec.h           RecordStorage and the format byte + CRC-32 framing every flash record uses
+    record_nvs.h / .cpp      RecordStorage on ESP-IDF NVS, one namespace each for the library and the firing
   test/                      host tests (CMake + doctest), not part of the firmware
-    unit/                    ScheduleRunner, one behaviour per case
-    simulation/              whole firings driven by a thermal model
+    unit/                    ScheduleRunner, ScheduleLibrary, FiringStore and check_recovery(), one behaviour per case
+    simulation/              whole firings driven by a thermal model, including power cuts and resumes
     contract/                json_contract.cpp vs packages/contract's fixtures and JSON Schema
-    support/                 test-only helpers: KilnApi stand-in, thermal model
+    support/                 test-only helpers: KilnApi stand-ins (harness.h for the runner, controller.h for checkpoints and recovery), MemoryStorage with flash faults, thermal model
   devices/example_kiln_api.yml  example device config
   devices/local/               private configs copied by Orca (gitignored)
 ```
@@ -33,8 +38,12 @@ It targets ESP32 with ESP-IDF only: the HTTP code uses `web_server_idf`'s reques
 
 - `GET /kiln/state`: JSON from `KilnApi::get_state()`, written by `write_state()` in `json_contract.cpp`, with an `ETag` header.
 - `POST /kiln/schedule`: body `{name, schedule: [[ramp °C/h, target °C, hold min], ...]}`, parsed by `parse_schedule_request()` in `json_contract.cpp`, checked by `ScheduleRunner::validate_step`. Limits: ramp 1–9999, target 1–1400, hold 0–43200, not empty. `name` must be a string, and each schedule value a whole number (never truncated or read as 0). A rejected request must leave any running schedule untouched. A valid schedule sent while one runs is refused with 409 `schedule already running` (checked after validation): there is no override, so a client must `POST /kiln/schedule/cancel` first.
-- `POST /kiln/schedule/cancel`.
-- Keep the request/response shapes, limits and `reason` strings in step with `packages/contract` (`src/index.ts` and its fixtures). `test/contract` fails if they drift: it writes every state fixture back through `write_state()`, checks the states of a test firing against `json-schema/KilnState.json`, and runs every request fixture through `parse_schedule_request()` and `ScheduleRunner::validate()`.
+  While an interrupted firing awaits review it's refused with 409 `interrupted firing awaiting review`, also after validation.
+- `POST /kiln/schedule/cancel`. Also discards an interrupted firing. It replies only after the firing's end record is written, so an acknowledged stop is never offered after a reset.
+- `POST /kiln/recovery/resume`: body `{id}` (`parse_resume_request()`), checked by `check_recovery()`. Refused with 409 `no interrupted firing`, `interrupted firing has changed` or `recovery not available`. `GET /kiln/state`'s `recovery` field reports the interrupted firing and why it can't resume.
+- Firing recovery is safety code: read "Firing recovery" in `README.md` first. `setup()` must switch the PID climate OFF (it restores its saved mode, or picks HEAT), and `update()` keeps it OFF while a firing awaits review. Nothing heats without a start or a confirmed resume. Recovery never runs on its own.
+- `test/support/controller.h` mirrors what `KilnApi` does with the `FiringStore`. `apps/simulator/src/kiln.ts` does too. Change all three together.
+- Keep the request/response shapes, limits and `reason` strings in step with `packages/contract` (`src/index.ts` and its fixtures). `test/contract` fails if they drift: it writes every state fixture back through `write_state()`, checks the states of a test firing and of a firing under review against `json-schema/KilnState.json`, and runs every request fixture through `parse_schedule_request()`, `parse_resume_request()` and `ScheduleRunner::validate()`.
 
 ## ESPHome constraints
 

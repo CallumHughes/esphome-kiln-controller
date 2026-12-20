@@ -1,0 +1,26 @@
+{
+	"running": false,
+	"step": 0,
+	"started_at": 0,
+	"start_temperature": 0,
+	"temperature": null,
+	"target_temperature": 0,
+	"schedule": {
+		"name": "",
+		"steps": []
+	},
+	"recovery": {
+		"id": 3,
+		"schedule": {
+			"name": "test",
+			"steps": [[9999, 100, 1]]
+		},
+		"started_at": 1797600000,
+		"start_temperature": 20,
+		"checkpoint": null,
+		"offline_seconds": null,
+		"reset_reason": "unknown",
+		"eligible": false,
+		"reasons": ["checkpoint_damaged", "sensor_not_ready"]
+	}
+}

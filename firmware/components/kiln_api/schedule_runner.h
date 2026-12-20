@@ -51,6 +51,16 @@ class ScheduleRunner {
   // temperature to current_temp before the first tick.
   void start(std::vector<ScheduleStep> steps, float current_temp);
 
+  // Carry on a firing that a reset interrupted, at `step`. Every step,
+  // including a hold, ramps on from where the kiln is now, at its own rate:
+  // the caller sets the controller's target temperature to current_temp
+  // first, as for start(). A `hold_left` above 0 means the step's hold had
+  // begun with that many seconds still to run: once the step's target is
+  // reached again, the hold lasts that long instead of the whole hold. Time
+  // spent offline never counts as time at temperature. The caller checks
+  // that `step` is in range and `hold_left` within the step's hold.
+  void resume(std::vector<ScheduleStep> steps, int start_temperature, int step, int hold_left);
+
   // Forget the schedule. start_temperature() keeps its value, as it always has
   // in the /kiln/state JSON.
   void reset();
@@ -65,12 +75,15 @@ class ScheduleRunner {
   // seconds of hold left, or -1 when not holding
   int remaining_hold() const { return remaining_hold_; }
   int start_temperature() const { return start_temperature_; }
+  // seconds of hold a resumed step will run once back at its target, or -1
+  int resumed_hold() const { return resumed_hold_; }
 
  protected:
   std::vector<ScheduleStep> steps_;
   int current_step_ = 0;
   int remaining_hold_ = -1;
   int start_temperature_ = 0;
+  int resumed_hold_ = -1;
 };
 
 }  // namespace kiln_api

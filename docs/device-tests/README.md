@@ -22,6 +22,31 @@ logged firing records its firmware commit, so this is still owed:
   reaches each target, the hold runs at it, a second start is refused,
   and cancel turns the heater off.
 
+- **Boot and recovery with the heater disconnected**
+  ([#55](https://github.com/CallumHughes/esphome-kiln-controller/issues/55)),
+  on a build that includes firing recovery. Disconnect the SSR's load, or
+  watch its LED instead of the element. Use the
+  [template](template.md) and record the reset reason each cut gives:
+  - Cut the power during a heating ramp, a cooling ramp and a hold. After each,
+    check that the climate is OFF from boot onwards, including before WiFi
+    connects, and that `/kiln/state` shows `recovery` with the right step,
+    phase and hold left.
+  - During review, set the climate to HEAT from Home Assistant. It should
+    switch back to OFF within a second.
+  - Resume each one. Check that the ramp restarts from the current reading and
+    that a hold climbs back and then holds for the time left.
+  - Cut the power straight after `POST /kiln/schedule/cancel` returns. No
+    recovery should be offered.
+  - Cut again after a resume. Recovery should be refused with `repeated_resets`.
+  - Boot with no network time. Recovery should be refused with
+    `time_unavailable` until NTP syncs, then stay refused if the checkpoint
+    had no time.
+  - Note how long a checkpoint takes (the 1 s loop's "took a long time"
+    warnings, if any).
+- **Short supervised firing with a resume**, after the test above: start a
+  short schedule, cut the power during its hold, resume, and check it
+  completes and switches off.
+
 Add an item whenever a merged change needs a firing. Remove it once a log
 covers it, and list that log below.
 

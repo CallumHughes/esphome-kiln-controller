@@ -2,9 +2,9 @@
 
 `@esphome-kiln-controller/contract`, source-only (exports `src/index.ts`, no build step).
 
-- `src/index.ts`: zod schemas and inferred types for `GET /kiln/state` (`KilnState`), `POST /kiln/schedule` (`ScheduleRequest`, `ScheduleStep`) and the `{status}` responses. `LIMITS` and `ERROR_REASONS` mirror `firmware/components/kiln_api/json_contract.cpp` and `schedule_runner.*` exactly.
+- `src/index.ts`: zod schemas and inferred types for `GET /kiln/state` (`KilnState`, with `Recovery`), `POST /kiln/schedule` (`ScheduleRequest`, `ScheduleStep`), `POST /kiln/recovery/resume` (`ResumeRequest`) and the `{status}` responses. `LIMITS` and `ERROR_REASONS` mirror `firmware/components/kiln_api/json_contract.cpp` and `schedule_runner.*` exactly.
 - `ScheduleRequest` reports issues in the firmware's check order, with the firmware's `reason` strings as messages: `scheduleRequestError(body)` returns what the device would answer. The fixture test checks this. Keep it true when changing the schema; the simulator (#6) relies on it.
-- `fixtures/`: `state/`, `schedule-request/` (valid), `schedule-error/` (`{request, response}`), `response/`. Every fixture is checked against both the zod schema and the generated JSON Schema.
+- `fixtures/`: `state/`, `schedule-request/` (valid), `schedule-error/` (`{request, response}`), `response/`, `resume/requests.json` (`POST /kiln/recovery/resume` bodies with the `id` or `reason` the firmware gives). Every fixture is checked against both the zod schema and the generated JSON Schema.
 - `json-schema/*.json`: generated, draft-07, committed for non-TS consumers such as `firmware/test/contract`. Run `pnpm --filter @esphome-kiln-controller/contract generate` after changing a schema; a test fails if they're stale. Biome skips this folder.
 - Consumers import types with `import type` so zod isn't bundled into `apps/web`'s `index.js`.
 
@@ -20,6 +20,8 @@ How strict the contract is compared with the firmware, and why. Change one only 
 
    It checks `name` before `schedule`, matching the order of zod's issues. The `schedule-error/name-*`, `*-fraction`, `hold-string`, `hold-null` and `target-boolean` fixtures, and `schedule-request/whole-number-floats`, pin this down.
 4. **`target_temperature` is not nullable.** The firmware sets it only to 0 (reset) or to a reading it has checked is not NaN (start). At boot, ESPHome's PID climate (2026.12.1) either restores the saved setpoint through a `ClimateCall`, which drops a NaN target, or uses `default_target_temperature`, which the config requires. Confirmed on a real kiln: it was `0` right after a power cycle ([log](../../docs/device-tests/2026-12-20-boot-target-temperature.md)). If a real device ever sends `null` here, make it `z.number().nullable()` like `temperature`.
+
+5. **`recovery` is never omitted.** It is `null` without an interrupted firing, so the strict schema still catches a missing field. Three of its rules are zod-only, like decision 2: `recovery` is null while `running`; `eligible` exactly when `reasons` is empty; and `checkpoint` is null exactly when `reasons` includes `checkpoint_damaged` (`checkpoint.step` must also be within the snapshot's steps). `firmware/test/contract` checks them on states of a firing under review. `reasons` and `reset_reason` are enums: a new code is a contract change on both sides (`RECOVERY_REASONS` and `RESET_REASONS`, `firing_recovery.cpp`).
 
 ## Checks
 

@@ -1,0 +1,27 @@
+[
+	{ "request": { "id": 7 }, "id": 7 },
+	{ "request": { "id": 7.0 }, "id": 7 },
+	{ "request": { "id": 4294967295, "other": true }, "id": 4294967295 },
+	{ "request": {}, "reason": "id must be the interrupted firing's id" },
+	{
+		"request": { "id": "7" },
+		"reason": "id must be the interrupted firing's id"
+	},
+	{
+		"request": { "id": null },
+		"reason": "id must be the interrupted firing's id"
+	},
+	{
+		"request": { "id": 0 },
+		"reason": "id must be the interrupted firing's id"
+	},
+	{
+		"request": { "id": 1.5 },
+		"reason": "id must be the interrupted firing's id"
+	},
+	{
+		"request": { "id": 4294967296 },
+		"reason": "id must be the interrupted firing's id"
+	},
+	{ "request": [7], "reason": "id must be the interrupted firing's id" }
+]

@@ -1,0 +1,473 @@
+// FiringStore: the firing checkpoint in flash, through every fault the
+// MemoryStorage can fake. Each FiringStore built on the same storage is a
+// reboot.
+
+#include <doctest/doctest.h>
+
+#include <cmath>
+
+#include "firing_store.h"
+#include "schedule_library.h"
+#include "support/memory_storage.h"
+
+using namespace esphome::kiln_api;
+
+namespace {
+
+FiringSnapshot bisque() { return {0, 1797600000, 21, "bisque", {{80, 600, 0}, {150, 1000, 15}, {150, 700, 30}}}; }
+
+FiringProgress progress_of(uint32_t id, int step = 1, FiringPhase phase = FiringPhase::HOLD, int hold = 600) {
+  FiringProgress progress;
+  progress.id = id;
+  progress.step = step;
+  progress.phase = phase;
+  progress.hold_remaining = phase == FiringPhase::HOLD ? hold : 0;
+  progress.target_temperature = 1000;
+  progress.temperature = 998.5f;
+  progress.peak_temperature = 1001.25f;
+  progress.saved_at = 1797630000;
+  return progress;
+}
+
+void boot(FiringStore &store) { REQUIRE(store.load()); }
+
+// what a reboot on `storage` offers for review
+std::optional<InterruptedFiring> offered(MemoryStorage &storage) {
+  FiringStore store(storage);
+  REQUIRE(store.load());
+  return store.interrupted();
+}
+
+std::optional<FiringEnd> ended(MemoryStorage &storage) {
+  FiringStore store(storage);
+  REQUIRE(store.load());
+  return store.last_end();
+}
+
+}  // namespace
+
+TEST_CASE("an empty store offers nothing and numbers firings from 1") {
+  MemoryStorage storage;
+  FiringStore store(storage);
+    boot(store);
+  CHECK(store.ready());
+  CHECK_FALSE(store.has_interrupted());
+  CHECK_FALSE(store.last_end());
+  CHECK(store.begin(bisque()) == 1);
+  CHECK(store.begin(bisque()) == 2);
+}
+
+TEST_CASE("a firing cut off mid-way is offered after a reboot, as it was saved") {
+  MemoryStorage storage;
+  uint32_t id;
+  {
+    FiringStore store(storage);
+    boot(store);
+    id = store.begin(bisque());
+    REQUIRE(id == 1);
+    REQUIRE(store.checkpoint(progress_of(id, 0, FiringPhase::RAMP)));
+    REQUIRE(store.checkpoint(progress_of(id)));
+  }
+  FiringStore store(storage);
+    boot(store);
+  auto firing = store.interrupted();
+  REQUIRE(firing);
+  FiringSnapshot expected = bisque();
+  expected.id = id;
+  CHECK(firing->snapshot == expected);
+  REQUIRE(firing->progress);
+  FiringProgress saved = progress_of(id);
+  saved.sequence = 2;
+  CHECK(*firing->progress == saved);
+  // and the next firing gets a new id
+  CHECK(store.begin(bisque()) == id + 1);
+  CHECK_FALSE(store.has_interrupted());
+}
+
+TEST_CASE("the snapshot is a copy that library changes can't reach") {
+  MemoryStorage storage;
+  ScheduleLibrary library(storage);
+  REQUIRE(library.load());
+  size_t slot;
+  SavedSchedule entry;
+  entry.name = "bisque";
+  entry.steps = bisque().steps;
+  REQUIRE(library.save("", entry, slot) == LibraryResult::OK);
+
+  MemoryStorage firing_storage;
+  FiringStore store(firing_storage);
+    boot(store);
+  const uint32_t id = store.begin({0, 0, 20, entry.name, entry.steps});
+  REQUIRE(store.checkpoint(progress_of(id)));
+
+  // edit, then delete the library entry the firing came from
+  SavedSchedule edited = library.entries()[slot];
+  edited.steps = {{100, 100, 0}};
+  REQUIRE(library.save(edited.id(slot), edited, slot) == LibraryResult::OK);
+  SavedSchedule removed;
+  removed.revision = library.entries()[slot].revision;
+  REQUIRE(library.save(library.entries()[slot].id(slot), removed, slot) == LibraryResult::OK);
+
+  auto firing = offered(firing_storage);
+  REQUIRE(firing);
+  CHECK(firing->snapshot.name == "bisque");
+  CHECK(firing->snapshot.steps == bisque().steps);
+}
+
+TEST_CASE("an ended firing is never offered") {
+  MemoryStorage storage;
+  const FiringOutcome outcomes[] = {FiringOutcome::COMPLETED, FiringOutcome::CANCELLED, FiringOutcome::FAULT};
+  for (FiringOutcome outcome : outcomes) {
+    CAPTURE(int(outcome));
+    FiringStore store(storage);
+    boot(store);
+    const uint32_t id = store.begin(bisque());
+    REQUIRE(store.checkpoint(progress_of(id)));
+    REQUIRE(store.end(id, outcome, 1797640000, 1010.5f));
+
+    FiringStore after(storage);
+    boot(after);
+    CHECK_FALSE(after.has_interrupted());
+    auto end = after.last_end();
+    REQUIRE(end);
+    CHECK(end->id == id);
+    CHECK(end->outcome == outcome);
+    CHECK(end->ended_at == 1797640000);
+    CHECK(end->peak_temperature == 1010.5f);
+  }
+}
+
+TEST_CASE("discarding an interrupted firing") {
+  MemoryStorage storage;
+  uint32_t id;
+  {
+    FiringStore store(storage);
+    boot(store);
+    id = store.begin(bisque());
+    REQUIRE(store.checkpoint(progress_of(id)));
+  }
+  FiringStore store(storage);
+    boot(store);
+  REQUIRE(store.has_interrupted());
+  CHECK(store.end(id, FiringOutcome::DISCARDED, 0, 1001.25f));
+  CHECK_FALSE(store.has_interrupted());
+  CHECK_FALSE(offered(storage));
+  CHECK(ended(storage)->outcome == FiringOutcome::DISCARDED);
+}
+
+TEST_CASE("resuming keeps the firing's id and stops offering it") {
+  MemoryStorage storage;
+  uint32_t id;
+  {
+    FiringStore store(storage);
+    boot(store);
+    id = store.begin(bisque());
+    REQUIRE(store.checkpoint(progress_of(id)));
+  }
+  FiringStore store(storage);
+    boot(store);
+  CHECK_FALSE(store.resume(id + 1));
+  CHECK(store.has_interrupted());
+  CHECK(store.resume(id));
+  CHECK_FALSE(store.has_interrupted());
+  FiringProgress resumed = progress_of(id);
+  resumed.resumes = 1;
+  REQUIRE(store.checkpoint(resumed));
+  // cut off again: offered again, with the resume counted
+  auto firing = offered(storage);
+  REQUIRE(firing);
+  CHECK(firing->snapshot.id == id);
+  CHECK(firing->progress->resumes == 1);
+}
+
+TEST_CASE("a reset during a checkpoint write leaves the one before") {
+  MemoryStorage storage;
+  uint32_t id;
+  {
+    FiringStore store(storage);
+    boot(store);
+    id = store.begin(bisque());
+    REQUIRE(store.checkpoint(progress_of(id, 0, FiringPhase::RAMP)));
+    REQUIRE(store.checkpoint(progress_of(id, 1, FiringPhase::HOLD, 700)));
+    storage.fault = MemoryStorage::Fault::INTERRUPT;
+    CHECK_FALSE(store.checkpoint(progress_of(id, 1, FiringPhase::HOLD, 600)));
+    storage.fault = MemoryStorage::Fault::NONE;
+  }
+  auto firing = offered(storage);
+  REQUIRE(firing);
+  REQUIRE(firing->progress);
+  CHECK(firing->progress->hold_remaining == 700);
+
+  SUBCASE("and the next checkpoint overwrites the damaged copy, not the good one") {
+    FiringStore store(storage);
+    boot(store);
+    REQUIRE(store.resume(id));
+    storage.fault = MemoryStorage::Fault::INTERRUPT;
+    CHECK_FALSE(store.checkpoint(progress_of(id, 1, FiringPhase::HOLD, 500)));
+    storage.fault = MemoryStorage::Fault::NONE;
+    CHECK(offered(storage)->progress->hold_remaining == 700);
+  }
+}
+
+TEST_CASE("a corrupt checkpoint falls back to the other copy") {
+  MemoryStorage storage;
+  uint32_t id;
+  {
+    FiringStore store(storage);
+    boot(store);
+    id = store.begin(bisque());
+    REQUIRE(store.checkpoint(progress_of(id, 1, FiringPhase::HOLD, 700)));
+    storage.fault = MemoryStorage::Fault::CORRUPT;
+    // the read-back catches it
+    CHECK_FALSE(store.checkpoint(progress_of(id, 1, FiringPhase::HOLD, 600)));
+    storage.fault = MemoryStorage::Fault::NONE;
+  }
+  CHECK(offered(storage)->progress->hold_remaining == 700);
+}
+
+TEST_CASE("with no valid checkpoint the firing is shown, without progress") {
+  MemoryStorage storage;
+  uint32_t id;
+  {
+    FiringStore store(storage);
+    boot(store);
+    id = store.begin(bisque());
+    REQUIRE(store.checkpoint(progress_of(id)));
+  }
+
+  SUBCASE("both copies damaged") {
+    for (size_t key : {FIRING_PROGRESS_KEY, FIRING_PROGRESS_KEY + 1}) {
+      if (storage.records.count(key))
+        storage.records[key][3] ^= 0x10;
+    }
+  }
+  SUBCASE("reset between the snapshot and the first checkpoint") {
+    storage.records.erase(FIRING_PROGRESS_KEY);
+    storage.records.erase(FIRING_PROGRESS_KEY + 1);
+  }
+  SUBCASE("only a checkpoint of an earlier firing") {
+    MemoryStorage earlier;
+    {
+      FiringStore store(earlier);
+    boot(store);
+      const uint32_t first = store.begin(bisque());
+      REQUIRE(store.checkpoint(progress_of(first)));
+      REQUIRE(store.end(first, FiringOutcome::COMPLETED, 0, 0));
+      REQUIRE(store.begin(bisque()) == first + 1);
+    }
+    storage = earlier;
+  }
+  SUBCASE("a checkpoint past the end of its schedule") {
+    FiringStore store(storage);
+    boot(store);
+    REQUIRE(store.resume(id));
+    storage.records.erase(FIRING_PROGRESS_KEY);
+    storage.records.erase(FIRING_PROGRESS_KEY + 1);
+    REQUIRE(store.checkpoint(progress_of(id, 3, FiringPhase::RAMP)));
+  }
+  SUBCASE("a hold longer than its step's") {
+    FiringStore store(storage);
+    boot(store);
+    REQUIRE(store.resume(id));
+    storage.records.erase(FIRING_PROGRESS_KEY);
+    storage.records.erase(FIRING_PROGRESS_KEY + 1);
+    REQUIRE(store.checkpoint(progress_of(id, 1, FiringPhase::HOLD, 15 * 60 + 1)));
+  }
+
+  auto firing = offered(storage);
+  REQUIRE(firing);
+  CHECK_FALSE(firing->progress);
+}
+
+TEST_CASE("a damaged snapshot offers nothing") {
+  MemoryStorage storage;
+  {
+    FiringStore store(storage);
+    boot(store);
+    const uint32_t id = store.begin(bisque());
+    REQUIRE(store.checkpoint(progress_of(id)));
+  }
+  storage.records[FIRING_SNAPSHOT_KEY + 1][20] ^= 1;
+  CHECK_FALSE(offered(storage));
+}
+
+TEST_CASE("a snapshot that couldn't be saved leaves the firing unrecoverable") {
+  MemoryStorage storage;
+  {
+    FiringStore store(storage);
+    boot(store);
+    const uint32_t first = store.begin(bisque());
+    REQUIRE(store.checkpoint(progress_of(first)));
+    REQUIRE(store.end(first, FiringOutcome::COMPLETED, 0, 0));
+  }
+
+  SUBCASE("storage full") { storage.fault = MemoryStorage::Fault::FULL; }
+  SUBCASE("reset mid-write") { storage.fault = MemoryStorage::Fault::INTERRUPT; }
+
+  {
+    FiringStore store(storage);
+    boot(store);
+    CHECK(store.begin(bisque()) == 0);
+    // KilnApi skips checkpoints for id 0; the store refuses them too
+    CHECK_FALSE(store.checkpoint(progress_of(0)));
+  }
+  storage.fault = MemoryStorage::Fault::NONE;
+  FiringStore store(storage);
+    boot(store);
+  CHECK_FALSE(store.has_interrupted());
+  // nothing of the lost firing survived, so its id is free again
+  CHECK(store.begin(bisque()) == 2);
+}
+
+TEST_CASE("a failed checkpoint doesn't stop the firing being recorded") {
+  MemoryStorage storage;
+  FiringStore store(storage);
+    boot(store);
+  const uint32_t id = store.begin(bisque());
+  REQUIRE(store.checkpoint(progress_of(id, 0, FiringPhase::RAMP)));
+  storage.fault = MemoryStorage::Fault::FULL;
+  CHECK_FALSE(store.checkpoint(progress_of(id)));
+  storage.fault = MemoryStorage::Fault::NONE;
+  CHECK(store.checkpoint(progress_of(id)));
+  CHECK(offered(storage)->progress->phase == FiringPhase::HOLD);
+}
+
+TEST_CASE("ending a firing when its end can't be written") {
+  MemoryStorage storage;
+  uint32_t id;
+  {
+    FiringStore store(storage);
+    boot(store);
+    id = store.begin(bisque());
+    REQUIRE(store.checkpoint(progress_of(id)));
+  }
+
+  SUBCASE("storage full: the progress is erased, so nothing is offered") {
+    FiringStore store(storage);
+    boot(store);
+    storage.fault = MemoryStorage::Fault::FULL;
+    CHECK_FALSE(store.end(id, FiringOutcome::DISCARDED, 0, 0));
+    // forgotten in RAM even so, so a new firing can start
+    CHECK_FALSE(store.has_interrupted());
+    storage.fault = MemoryStorage::Fault::NONE;
+    auto firing = offered(storage);
+    // shown without progress: never resumable
+    REQUIRE(firing);
+    CHECK_FALSE(firing->progress);
+  }
+
+  SUBCASE("reset mid-write: a damaged end record offers nothing") {
+    FiringStore store(storage);
+    boot(store);
+    REQUIRE(store.resume(id));
+    storage.fault = MemoryStorage::Fault::INTERRUPT;
+    CHECK_FALSE(store.end(id, FiringOutcome::CANCELLED, 0, 0));
+    storage.fault = MemoryStorage::Fault::NONE;
+    // put the progress back, as if the reset came before the erase
+    storage.records[FIRING_PROGRESS_KEY] = encode_progress(progress_of(id));
+    CHECK_FALSE(offered(storage));
+  }
+}
+
+TEST_CASE("a reset before the end is written can only show the firing for review") {
+  // KilnApi turns the heater off before it writes the end. A reset between
+  // the two leaves the checkpoint, which is offered for review: the heater
+  // stays off until the operator resumes it.
+  MemoryStorage storage;
+  {
+    FiringStore store(storage);
+    boot(store);
+    const uint32_t id = store.begin(bisque());
+    REQUIRE(store.checkpoint(progress_of(id)));
+    // the end is never written: the reset happened first
+  }
+  FiringStore store(storage);
+    boot(store);
+  CHECK(store.has_interrupted());
+  CHECK_FALSE(store.last_end());
+}
+
+TEST_CASE("records from newer firmware, or unreadable storage, disable the store") {
+  MemoryStorage storage;
+  {
+    FiringStore store(storage);
+    boot(store);
+    const uint32_t id = store.begin(bisque());
+    REQUIRE(store.checkpoint(progress_of(id)));
+  }
+
+  SUBCASE("a CRC-valid record in an unknown format") {
+    // the copy the checkpoint didn't use, as newer firmware might write it
+    const size_t used = storage.records.count(FIRING_PROGRESS_KEY) ? FIRING_PROGRESS_KEY : FIRING_PROGRESS_KEY + 1;
+    RecordBytes newer = storage.records.at(used);
+    newer.resize(newer.size() - 4);
+    newer[0] = 2;
+    record::seal(newer);
+    storage.records[used == FIRING_PROGRESS_KEY ? FIRING_PROGRESS_KEY + 1 : FIRING_PROGRESS_KEY] = newer;
+  }
+  SUBCASE("a read error") { storage.fault = MemoryStorage::Fault::READ_ERROR; }
+
+  FiringStore store(storage);
+  CHECK_FALSE(store.load());
+  CHECK_FALSE(store.ready());
+  CHECK_FALSE(store.has_interrupted());
+  storage.fault = MemoryStorage::Fault::NONE;
+  const auto before = storage.records;
+  const unsigned writes = storage.writes;
+  CHECK(store.begin(bisque()) == 0);
+  CHECK_FALSE(store.checkpoint(progress_of(1)));
+  CHECK_FALSE(store.end(1, FiringOutcome::CANCELLED, 0, 0));
+  CHECK(storage.writes == writes);
+  CHECK(storage.records == before);
+}
+
+TEST_CASE("records round-trip and reject what doesn't fit") {
+  FiringSnapshot snapshot = bisque();
+  snapshot.id = 7;
+  snapshot.start_temperature = -5;
+  FiringSnapshot decoded;
+  REQUIRE(decode_snapshot(encode_snapshot(snapshot), decoded));
+  CHECK(decoded == snapshot);
+
+  FiringProgress progress = progress_of(7);
+  progress.sequence = 3;
+  FiringProgress read;
+  REQUIRE(decode_progress(encode_progress(progress), read));
+  CHECK(read == progress);
+
+  FiringEnd end{7, FiringOutcome::FAULT, 5, 6.5f};
+  FiringEnd read_end;
+  REQUIRE(decode_end(encode_end(end), read_end));
+  CHECK(read_end.outcome == FiringOutcome::FAULT);
+
+  SUBCASE("a hold with no time left, or a ramp with some") {
+    progress.hold_remaining = 0;
+    CHECK_FALSE(decode_progress(encode_progress(progress), read));
+    progress.phase = FiringPhase::RAMP;
+    progress.hold_remaining = 5;
+    CHECK_FALSE(decode_progress(encode_progress(progress), read));
+  }
+  SUBCASE("a reading that isn't a number") {
+    progress.temperature = NAN;
+    CHECK_FALSE(decode_progress(encode_progress(progress), read));
+  }
+  SUBCASE("a snapshot with a step out of range, or none") {
+    snapshot.steps = {{80, 1401, 0}};
+    CHECK_FALSE(decode_snapshot(encode_snapshot(snapshot), decoded));
+    snapshot.steps.clear();
+    CHECK_FALSE(decode_snapshot(encode_snapshot(snapshot), decoded));
+  }
+  SUBCASE("id 0") {
+    snapshot.id = 0;
+    CHECK_FALSE(decode_snapshot(encode_snapshot(snapshot), decoded));
+    progress.id = 0;
+    CHECK_FALSE(decode_progress(encode_progress(progress), read));
+  }
+  SUBCASE("an unknown outcome") {
+    RecordBytes bytes = encode_end(end);
+    bytes.resize(bytes.size() - 4);
+    bytes[5] = 9;
+    record::seal(bytes);
+    CHECK_FALSE(decode_end(bytes, read_end));
+  }
+}

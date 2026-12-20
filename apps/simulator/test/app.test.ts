@@ -2,6 +2,7 @@
 // reasons and the status codes the device can actually send.
 import { readdirSync, readFileSync } from "node:fs";
 import {
+	ERROR_REASONS,
 	ErrorResponse,
 	KilnState,
 	OkResponse,
@@ -100,6 +101,7 @@ describe("POST /kiln/schedule", () => {
 			temperature: 20.4,
 			target_temperature: 20.4,
 			schedule: { name: r.name, steps: r.schedule },
+			recovery: null,
 		});
 		expect(kiln.mode).toBe("OFF");
 		expect(kiln.pendingModeChange).toBe(true);
@@ -254,8 +256,187 @@ describe("POST /kiln/schedule/cancel", () => {
 	});
 });
 
+describe("recovery after a power cut", () => {
+	// a firing interrupted mid-hold, awaiting review
+	async function interrupted(seconds = 120) {
+		const env = setup();
+		await env.post("/kiln/schedule", {
+			name: "quick",
+			schedule: [
+				[9999, 60, 10],
+				[600, 40, 0],
+			],
+		});
+		while (
+			env.kiln.runner.remainingHold < 0 ||
+			env.kiln.runner.remainingHold > 400
+		) {
+			env.kiln.tick();
+		}
+		const res = await env.app.request("/sim/power-cut", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ outage_seconds: seconds }),
+		});
+		if (res.status !== 200) {
+			throw new Error(`POST /sim/power-cut returned ${res.status}`);
+		}
+		return env;
+	}
+
+	it("reports the interrupted firing with the heater off", async () => {
+		const { getState, kiln } = await interrupted();
+		const state = await getState();
+		expect(state).toMatchObject({
+			running: false,
+			target_temperature: 0,
+			schedule: { name: "", steps: [] },
+		});
+		expect(state.recovery).toMatchObject({
+			id: 1,
+			schedule: {
+				name: "quick",
+				steps: [
+					[9999, 60, 10],
+					[600, 40, 0],
+				],
+			},
+			started_at: NOW,
+			start_temperature: 20,
+			checkpoint: { step: 0, phase: "hold", saved_at: expect.any(Number) },
+			reset_reason: "power_on",
+			eligible: true,
+			reasons: [],
+		});
+		const { checkpoint, offline_seconds } = state.recovery ?? {};
+		expect(checkpoint?.hold_remaining).toBeGreaterThanOrEqual(400);
+		expect(offline_seconds).toBeGreaterThanOrEqual(120);
+		expect(kiln.mode).toBe("OFF");
+	});
+
+	it("keeps the heater off during review, whatever asks for heat", async () => {
+		const { kiln } = await interrupted();
+		kiln.mode = "HEAT";
+		kiln.tick();
+		expect(kiln.mode).toBe("OFF");
+	});
+
+	it("refuses a new firing until the interrupted one is resumed or discarded", async () => {
+		const { post } = await interrupted();
+		const res = await post(
+			"/kiln/schedule",
+			fixture("schedule-request/bisque.json")
+		);
+		expect(res.status).toBe(409);
+		expect(await res.json()).toEqual(fixture("response/recovery-pending.json"));
+	});
+
+	it("resumes the firing it was asked to, after the pending-mode countdown", async () => {
+		const { post, getState, kiln } = await interrupted();
+		const before = await getState();
+		const stale = await post("/kiln/recovery/resume", { id: 2 });
+		expect(stale.status).toBe(409);
+		expect(await stale.json()).toEqual(
+			fixture("response/recovery-changed.json")
+		);
+
+		const res = await post("/kiln/recovery/resume", {
+			id: before.recovery?.id,
+		});
+		expect(res.status).toBe(200);
+		expect(await res.json()).toEqual(fixture("response/ok.json"));
+		const state = await getState();
+		expect(state).toMatchObject({
+			running: true,
+			step: 0,
+			started_at: NOW,
+			start_temperature: 20,
+			recovery: null,
+		});
+		// the setpoint starts from where the kiln cooled to
+		expect(state.target_temperature).toBe(state.temperature);
+		kiln.tick();
+		kiln.tick();
+		expect(kiln.mode).toBe("OFF");
+		kiln.tick();
+		expect(kiln.mode).toBe("HEAT");
+
+		const again = await post("/kiln/recovery/resume", {
+			id: before.recovery?.id,
+		});
+		expect(again.status).toBe(409);
+		expect(await again.json()).toEqual(fixture("response/recovery-none.json"));
+	});
+
+	it("refuses to resume after too long an outage", async () => {
+		const { post, getState } = await interrupted(2 * 3600);
+		const { recovery } = await getState();
+		expect(recovery?.eligible).toBe(false);
+		expect(recovery?.reasons).toEqual(["outage_too_long"]);
+		const res = await post("/kiln/recovery/resume", { id: recovery?.id });
+		expect(res.status).toBe(409);
+		expect(await res.json()).toEqual(
+			fixture("response/recovery-unavailable.json")
+		);
+	});
+
+	it("cancel discards the interrupted firing", async () => {
+		const { post, getState } = await interrupted();
+		expect((await post("/kiln/schedule/cancel")).status).toBe(200);
+		expect((await getState()).recovery).toBeNull();
+		expect(
+			(await post("/kiln/schedule", fixture("schedule-request/bisque.json")))
+				.status
+		).toBe(200);
+	});
+
+	it.each([
+		["a missing body", undefined, 400, "invalid-body.json"],
+		["no id", {}, 422, undefined],
+		["an id that isn't a whole number", { id: 1.5 }, 422, undefined],
+	])("answers %s", async (_, body, status, response) => {
+		const { post } = await interrupted();
+		const res = await post("/kiln/recovery/resume", body);
+		expect(res.status).toBe(status);
+		expect(await res.json()).toEqual(
+			response
+				? fixture(`response/${response}`)
+				: { status: "error", reason: ERROR_REASONS.recoveryId }
+		);
+	});
+
+	it("with nothing interrupted, a resume is refused", async () => {
+		const { post } = setup();
+		const res = await post("/kiln/recovery/resume", { id: 1 });
+		expect(res.status).toBe(409);
+		expect(await res.json()).toEqual(fixture("response/recovery-none.json"));
+	});
+
+	it("rejects a power cut it can't simulate", async () => {
+		const { app } = setup();
+		const res = await app.request("/sim/power-cut", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ outage_seconds: -1 }),
+		});
+		expect(res.status).toBe(400);
+	});
+
+	it("matches the contract through the resumed firing to its end", async () => {
+		const { getState, post, kiln } = await interrupted();
+		const id = (await getState()).recovery?.id;
+		expect((await post("/kiln/recovery/resume", { id })).status).toBe(200);
+		// getState() parses each state with the contract's KilnState
+		expect((await getState()).running).toBe(true);
+		for (let i = 0; i < 4 * 3600 && kiln.runner.running; i += 1) {
+			kiln.tick();
+		}
+		expect(await getState()).toMatchObject({ running: false, recovery: null });
+	});
+});
+
 describe("routing and CORS", () => {
-	it.each(["/kiln/schedule", "/kiln/schedule/cancel"])(
+	it.each(["/kiln/schedule", "/kiln/schedule/cancel", "/kiln/recovery/resume"])(
 		"answers the preflight for %s with 204",
 		async (path) => {
 			const { app } = setup();
