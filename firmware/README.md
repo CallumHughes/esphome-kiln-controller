@@ -115,57 +115,21 @@ pass `--memory` for an isolated library.
 
 An acknowledged save is durable, and the format is designed so that an
 interrupted one leaves the previous revision. Host tests cover a write cut
-off partway. On the device, power was cut three times while a 40-step
-schedule was being saved about 15 times a second
-([#37](https://github.com/CallumHughes/esphome-kiln-controller/issues/37)).
-Each time the library loaded after power-on, at either the last acknowledged
-revision or the save in flight, with its steps intact. A save can commit
-even though its reply is lost, so a client that gets no answer must reload
-before retrying. None of these cuts landed inside the 4–5 ms flash write
-itself. That case rests on the host tests and on NVS being designed to
-survive power loss.
+off partway. On the device, three power cuts during rapid saves each left the
+library at the last acknowledged revision or the save in flight, intact
+([log](../docs/device-tests/2026-12-20-library-power-cuts.md)). A save can
+commit even though its reply is lost, so a client that gets no answer must
+reload before retrying.
 
-### Measured storage and save time
+On the example AtomS3 with the default partition table, a full library needs
+about 3.4% of NVS, and a write and commit takes about 5 ms against 60–110 ms
+for a save over WiFi. Space and flash wear don't limit the library, so
+raising its limits is a contract and request-size question
+([log](../docs/device-tests/2026-12-20-nvs-storage.md), which also explains
+how to measure again).
 
-Measured on 2026-12-20 on the example AtomS3 (ESP32-S3, ESPHome 2026.12.1,
-ESP-IDF 6.1.1, default partition table):
-
-| What | Measured |
-| --- | --- |
-| NVS partition | `0x70000` (448 KiB) = 14,112 entries of 32 bytes |
-| In use at boot | 234 entries (153 by the library, 2 schedules plus older copies and deletion markers), 13,752 available |
-| One 8-step record | 74 bytes, 2 entries on first write, none extra when overwritten |
-| Write and commit | 2.8–35 ms, median 4.7 ms over 680 writes of a 40-step record. About 1 in 100 takes around 30 ms, probably NVS page housekeeping |
-| Save over WiFi | 60–110 ms end to end, against 43–55 ms for a read |
-
-Use these when deciding whether to raise the limits:
-
-- **Space.** A record holds at most 319 bytes (40 steps), about 12 entries
-  including headers. Two copies for each of 20 schedules is 40 records, about
-  480 entries or 3.4% of the partition. More than 13,000 entries stay free
-  after the 512-entry (16 KiB) reserve, so space is not what limits the
-  library. The record size grows with the step count, and the record count
-  grows with the schedule count.
-- **Flash wear.** NVS spreads writes across its pages, and each save writes a
-  few hundred bytes at most, so a kiln's save rate won't wear the flash out.
-- **Save time.** The flash write is a small part of a save. The HTTP round
-  trip dominates.
-- **Other limits.** Request bodies must stay under 4096 bytes. Each step is
-  about 18 bytes of JSON, so a body holds roughly 200 steps. A record stores
-  6 bytes per step. The whole library is also kept in RAM, about 6 KB when
-  full, against about 250 KB of free heap at boot. Raising either limit needs
-  changes to the contract (`packages/contract`), the firmware and the
-  simulator together.
-
-The figures came from temporary debug logging in `library_nvs.cpp`, added in
-[#77](https://github.com/CallumHughes/esphome-kiln-controller/pull/77) and
-since removed. To measure again, for example on another board or partition
-table, restore those lines and read `esphome logs` while saving schedules. Two
-warnings remain permanently: one when a save is refused for lack of NVS space,
-with the entry counts, and one when a write fails.
-
-Before release, run a supervised short test firing to check that reads work
-and writes are refused throughout.
+Results from the real kiln, and the test firings still owed before a release,
+are in [`docs/device-tests`](../docs/device-tests/README.md).
 
 ## Local test
 

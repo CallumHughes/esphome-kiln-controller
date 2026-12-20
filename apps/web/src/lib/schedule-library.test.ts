@@ -94,6 +94,40 @@ describe("copyName", () => {
 		expect(nameBytes(name)).toBeLessThanOrEqual(LIBRARY_LIMITS.nameBytes);
 		expect(nameError(name, [])).toBeUndefined();
 	});
+
+	it("numbers a copy of a copy instead of adding another suffix", () => {
+		const bisque = entry("a", "Bisque");
+		const copy = entry("b", "Bisque copy");
+		const copy2 = entry("c", "Bisque copy 2");
+		const copy3 = entry("d", "Bisque copy 3");
+		expect(copyName("Bisque copy", [bisque, copy])).toBe("Bisque copy 2");
+		expect(copyName("Bisque copy 2", [bisque, copy, copy2])).toBe(
+			"Bisque copy 3"
+		);
+		expect(copyName("Bisque copy 2", [copy, copy2, copy3])).toBe(
+			"Bisque copy 4"
+		);
+	});
+
+	it("never suggests the source name, even before the library loads", () => {
+		expect(copyName("Bisque copy", [])).toBe("Bisque copy 2");
+		expect(copyName("Bisque copy 2", [])).toBe("Bisque copy");
+	});
+
+	it("keeps names that only look like copies", () => {
+		expect(copyName("copy", [])).toBe("copy copy");
+		expect(copyName("Bisque copycat", [])).toBe("Bisque copycat copy");
+		expect(copyName("Bisque copy 0", [])).toBe("Bisque copy 0 copy");
+	});
+
+	it("numbers copies of long multi-byte copies within the limit", () => {
+		const first = copyName("🔥".repeat(16), []);
+		const second = copyName(first, [entry("a", first)]);
+		expect(second.endsWith(" copy 2")).toBe(true);
+		expect(second).not.toContain("copy copy");
+		expect(nameBytes(second)).toBeLessThanOrEqual(LIBRARY_LIMITS.nameBytes);
+		expect(nameError(second, [entry("a", first)])).toBeUndefined();
+	});
 });
 
 test("stepError applies the firing limits to whole numbers", () => {

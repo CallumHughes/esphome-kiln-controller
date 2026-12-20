@@ -2,6 +2,7 @@ import { Activity, Flame, ListOrdered } from "lucide-react";
 import type { RouteObject } from "react-router";
 import { Link, Outlet, useLocation } from "react-router";
 import { buttonVariants } from "@/components/ui/button";
+import { useKilnState } from "@/lib/kiln-state";
 import { ScheduleDetail } from "./schedule-detail";
 import { touch } from "./schedule-dialogs";
 import { NewSchedule } from "./schedule-editor";
@@ -51,6 +52,10 @@ export function App() {
 	// Keep Status mounted for a pending Stop. Schedule pages install their
 	// own blocker, shared with the editor's unsaved changes prompt.
 	usePageBlocker();
+	// Poll on every page with the navigation, not only on Status, so a return
+	// to Status finds a live reading. It reads no result, so it never
+	// re-renders the shell. Like any poll, it pauses while the tab is hidden.
+	useKilnState();
 	return (
 		<>
 			<header className="border-b">

@@ -10,6 +10,7 @@ import {
 import { afterEach, expect, test, vi } from "vitest";
 import heating from "../../../packages/contract/fixtures/state/heating-ramp.json";
 import idle from "../../../packages/contract/fixtures/state/idle.json";
+import { kilnStateKey } from "./lib/kiln-state";
 import type { FakeKiln } from "./test-kiln";
 import { fakeKiln, renderApp } from "./test-kiln";
 
@@ -103,6 +104,30 @@ test("an acknowledged start leaves Stop available even if every subsequent poll 
 	expect(kiln.firing).toBeNull();
 });
 
+test("never shows the seconds-old idle reading from before a start as live", async () => {
+	const kiln = fakeKiln([bisque]);
+	await openStart();
+	await within(dialog()).findByText(PLAN);
+	const { promise, resolve } = Promise.withResolvers<void>();
+	kiln.beforeStart = () => {
+		const answer = kiln.fetch.getMockImplementation();
+		vi.stubGlobal("fetch", async (...request: Parameters<typeof fetch>) => {
+			if (String(request[0]) === "/kiln/state") {
+				await promise;
+			}
+			return answer?.(...request) as Promise<Response>;
+		});
+	};
+	fireEvent.click(dialogButton("Start firing"));
+	await screen.findByRole("heading", { name: "Status", level: 1 });
+	expect(screen.getByText("Reconnecting…")).toBeDefined();
+	expect(screen.queryByText("No schedule running")).toBeNull();
+	expect(screen.getByText("Firing status unknown")).toBeDefined();
+	resolve();
+	expect(await screen.findByText("Step 1 of 2")).toBeDefined();
+	expect(screen.getByText("Connected")).toBeDefined();
+});
+
 test("dismissing the dialog sends nothing", async () => {
 	const kiln = fakeKiln([bisque]);
 	await openStart();
@@ -135,6 +160,33 @@ test("waits for a fresh reading before offering to start", async () => {
 	await waitFor(() =>
 		expect(dialogButton("Start firing").disabled).toBe(false)
 	);
+});
+
+test("a poll started before opening the dialog cannot enable Start", async () => {
+	const kiln = fakeKiln([bisque]);
+	const { client } = renderApp("/schedules/1-1");
+	await screen.findByRole("heading", { name: "Bisque", level: 1 });
+	const earlier = Promise.withResolvers<typeof idle>();
+	const fresh = Promise.withResolvers<Response>();
+	// The editor currently sits outside the polling shell. Simulate another
+	// consumer already fetching the shared state when Start is pressed.
+	const poll = client.prefetchQuery({
+		queryKey: kilnStateKey,
+		queryFn: async () => ({ state: await earlier.promise, etag: null }),
+	});
+	const read = vi.fn(() => fresh.promise);
+	kiln.fetch.mockImplementationOnce(read);
+	fireEvent.click(screen.getByRole("button", { name: "Start firing" }));
+	await screen.findByRole("alertdialog");
+	earlier.resolve(idle);
+	await act(() => poll);
+	expect(read).toHaveBeenCalledOnce();
+	expect(dialogButton("Start firing").disabled).toBe(true);
+
+	fresh.resolve(Response.json(heating));
+	expect(
+		await within(dialog()).findByRole("button", { name: "Stop firing" })
+	).toBeDefined();
 });
 
 test("a running firing must be stopped, then the start confirmed separately", async () => {

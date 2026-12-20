@@ -351,12 +351,20 @@ function truncateBytes(text: string, bytes: number) {
 	return result.trimEnd();
 }
 
-/** "Bisque copy", then "Bisque copy 2" and so on, within the name limit. */
+const COPY_SUFFIX = / copy(?: [1-9]\d*)?$/u;
+
+/**
+ * "Bisque copy", then "Bisque copy 2" and so on, within the name limit.
+ * Copying a copy numbers it from the same base: "Bisque copy" gives
+ * "Bisque copy 2", not "Bisque copy copy".
+ */
 export function copyName(name: string, existing: readonly ScheduleSummary[]) {
-	const taken = new Set(existing.map((entry) => entry.name));
+	const base = name.replace(COPY_SUFFIX, "") || name;
+	// The source counts as taken even before the library has loaded.
+	const taken = new Set([name, ...existing.map((entry) => entry.name)]);
 	for (let number = 1; ; number += 1) {
 		const suffix = number === 1 ? " copy" : ` copy ${number}`;
-		const candidate = `${truncateBytes(name, LIBRARY_LIMITS.nameBytes - nameBytes(suffix))}${suffix}`;
+		const candidate = `${truncateBytes(base, LIBRARY_LIMITS.nameBytes - nameBytes(suffix))}${suffix}`;
 		if (!taken.has(candidate)) {
 			return candidate;
 		}

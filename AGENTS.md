@@ -25,7 +25,7 @@ Only the essentials are kept here.
 
 ## Always true
 
-- **This code controls a heater that reaches 1400 °C.** Changes to scheduling, ramp, hold or cancel behaviour need tests or a clear explanation, and a short test firing before release.
+- **This code controls a heater that reaches 1400 °C.** Changes to scheduling, ramp, hold or cancel behaviour need tests or a clear explanation, and a short test firing before release. Record tests on the real kiln, including that firing, in `docs/device-tests/` (copy `template.md`). Until it's logged, list the firing a merged change needs under "Owed before the next release" in that folder's `README.md`.
 - The JSON API is defined in `packages/contract`, and the UI takes its types from there. The firmware C++ is written by hand against it: change the contract and `firmware/components/kiln_api/json_contract.cpp` together. The firmware tests (`firmware/test/contract`) check it against the contract's fixtures and JSON Schema, so a change made on only one side fails CI.
 - **Browser support** follows Baseline Widely Available as of today. The UI may use features supported by all major browsers, including desktop browsers and Safari on iOS, for at least 30 months. Vite's default `build.target` handles syntax only. Check each browser API's Baseline status on MDN or [webstatus.dev](https://webstatus.dev/) before using it. Don't override `build.target`.
 - Matching pushes to `main` automatically deploy the UI to GitHub Pages, at the root and under `react/`. Keep both paths. The deployed JS runs on the kiln's own page. Only trigger a manual redeploy when asked.
