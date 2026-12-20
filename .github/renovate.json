@@ -1,0 +1,131 @@
+{
+	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
+	"extends": [
+		"config:recommended",
+		":dependencyDashboard",
+		"schedule:weekly",
+		"helpers:pinGitHubActionDigestsToSemver",
+		"security:minimumReleaseAgeNpm"
+	],
+	"labels": ["dependencies"],
+	"platformAutomerge": false,
+	"customManagers": [
+		{
+			"customType": "regex",
+			"description": "ESPHome, pinned in the uvx commands of firmware/package.json. firmware.yml greps the same string for its cache key.",
+			"managerFilePatterns": ["/^firmware/package\\.json$/"],
+			"matchStrings": ["esphome==(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+			"depNameTemplate": "esphome",
+			"datasourceTemplate": "pypi",
+			"versioningTemplate": "pep440"
+		}
+	],
+	"packageRules": [
+		{
+			"matchManagers": ["npm"],
+			"addLabels": ["javascript"]
+		},
+		{
+			"matchManagers": ["github-actions"],
+			"addLabels": ["github_actions"]
+		},
+		{
+			"description": "Batch non-major Action updates and digest pins. Majors get their own PRs.",
+			"matchManagers": ["github-actions"],
+			"matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+			"groupName": "GitHub Actions"
+		},
+		{
+			"description": "ESPHome builds the firmware that drives a 1400 °C heater. Never automerge.",
+			"matchDepNames": ["esphome"],
+			"addLabels": ["firmware"],
+			"automerge": false,
+			"prBodyNotes": [
+				"**Firmware toolchain update. Do not merge without these steps.**\n\n- Run `pnpm firmware:compile` and the firmware tests (`pnpm --filter firmware test`).\n- Check that the ArduinoJson pin in `firmware/test/CMakeLists.txt` still matches the version in this ESPHome release's `esphome/components/json/__init__.py`.\n- Before the next release, run a short supervised test firing and log it in `docs/device-tests/`. Until then, list it under \"Owed before the next release\" in `docs/device-tests/README.md`."
+			]
+		},
+		{
+			"description": "Node runtime: .nvmrc and engines.node together.",
+			"matchDepNames": ["node"],
+			"groupName": "Node.js",
+			"automerge": false
+		},
+		{
+			"description": "pnpm itself (packageManager).",
+			"matchDepNames": ["pnpm"],
+			"automerge": false
+		},
+		{
+			"matchPackageNames": ["@types/**"],
+			"matchUpdateTypes": ["minor", "patch"],
+			"groupName": "types"
+		},
+		{
+			"description": "Ultracite's presets track Biome versions, so keep them in one PR.",
+			"matchPackageNames": [
+				"@biomejs/biome",
+				"ultracite",
+				"husky",
+				"lint-staged"
+			],
+			"groupName": "lint and format tooling"
+		},
+		{
+			"matchPackageNames": [
+				"vitest",
+				"@vitest/**",
+				"@playwright/test",
+				"@axe-core/playwright",
+				"@testing-library/**",
+				"jsdom"
+			],
+			"groupName": "test tooling"
+		},
+		{
+			"description": "Shapes the bundle that deploys to GitHub Pages and runs on the kiln's page. Review, never automerge.",
+			"matchPackageNames": [
+				"vite",
+				"@vitejs/**",
+				"tailwindcss",
+				"@tailwindcss/**",
+				"tsdown",
+				"tsx",
+				"typescript",
+				"shadcn"
+			],
+			"groupName": "build tooling",
+			"automerge": false
+		},
+		{
+			"description": "Automerge low-risk dev tooling only: non-major types, lint/format and test tools, after every check passes.",
+			"matchPackageNames": [
+				"@types/**",
+				"!@types/react",
+				"!@types/react-dom",
+				"@biomejs/biome",
+				"ultracite",
+				"husky",
+				"lint-staged",
+				"vitest",
+				"@vitest/**",
+				"@playwright/test",
+				"@axe-core/playwright",
+				"@testing-library/**",
+				"jsdom"
+			],
+			"matchUpdateTypes": ["minor", "patch"],
+			"automerge": true
+		},
+		{
+			"description": "React runtime and its types together. Runtime UI code: review, never automerge.",
+			"matchPackageNames": [
+				"react",
+				"react-dom",
+				"@types/react",
+				"@types/react-dom"
+			],
+			"groupName": "React",
+			"automerge": false
+		}
+	]
+}

@@ -32,6 +32,12 @@ Only the essentials are kept here.
 - Don't read or print gitignored env files (`.env`, `.env.local`, `*.local`). They can hold device addresses and secrets.
 - Remaining work is tracked in GitHub issues on `CallumHughes/esphome-kiln-controller`.
 
+## Dependency updates
+
+- Renovate (the hosted Mend app) is configured in `.github/renovate.json`. It runs weekly and keeps a Dependency Dashboard issue. It covers npm and the `pnpm-workspace.yaml` catalog, GitHub Actions (pinned to commit digests), `.nvmrc`, `engines.node`, `packageManager`, and the `esphome==` pins in `firmware/package.json`, through a custom regex manager. Dependabot only sends security alerts.
+- Only non-major updates to `@types/*` (except React's), lint/format tooling and test tooling automerge, and only once every check passes. Nothing else automerges: ESPHome, Node, pnpm, Actions, UI runtime deps, build tooling and majors all need review.
+- Never automerge an ESPHome bump. Follow its PR notes: compile the firmware, run the firmware tests, check the ArduinoJson pin in `firmware/test/CMakeLists.txt`, and owe a test firing before release.
+
 ## Agent skills
 
 - `hono`, `ultracite`, `shadcn`, `vercel-react-best-practices` and `vercel-composition-patterns` are committed in `.agents/skills` and pinned in `skills-lock.json`. Add skills with `pnpm dlx skills add <source> -p -s <skill> -a universal claude-code`, and record them in `bts.jsonc`.
