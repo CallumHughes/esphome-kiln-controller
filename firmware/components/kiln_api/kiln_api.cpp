@@ -158,36 +158,39 @@ void KilnApi::end_firing_(const FiringEnd &end) {
     ESP_LOGE(TAG, "Couldn't invalidate firing %u. Retry cancel", (unsigned) end.id);
 }
 
-std::string KilnApi::get_state() {
-  auto firing = this->firing_store_.interrupted();
-  std::optional<RecoveryCheck> check;
-  std::optional<RecoveryView> recovery;
-  if (firing) {
-    check = check_recovery(*firing, this->now_(), this->kiln_->current_temperature, this->recovery_limits_);
-    recovery.emplace(RecoveryView{*firing, *check, this->reset_reason_});
-  }
-  // Apply the publication timeout only to the idle display and opening advisory.
-  const uint32_t remaining_ms = reading_.remaining_ms(esp_timer_get_time());
-  const float temperature = runner_.running() || firing ? kiln_->current_temperature
-                                                       : (remaining_ms ? reading_.temperature : NAN);
-  const bool recent = summary_ && summary_->recent(now_(), uptime_seconds());
-  return json::build_json([&](JsonObject root) {
-    write_state(root, {
-                          .id = this->runner_.running() ? this->firing_id_ : 0,
-                          .running = this->runner_.running(),
-                          .step = this->runner_.current_step(),
-                          .started_at = this->started_at_,
-                          .start_temperature = this->runner_.start_temperature(),
-                          .temperature = temperature,
-                          .target_temperature = this->kiln_->target_temperature,
-                          .schedule_name = this->schedule_name,
-                          .steps = this->runner_.steps(),
-                          .recovery = recovery ? &*recovery : nullptr,
-                          .last_firing = recent ? &*summary_ : nullptr,
-                          .ready_temperature = ready_temperature_,
-                          .heater_off = kiln_->mode == climate::CLIMATE_MODE_OFF,
-                          .reading_remaining_ms = remaining_ms,
-                      });
+json::SerializationBuffer<> KilnApi::get_state() {
+  // Read the interrupted firing in place: a copy would allocate its name and
+  // steps on every poll while it awaits review.
+  return this->firing_store_.read_interrupted([&](const InterruptedFiring *firing) {
+    std::optional<RecoveryCheck> check;
+    std::optional<RecoveryView> recovery;
+    if (firing) {
+      check = check_recovery(*firing, this->now_(), this->kiln_->current_temperature, this->recovery_limits_);
+      recovery.emplace(RecoveryView{*firing, *check, this->reset_reason_});
+    }
+    // Apply the publication timeout only to the idle display and opening advisory.
+    const uint32_t remaining_ms = reading_.remaining_ms(esp_timer_get_time());
+    const float temperature = runner_.running() || firing ? kiln_->current_temperature
+                                                         : (remaining_ms ? reading_.temperature : NAN);
+    const bool recent = summary_ && summary_->recent(now_(), uptime_seconds());
+    return json::build_json([&](JsonObject root) {
+      write_state(root, {
+                            .id = this->runner_.running() ? this->firing_id_ : 0,
+                            .running = this->runner_.running(),
+                            .step = this->runner_.current_step(),
+                            .started_at = this->started_at_,
+                            .start_temperature = this->runner_.start_temperature(),
+                            .temperature = temperature,
+                            .target_temperature = this->kiln_->target_temperature,
+                            .schedule_name = this->schedule_name,
+                            .steps = this->runner_.steps(),
+                            .recovery = recovery ? &*recovery : nullptr,
+                            .last_firing = recent ? &*summary_ : nullptr,
+                            .ready_temperature = ready_temperature_,
+                            .heater_off = kiln_->mode == climate::CLIMATE_MODE_OFF,
+                            .reading_remaining_ms = remaining_ms,
+                        });
+    });
   });
 }
 

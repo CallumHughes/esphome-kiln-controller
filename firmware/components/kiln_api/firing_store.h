@@ -113,6 +113,12 @@ class FiringStore {
 
   // The firing to offer for resuming, if any.
   std::optional<InterruptedFiring> interrupted() const;
+  // Call `read` with the firing to offer, or nullptr, under the store lock,
+  // without copying it. `read` must not call back into the store.
+  template<typename F> decltype(auto) read_interrupted(F &&read) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return read(interrupted_ ? &*interrupted_ : static_cast<const InterruptedFiring *>(nullptr));
+  }
   bool has_interrupted() const;
   bool has_pending_end() const;
   // The last firing that stopped, if its record survived.
