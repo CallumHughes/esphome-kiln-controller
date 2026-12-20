@@ -334,15 +334,17 @@ function Firing({
 }
 
 export function Status() {
-	const { data, dataUpdatedAt, isError, isFetchedAfterMount } = useKilnState();
+	const { data, dataUpdatedAt, isSuccess, isFetchedAfterMount } =
+		useKilnState();
 	const state = data?.state;
 	// Cached readings and errors from an earlier visit say nothing about the
 	// kiln now, so only a request made since this page mounted sets the status.
 	const confirmed = isFetchedAfterMount;
-	const disconnected = confirmed && isError;
+	// A retry without a reading goes back to pending until the kiln responds.
+	const disconnected = confirmed && !isSuccess;
 	// An old idle reading can predate an acknowledged start. Keep Stop
 	// available until a successful poll actually confirms the kiln is idle.
-	const firing = state?.running || (confirmed && !isError) ? state : undefined;
+	const firing = state?.running || (confirmed && isSuccess) ? state : undefined;
 	const [stopping, setStopping] = useState(false);
 	const openStop = useCallback(() => setStopping(true), []);
 	const closeStop = useCallback(() => setStopping(false), []);
@@ -359,7 +361,7 @@ export function Status() {
 	let connection: Connection = "connected";
 	if (!confirmed) {
 		connection = state ? "reconnecting" : "connecting";
-	} else if (isError) {
+	} else if (disconnected) {
 		connection = "disconnected";
 	}
 	return (

@@ -435,6 +435,35 @@ test("a fresh visit that can't reach the kiln offers Stop with a warning", async
 	expect(cancels(kiln)).toHaveLength(1);
 });
 
+test("Stop keeps its warning during a retry until the first reading succeeds", async () => {
+	const kiln = fakeKiln();
+	const retry = Promise.withResolvers<Response>();
+	kiln.fetch
+		.mockRejectedValueOnce(new Error("Offline"))
+		.mockReturnValueOnce(retry.promise);
+	const { client } = renderApp("/status");
+	await screen.findByText("Disconnected");
+
+	await act(async () => {
+		void client.refetchQueries();
+		// Flush Query's pending notification while the response is held.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+	expect(client.isFetching()).toBe(1);
+	expect(screen.getByText("Disconnected")).toBeDefined();
+	expect(screen.getByText(DISCONNECTED_NOTE)).toBeDefined();
+	expect(
+		screen.getByRole("button", {
+			name: "Stop firing",
+			description: DISCONNECTED_NOTE,
+		})
+	).toBeDefined();
+
+	await act(async () => retry.resolve(Response.json(idle)));
+	await screen.findByText("Connected");
+	expect(screen.queryByRole("button", { name: "Stop firing" })).toBeNull();
+});
+
 test("a running firing keeps Stop, with a warning, while disconnected", async () => {
 	const kiln = fakeKiln();
 	kiln.running = true;
