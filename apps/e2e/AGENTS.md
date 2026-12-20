@@ -1,6 +1,6 @@
 # apps/e2e: Playwright end-to-end tests (package `e2e`)
 
-Drives the **production** `apps/web` build (what the device loads) against the simulator. Root `pnpm e2e` builds `web` and runs the suite headless; `pnpm --filter e2e e2e:ui` opens Playwright's UI. First time locally: `pnpm --filter e2e exec playwright install chromium`.
+Drives the **production** UI builds (what the device loads) against the simulator. Root `pnpm e2e` builds `react-web` and runs the React suite headless (see "React" below). `pnpm e2e:svelte` builds `web` and runs the Svelte suite described first. `pnpm --filter e2e e2e:ui` opens Playwright's UI for the React suite. First time locally: `pnpm --filter e2e exec playwright install chromium`.
 
 ## How it's wired
 
@@ -20,9 +20,9 @@ These follow the `playwright-e2e-conventions` skill from `CallumHughes/drop-watc
 - No `waitForTimeout`. Status polls every 5 s, so give assertions that wait on kiln state a longer timeout.
 - Take error strings from `packages/contract` (`ERROR_REASONS`), not copies.
 
-## React migration
+## React
 
-`pnpm e2e:react` builds the React app and runs `tests/react` with
+`pnpm e2e` builds the React app and runs `tests/react` with
 `playwright.react.config.ts` on desktop and mobile Chromium. The preview uses
 port 4182. A second React preview on port 4183 proxies to a port nothing
 listens on, and only `tests/react/kiln-unreachable.spec.ts` runs there (project

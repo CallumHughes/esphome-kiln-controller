@@ -8,7 +8,7 @@ import {
 } from "./servers";
 import type { KilnOptions } from "./tests/fixtures";
 
-// `pnpm e2e` builds apps/web first; this only serves the existing dist/.
+// `pnpm e2e:svelte` builds apps/web first; this only serves the existing dist/.
 // Two previews of apps/web run at once on purpose, hence --bypass-lock.
 const preview = (port: number, kilnUrl: string, name: string) => ({
 	name,

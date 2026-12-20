@@ -1,7 +1,7 @@
 # apps/react-web
 
-React 19 + Vite SPA in development alongside Svelte. See [epic #34](https://github.com/CallumHughes/esphome-kiln-controller/issues/34).
-Svelte remains the deployed UI at the Pages root until cutover. Pages also publishes this build under `react/`, so a device can opt in by pointing `css_url` and `js_url` there. Pushes to `main` that touch `apps/react-web` now deploy.
+React 19 + Vite SPA: the deployed UI. See [epic #34](https://github.com/CallumHughes/esphome-kiln-controller/issues/34).
+Pages publishes this build at the site root, which devices load by default, and under `react/` for devices that opted in before the cutover. Pushes to `main` that touch `apps/react-web` deploy.
 
 - Use React Router's data router (`createHashRouter`, with `routes` exported from `src/app.tsx`) for `#/` (saved schedules), `#/new`, `#/schedules/:id` and `#/status`. A saved schedule's page is its edit form: there is no separate view or edit page, and renaming is editing the name (the list's menu keeps a Rename shortcut). Creating is at `#/new` because a saved schedule's id could be `new`. The data router is what lets the step editor use `useBlocker` to ask before leaving with unsaved edits. Tests render `routes` with `createMemoryRouter` (`src/test-kiln.tsx`). Use Tailwind v4 and shadcn/ui with the `@/` alias. Keep components in kebab-case files.
 - Use TanStack Query for device data and type-only imports from the shared contract. Poll while Status is mounted. Preserve readings, scroll and focus across polls. Keep the measured trace in memory only while viewing the firing. Leave temperature history to Home Assistant. Keep firing controls separate from schedule storage.
@@ -12,4 +12,4 @@ Svelte remains the deployed UI at the Pages root until cutover. Pages also publi
 - Accessibility (#49): make touch controls at least 44 px on phones (`touch` in `schedule-dialogs.tsx`, `size-11 sm:size-9` for icon buttons). When an action removes the control that had focus (create, duplicate, delete, start, stop), move focus to the next page's heading: `useArrival` in `src/lib/arrival.ts` passes this through router state. `tests/react/accessibility.spec.ts` in `apps/e2e` runs axe and checks targets and reflow at 320 px for every page and dialog. It skips colour contrast until the default shadcn theme is rebranded. Add new pages and dialogs to it.
 - ESPHome supplies `<esp-app>` and loads `index.js` and `index.css` by URL. Keep both at the output root, use relative asset paths, and avoid chunks, external fonts or other runtime assets.
 - Production API calls use the device origin. Development uses `/api/` and proxies to the simulator on port 3000 unless `KILN_DEVICE_URL` overrides it. Never read private env files.
-- Run `pnpm dev:react` from the root, or `pnpm dev:react-web` if the simulator is already running. Check with `pnpm check`, `pnpm --filter react-web check-types`, `pnpm --filter react-web test` and `pnpm e2e:react`.
+- Run `pnpm dev` from the root, or `pnpm dev:react-web` if the simulator is already running. Check with `pnpm check`, `pnpm --filter react-web check-types`, `pnpm --filter react-web test` and `pnpm e2e`.

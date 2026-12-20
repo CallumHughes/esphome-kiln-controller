@@ -4,7 +4,6 @@ on:
   push:
     branches: [ main ]
     paths:
-      - apps/web/**
       - apps/react-web/**
       - packages/**
       - pnpm-lock.yaml
@@ -12,7 +11,6 @@ on:
       - .github/workflows/pages.yml
   pull_request:
     paths:
-      - apps/web/**
       - apps/react-web/**
       - packages/**
       - pnpm-lock.yaml
@@ -41,15 +39,17 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter web --filter react-web build
-      # Svelte stays at the site root, which devices load by default. The React
-      # build is published under react/ so a device can opt in to try it.
+      - run: pnpm --filter react-web build
+      # Devices load the site root. react/ keeps serving the same build for
+      # devices that opted in to React before the cutover.
       - name: Assemble site
         run: |
-          cp -R apps/web/dist _site
+          cp -R apps/react-web/dist _site
           cp -R apps/react-web/dist _site/react
-          test -s _site/index.js && test -s _site/index.css
-          test -s _site/react/index.js && test -s _site/react/index.css
+          for dir in _site _site/react; do
+            test -s "$dir/index.js"
+            test -s "$dir/index.css"
+          done
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:

@@ -68,8 +68,8 @@ jobs:
         run: pnpm --filter e2e exec playwright install-deps chromium
       - name: E2E
         run: pnpm e2e
-      - name: React E2E
-        run: pnpm e2e:react
+      - name: Svelte E2E
+        run: pnpm e2e:svelte
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
         with:
