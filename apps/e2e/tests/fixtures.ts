@@ -64,7 +64,7 @@ function statusPage(page: Page) {
 }
 
 // The kiln's saved schedules, through the UI's own origin.
-function scheduleLibrary(request: APIRequestContext) {
+export function scheduleLibrary(request: APIRequestContext) {
 	return {
 		async clear() {
 			const response = await request.get("/kiln/schedules");

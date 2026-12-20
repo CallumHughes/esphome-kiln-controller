@@ -78,7 +78,8 @@ describe("schedule error fixtures", () => {
 		const reasons = new Set(
 			all.map(([, f]) => (f.response as { reason: string }).reason)
 		);
-		const { sensorNotReady, invalidBody, ...validation } = ERROR_REASONS;
+		const { sensorNotReady, scheduleRunning, invalidBody, ...validation } =
+			ERROR_REASONS;
 		expect([...reasons].sort()).toEqual(Object.values(validation).sort());
 	});
 

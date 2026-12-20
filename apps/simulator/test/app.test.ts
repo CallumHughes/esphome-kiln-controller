@@ -132,6 +132,45 @@ describe("POST /kiln/schedule", () => {
 		expect(await getState()).toEqual(before);
 	});
 
+	describe("while a schedule is running", () => {
+		const other = { name: "glaze", schedule: [[150, 1000, 10]] };
+
+		it("refuses a valid schedule with 409 and leaves the firing alone", async () => {
+			const { post, getState, kiln } = setup();
+			await post("/kiln/schedule", fixture("schedule-request/bisque.json"));
+			for (let i = 0; i < 10; i += 1) {
+				kiln.tick();
+			}
+			const before = await getState();
+			const res = await post("/kiln/schedule", other);
+			expect(res.status).toBe(409);
+			expect(ErrorResponse.parse(await res.json())).toEqual(
+				fixture("response/schedule-running.json")
+			);
+			expect(await getState()).toEqual(before);
+			expect(kiln.mode).toBe("HEAT");
+		});
+
+		it("gives an invalid schedule its validation reason first", async () => {
+			const { post } = setup();
+			await post("/kiln/schedule", fixture("schedule-request/bisque.json"));
+			const res = await post("/kiln/schedule", {
+				name: "bad",
+				schedule: [[0, 100, 0]],
+			});
+			expect(res.status).toBe(422);
+		});
+
+		it("accepts a schedule again once the firing is cancelled", async () => {
+			const { post, getState } = setup();
+			await post("/kiln/schedule", fixture("schedule-request/bisque.json"));
+			await post("/kiln/schedule/cancel");
+			const res = await post("/kiln/schedule", other);
+			expect(res.status).toBe(200);
+			expect((await getState()).schedule.name).toBe("glaze");
+		});
+	});
+
 	it("rejects every request while the sensor has no reading", async () => {
 		const { post } = setup({ temperature: Number.NaN });
 		const res = await post(

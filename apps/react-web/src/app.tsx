@@ -6,6 +6,7 @@ import { ScheduleDetail } from "./schedule-detail";
 import { NewSchedule } from "./schedule-editor";
 import { Schedules } from "./schedules";
 import { Status } from "./status";
+import { usePageBlocker } from "./unsaved-changes";
 
 const links = [
 	{ to: "/", label: "Schedules", icon: ListOrdered },
@@ -46,6 +47,9 @@ function Navigation() {
 }
 
 export function App() {
+	// Keep Status mounted for a pending Stop. Schedule pages install their
+	// own blocker, shared with the editor's unsaved changes prompt.
+	usePageBlocker();
 	return (
 		<>
 			<header className="border-b">

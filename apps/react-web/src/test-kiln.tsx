@@ -2,7 +2,10 @@ import type {
 	SavedSchedule,
 	ScheduleStep,
 } from "@esphome-kiln-controller/contract";
-import { LIBRARY_ERRORS } from "@esphome-kiln-controller/contract";
+import {
+	ERROR_REASONS,
+	LIBRARY_ERRORS,
+} from "@esphome-kiln-controller/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
@@ -21,13 +24,36 @@ export const error = (status: number, reason: string) =>
 	Response.json({ status: "error", reason }, { status });
 
 export interface FakeKiln {
+	/** Runs as POST /kiln/schedule arrives, before the kiln answers it. */
+	beforeStart?: () => void;
 	busy: boolean;
 	down: boolean;
 	entries: Map<string, SavedSchedule>;
 	fetch: Mock<typeof fetch>;
+	/** The firing started through POST /kiln/schedule. */
+	firing: { name: string; schedule: ScheduleStep[] } | null;
 	requests: string[];
+	/** A firing the fake started itself, with the heating-ramp fixture. */
 	running: boolean;
 	temperature: number | null;
+}
+
+// POST /kiln/schedule and /kiln/schedule/cancel, with the firmware's refusals.
+function firingRequest(kiln: FakeKiln, url: string, init?: RequestInit) {
+	if (url === "/kiln/schedule/cancel") {
+		kiln.running = false;
+		kiln.firing = null;
+		return Response.json({ status: "ok" });
+	}
+	kiln.beforeStart?.();
+	if (kiln.temperature === null) {
+		return error(409, ERROR_REASONS.sensorNotReady);
+	}
+	if (kiln.running || kiln.firing) {
+		return error(409, ERROR_REASONS.scheduleRunning);
+	}
+	kiln.firing = JSON.parse(String(init?.body));
+	return Response.json({ status: "ok" });
 }
 
 /** A kiln library in memory, with the API's revision and name rules. */
@@ -100,6 +126,7 @@ export function fakeKiln(
 	const kiln: FakeKiln = {
 		entries,
 		temperature: 20,
+		firing: null,
 		running: false,
 		busy: false,
 		down: false,
@@ -112,12 +139,22 @@ export function fakeKiln(
 				return Promise.reject(new TypeError("Failed to fetch"));
 			}
 			if (url === "/kiln/state") {
+				const { firing } = kiln;
 				return Promise.resolve(
 					Response.json({
-						...(kiln.running ? heating : idle),
+						...(kiln.running || firing ? heating : idle),
+						...(firing
+							? {
+									step: 0,
+									schedule: { name: firing.name, steps: firing.schedule },
+								}
+							: {}),
 						temperature: kiln.temperature,
 					})
 				);
+			}
+			if (url === "/kiln/schedule" || url === "/kiln/schedule/cancel") {
+				return Promise.resolve(firingRequest(kiln, url, init));
 			}
 			const { id, remove } = LIBRARY_PATH.exec(url)?.groups ?? {};
 			if (method === "GET") {

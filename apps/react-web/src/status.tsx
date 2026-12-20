@@ -1,9 +1,24 @@
 import type { KilnState } from "@esphome-kiln-controller/contract";
-import { Crosshair, Info, Layers, Thermometer, WifiOff } from "lucide-react";
+import {
+	Crosshair,
+	Info,
+	Layers,
+	Square,
+	Thermometer,
+	WifiOff,
+} from "lucide-react";
+import { useCallback, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { isPlannable, useKilnState } from "@/lib/kiln-state";
+import { Button } from "@/components/ui/button";
+import {
+	Card,
+	CardAction,
+	CardContent,
+	CardHeader,
+	CardTitle,
+} from "@/components/ui/card";
+import { firingIdentity, isPlannable, useKilnState } from "@/lib/kiln-state";
 import type { Sample } from "@/lib/measured-trace";
 import { useMeasuredTrace } from "@/lib/measured-trace";
 import {
@@ -11,6 +26,8 @@ import {
 	remainingSeconds,
 	schedulePlot,
 } from "@/lib/schedule-plot";
+import { StopFiringDialog } from "./firing-dialogs";
+import { touch } from "./schedule-dialogs";
 import { ScheduleProfile } from "./schedule-profile";
 
 function Temperature({
@@ -174,10 +191,12 @@ function FiringPlan({
 
 function Firing({
 	confirmed,
+	onStop,
 	state,
 	updatedAt,
 }: {
 	confirmed: boolean;
+	onStop: () => void;
 	state?: KilnState;
 	updatedAt: number;
 }) {
@@ -192,26 +211,37 @@ function Firing({
 						Firing schedule
 					</h2>
 				</CardTitle>
+				{state?.running ? (
+					<CardAction>
+						<Badge variant="secondary">
+							{finished ? "Finished" : `Step ${state.step + 1} of ${count}`}
+						</Badge>
+					</CardAction>
+				) : null}
 			</CardHeader>
 			<CardContent className="grid gap-4">
+				{!state || state.running ? (
+					<div className="flex flex-wrap items-center justify-between gap-3">
+						<h3 className="text-2xl font-semibold wrap-anywhere">
+							{state
+								? state.schedule.name || "Unnamed schedule"
+								: "Firing status unknown"}
+						</h3>
+						{/* Stays enabled while disconnected: a stale page must never block a stop. */}
+						<Button className={touch} onClick={onStop} variant="destructive">
+							<Square aria-hidden data-icon="inline-start" />
+							Stop firing
+						</Button>
+					</div>
+				) : (
+					<p className="text-xl font-semibold">No schedule running</p>
+				)}
 				{state?.running ? (
 					<>
-						<div className="flex flex-wrap items-center justify-between gap-3">
-							<h3 className="text-2xl font-semibold wrap-anywhere">
-								{state.schedule.name || "Unnamed schedule"}
-							</h3>
-							<Badge variant="secondary">
-								{finished ? "Finished" : `Step ${state.step + 1} of ${count}`}
-							</Badge>
-						</div>
 						{isPlannable(state) ? (
 							<FiringPlan
 								confirmed={confirmed}
-								key={JSON.stringify([
-									state.started_at,
-									state.start_temperature,
-									state.schedule.steps,
-								])}
+								key={firingIdentity(state)}
 								state={state}
 								updatedAt={updatedAt}
 							/>
@@ -237,11 +267,7 @@ function Firing({
 							))}
 						</ol>
 					</>
-				) : (
-					<p className="text-xl font-semibold">
-						{state ? "No schedule running" : "—"}
-					</p>
-				)}
+				) : null}
 			</CardContent>
 		</Card>
 	);
@@ -254,6 +280,12 @@ export function Status() {
 	// kiln now, so only a request made since this page mounted sets the status.
 	const confirmed = isFetchedAfterMount;
 	const disconnected = confirmed && isError;
+	// An old idle reading can predate an acknowledged start. Keep Stop
+	// available until a successful poll actually confirms the kiln is idle.
+	const firing = state?.running || (confirmed && !isError) ? state : undefined;
+	const [stopping, setStopping] = useState(false);
+	const openStop = useCallback(() => setStopping(true), []);
+	const closeStop = useCallback(() => setStopping(false), []);
 	let connection = "Connected";
 	if (!confirmed) {
 		connection = state ? "Reconnecting…" : "Connecting…";
@@ -296,7 +328,15 @@ export function Status() {
 					value={state?.running ? state.target_temperature : undefined}
 				/>
 			</div>
-			<Firing confirmed={confirmed} state={state} updatedAt={dataUpdatedAt} />
+			<Firing
+				confirmed={confirmed}
+				onStop={openStop}
+				state={firing}
+				updatedAt={dataUpdatedAt}
+			/>
+			{stopping ? (
+				<StopFiringDialog onClose={closeStop} state={firing} />
+			) : null}
 		</>
 	);
 }

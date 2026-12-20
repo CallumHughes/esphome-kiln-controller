@@ -444,6 +444,7 @@ TEST_CASE("every reason the firmware sends has a contract fixture") {
   }
   const std::string reasons[] = {
       SENSOR_NOT_READY_REASON,
+      SCHEDULE_RUNNING_REASON,
       INVALID_BODY_REASON,
       MISSING_KEY_REASON,
       NAME_REASON,
@@ -464,6 +465,7 @@ TEST_CASE("the response bodies match the response fixtures") {
   const std::pair<const char *, std::string> bodies[] = {
       {"ok.json", OK_RESPONSE},
       {"sensor-not-ready.json", error_response(SENSOR_NOT_READY_REASON)},
+      {"schedule-running.json", error_response(SCHEDULE_RUNNING_REASON)},
       {"invalid-body.json", error_response(INVALID_BODY_REASON)},
   };
   std::vector<fs::path> expected;

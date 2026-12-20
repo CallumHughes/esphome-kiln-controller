@@ -19,6 +19,7 @@ namespace kiln_api {
 // `reason` strings sent with {status: "error"}. Keep them, and the ones in
 // schedule_runner.cpp, in step with ERROR_REASONS in packages/contract.
 extern const char *const SENSOR_NOT_READY_REASON;
+extern const char *const SCHEDULE_RUNNING_REASON;
 extern const char *const INVALID_BODY_REASON;
 extern const char *const MISSING_KEY_REASON;
 extern const char *const NAME_REASON;

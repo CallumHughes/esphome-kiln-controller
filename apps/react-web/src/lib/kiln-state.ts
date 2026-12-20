@@ -8,6 +8,18 @@ interface Reading {
 	state: KilnState;
 }
 
+// The API has no separate firing id. These fields stay fixed as it progresses.
+export function firingIdentity(state: KilnState) {
+	return state.running
+		? JSON.stringify([
+				state.started_at,
+				state.start_temperature,
+				state.schedule.name,
+				state.schedule.steps,
+			])
+		: "idle";
+}
+
 function isNumber(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value);
 }

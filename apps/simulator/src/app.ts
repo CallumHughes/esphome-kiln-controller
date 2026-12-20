@@ -174,6 +174,10 @@ export function createApp(
 		if (reason !== undefined) {
 			return json(c, errorResponse(reason), 422);
 		}
+		// Never replace a running firing: the client must cancel it first.
+		if (kiln.runner.running) {
+			return json(c, errorResponse(ERROR_REASONS.scheduleRunning), 409);
+		}
 		const request = ScheduleRequest.parse(parsed);
 		kiln.startSchedule(request.name, request.schedule);
 		return json(c, OK_RESPONSE, 200);

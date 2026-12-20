@@ -107,7 +107,16 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
       return;
     }
 
-    // request is valid: replace any current progress with the new schedule
+    // never replace a running firing: the client must cancel it first (#29).
+    // Checked after validation, so an invalid schedule still gets its reason.
+    if (this->runner_.running()) {
+      AsyncWebServerResponse *err =
+          request->beginResponse(409, "application/json", error_response(SCHEDULE_RUNNING_REASON));
+      request->send(err);
+      return;
+    }
+
+    // request is valid and the kiln is idle: start the new schedule
     this->reset_progress();
     // set the target temperature to the current temperature for the update loop to start at the right temp
     kiln_->target_temperature = kiln_->current_temperature;
