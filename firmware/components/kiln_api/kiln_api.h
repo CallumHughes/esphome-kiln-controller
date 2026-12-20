@@ -1,6 +1,9 @@
 #pragma once
 
 #include <mutex>
+// KILN_API_MEASURE_STATE comes from here: every file that includes this one
+// must see the same members
+#include "esphome/core/defines.h"
 #include "esphome/core/component.h"
 #include "esphome/core/automation.h"
 #include "esphome/components/json/json_util.h"
@@ -138,6 +141,26 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   climate::ClimateMode pending_mode_ = climate::CLIMATE_MODE_OFF;
   // countdown in update() cycles before applying pending mode change — gives HTTP response time to flush
   int pending_mode_countdown_ = 0;
+
+#ifdef KILN_API_MEASURE_STATE
+  // Device measurement of GET /kiln/state (#104), compiled in only with
+  // `measure_state_requests: true`. Times are in microseconds.
+  struct StateRequestStats {
+    uint32_t requests = 0;
+    int64_t build_total = 0;
+    int64_t build_max = 0;
+    int64_t send_total = 0;
+    int64_t send_max = 0;
+    size_t body_max = 0;
+    // lowest free heap seen while a state body was allocated
+    size_t free_min = SIZE_MAX;
+    int64_t window_start = 0;
+  };
+  std::mutex state_stats_mutex_;
+  StateRequestStats state_stats_;
+  // add one request, and log and reset the window once it spans 60 s
+  void record_state_request_(int64_t build_us, int64_t send_us, size_t body_size, size_t free_heap);
+#endif
 };
 
 class RequestHandler : public Trigger<AsyncWebServerRequest &, AsyncResponseStream &> {
