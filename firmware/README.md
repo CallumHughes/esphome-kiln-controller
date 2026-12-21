@@ -122,7 +122,7 @@ record format starts with its format byte and ends with a CRC-32 of the rest.
 A slot with no valid copy, a read error, or a CRC-valid record in an unknown
 format disables the library to avoid overwriting it. The component never erases the partition.
 A factory reset, flash erase or ESPHome's own NVS recovery may erase schedules.
-Firing progress has its own namespace (see [Firing recovery](#firing-recovery)).
+Firing progress and the [firing trace](#firing-trace) have their own namespaces.
 
 The simulator saves `schedules.db.json` in its working directory via a temporary
 file and rename. Run a single simulator per working directory. Browser tests
@@ -157,8 +157,8 @@ precedence, and discarding one leaves no summary.
 **Peak temperature** (`peak_temperature`) is the highest measured temperature
 the controller samples at the start, during its one-second control loop or
 when the firing ends. It can differ from the schedule's highest target and
-can miss brief peaks between samples. For a longer-term history of sensor
-readings, we recommend recording the kiln's temperature in Home Assistant.
+can miss brief peaks between samples. The measured temperature through the
+firing and its cooling is in the [firing trace](#firing-trace).
 
 The controller measures those 24 hours using uptime. A timestamp of 0
 means NTP was unavailable at that point and the UI shows “Unknown”.
@@ -195,6 +195,80 @@ is **50 °C**. This advisory uses the thermocouple reading and climate mode.
 It cannot verify that the ware has cooled throughout or that power is
 isolated. Follow the kiln manufacturer's instructions. The advisory
 never changes heater control.
+
+## Firing trace
+
+The controller records the measured temperature of a firing and of the cooling
+after it. It keeps one firing: the next start clears it. The recorder only
+watches. It runs after the control work, and no failure of it can change,
+delay or end a firing.
+
+### API
+
+`GET /kiln/firing?since=<n>` returns the running firing, else the interrupted
+one, else `last_firing` for the 24 hours `/kiln/state` reports it:
+
+| Field | |
+| --- | --- |
+| `id`, `schedule`, `started_at`, `start_temperature` | As in `/kiln/state` |
+| `interval_s` | Seconds between `samples`: 60, doubled each time the trace fills |
+| `samples` | °C to 0.1, up to 1,800. `samples[i]` was taken `i × interval_s` after the start. `null` means no fresh reading, or the power was off. |
+| `cooling` | `null` until the firing ends, then `{started_after_s, interval_s, samples}`: seconds from start to end, 120, and up to 720 samples |
+
+`since` leaves out that many samples, counted through `samples` and then
+`cooling.samples`, so a client can fetch only what's new. If `interval_s`
+differs from the client's copy, the trace was thinned: read it again without
+`since`. Responses are sent with `Cache-Control: no-store`.
+
+| Status | When |
+| --- | --- |
+| 404 `no firing recorded` | There is no firing to serve |
+| 422 `since must be a whole number` | `since` isn't plain decimal digits |
+| 500, plain text | Not enough free heap for the body. The firing is unaffected. |
+
+The body needs up to about 20 KB, plus the schedule, for a full trace. It's one
+allocation, refused if it would leave under 32 KB of heap free.
+
+### Sampling
+
+- **Firing:** every 60 s from the start. After 30 hours the 1,800 samples are
+  full, so every second one is dropped and the interval doubles.
+- **Cooling:** every 120 s from the end, however the firing ended. It stops
+  after the first sample at or below `ready_temperature`, after 24 hours, or at
+  a new start.
+
+A reading over 30 seconds old is recorded as `null`, although the PID may still
+hold it.
+
+### Storage
+
+Samples are held in about 5 KB of fixed RAM and written in chunks to the
+`kiln_trace` NVS namespace: 15 firing samples (15 minutes at first) or 6
+cooling samples (12 minutes) at a time. Each chunk is one record, at most 50
+bytes, framed like the library's, and is never rewritten. There are 240
+slots for the firing, about 5 days, and 120 for the cooling. Past that, the rest
+is kept in RAM only.
+
+All flash work happens after the control work in the 1 s loop, at most one
+write or one erase per loop. Writes aren't read back. A new start doesn't erase
+the old trace at once: its chunks are ignored by id and erased one per second.
+Like the library, the trace never takes the last 16 KiB of NVS, so it can't
+crowd out the firing records.
+
+A full trace holds 360 chunks of about four NVS entries, or 10% of the
+example's partition. A 24 h firing and its cooling write about 200 chunks, a
+fifth of what the firing's checkpoints write.
+
+After a reboot the trace is rebuilt from flash. Up to 14 firing samples and 5
+cooling samples that weren't written yet are lost. A resumed firing carries on
+where the clock says it is, with `null` for the time the power was off. Cooling
+carries on once the clock syncs, if the firing's end was timed.
+
+| Failure | Effect |
+| --- | --- |
+| A chunk can't be written, or is damaged | Its samples read as `null` after a reboot. It isn't retried. |
+| The firing's snapshot couldn't be saved | Its trace is kept in RAM only, since a later firing may reuse its id |
+| A slot can't be read at boot, or is from newer firmware | Traces are kept in RAM until the next boot, and nothing in the namespace is changed |
 
 ## Firing recovery
 
