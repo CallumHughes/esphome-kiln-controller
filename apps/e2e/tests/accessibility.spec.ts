@@ -46,6 +46,13 @@ async function save(request: APIRequestContext, name: string) {
 	return SavedSchedule.parse(await response.json()).id;
 }
 
+/** Opens the firing markers' details, with the cone table and sources. */
+async function openMarkerDetails(page: Page) {
+	await page.getByText("About the firing markers").click();
+	await expect(page.getByRole("table")).toBeVisible();
+	await expect(page.getByRole("link", { name: "(PDF)" })).toBeVisible();
+}
+
 // Dialogs and menus zoom in, which shrinks what they measure until it ends.
 function settled(page: Page) {
 	return page.waitForFunction(() =>
@@ -59,17 +66,24 @@ function settled(page: Page) {
 function smallTargets(page: Page, minimum: number) {
 	return page.evaluate((size) => {
 		const controls = document.querySelectorAll<HTMLElement>(
-			"a[href], button, input, textarea, [role=slider], [role=menuitem]"
+			"a[href], button, input, summary, textarea, [role=slider], [role=menuitem]"
 		);
 		return [...controls].flatMap((control) => {
-			const { width, height } = control.getBoundingClientRect();
+			// Clicking a checkbox's label ticks it, so the label is its target.
+			const label =
+				control instanceof HTMLInputElement && control.type === "checkbox"
+					? control.closest("label")
+					: null;
+			const { width, height } = (label ?? control).getBoundingClientRect();
 			const hidden = width <= 1 || height <= 1;
 			const disabled = control.matches(":disabled, [aria-disabled=true]");
 			if (hidden || disabled || (width >= size && height >= size)) {
 				return [];
 			}
 			const name =
-				control.getAttribute("aria-label") ?? control.textContent ?? "";
+				control.getAttribute("aria-label") ??
+				(label ?? control).textContent ??
+				"";
 			return [`${name.trim()} ${Math.round(width)}x${Math.round(height)}`];
 		});
 	}, minimum);
@@ -208,6 +222,16 @@ for (const colorScheme of ["light", "dark"] as const) {
 			).toBeVisible();
 			await expectAccessible(page, isMobile);
 
+			await openMarkerDetails(page);
+			await expectAccessible(page, isMobile);
+			// Editing on keeps them open, and the chart follows the new peak.
+			await page.getByLabel("Step 3 Target (°C)").fill("1222");
+			await expect(page.getByText("Cone 6 · 1222 °C")).toBeVisible();
+			await expect(page.getByRole("table")).toBeVisible();
+			await page.getByLabel("Show firing markers").uncheck();
+			await expect(page.getByText("Cone 6 · 1222 °C")).toBeHidden();
+			await expect(page.getByRole("table")).toBeVisible();
+
 			await page.getByRole("link", { name: "All schedules" }).click();
 			await expect(
 				page.getByRole("heading", { name: "Discard unsaved changes?" })
@@ -268,6 +292,8 @@ for (const colorScheme of ["light", "dark"] as const) {
 			await expect(
 				page.getByRole("slider", { name: "Schedule endpoints" })
 			).toBeVisible();
+			await expectAccessible(page, isMobile);
+			await openMarkerDetails(page);
 			await expectAccessible(page, isMobile);
 		});
 
