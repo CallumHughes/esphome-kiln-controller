@@ -122,7 +122,7 @@ record format starts with its format byte and ends with a CRC-32 of the rest.
 A slot with no valid copy, a read error, or a CRC-valid record in an unknown
 format disables the library to avoid overwriting it. The component never erases the partition.
 A factory reset, flash erase or ESPHome's own NVS recovery may erase schedules.
-Firing progress has its own namespace (see [Firing recovery](#firing-recovery)).
+Firing progress and the [firing trace](#firing-trace) have their own namespaces.
 
 The simulator saves `schedules.db.json` in its working directory via a temporary
 file and rename. Run a single simulator per working directory. Browser tests
@@ -157,8 +157,8 @@ precedence, and discarding one leaves no summary.
 **Peak temperature** (`peak_temperature`) is the highest measured temperature
 the controller samples at the start, during its one-second control loop or
 when the firing ends. It can differ from the schedule's highest target and
-can miss brief peaks between samples. For a longer-term history of sensor
-readings, we recommend recording the kiln's temperature in Home Assistant.
+can miss brief peaks between samples. The measured temperature through the
+firing and its cooling is in the [firing trace](#firing-trace).
 
 The controller measures those 24 hours using uptime. A timestamp of 0
 means NTP was unavailable at that point and the UI shows “Unknown”.
@@ -195,6 +195,130 @@ is **50 °C**. This advisory uses the thermocouple reading and climate mode.
 It cannot verify that the ware has cooled throughout or that power is
 isolated. Follow the kiln manufacturer's instructions. The advisory
 never changes heater control.
+
+## Firing trace
+
+The controller records the measured temperature of a firing and of the cooling
+after it. It keeps one firing: the next start clears it. The recorder only
+watches. It runs after the control work, and no failure of it can change,
+delay or end a firing.
+
+### API
+
+`GET /kiln/firing?since=<n>` returns the running firing, else the interrupted
+one, else `last_firing` for the 24 hours `/kiln/state` reports it:
+
+| Field | |
+| --- | --- |
+| `id`, `schedule`, `started_at`, `start_temperature` | As in `/kiln/state` |
+| `interval_s` | Seconds between `samples`: 60, doubled each time the trace fills |
+| `samples` | °C to 0.1, up to 1,800. `samples[i]` was taken `i × interval_s` after the start. `null` means no fresh reading, or the power was off. |
+| `cooling` | `null` until the firing ends, then `{started_after_s, interval_s, samples}`: seconds from start to end, 120, and up to 720 samples |
+| `more` | Whether samples remain after this page |
+
+`since` leaves out that many samples, counted through `samples` and then
+`cooling.samples`, so a client can fetch only what's new. A reply is one page of
+at most 480 samples, counted across both. While `more` is `true`, ask again with
+`since` plus the number of samples received. Use that number, not 480, as a page
+can be shorter. If `interval_s` differs from the client's copy or the previous
+page's, the trace was thinned: start again from 0. Responses are sent with
+`Cache-Control: no-store`.
+
+| Status | When |
+| --- | --- |
+| 404 `no firing recorded` | There is no firing to serve |
+| 422 `since must be a whole number` | `since` isn't plain decimal digits |
+| 500, plain text | Not enough free heap for the body, or a schedule too long to leave room for 60 samples (below). The firing is unaffected. |
+
+**Why pages.** The HTTP server runs every request on one task. A reply bigger
+than the socket's 5,760-byte send buffer holds that task while a client has
+stalled, and a stop sent from any client waits behind it. So a page's body is
+kept to 5,504 bytes (`FIRING_BODY_BUDGET`), leaving 256 for the headers, which
+take 151. Any library schedule fits with 480 samples. A longer schedule posted
+straight to `/kiln/schedule` gets fewer samples a page.
+
+A page with `more` true has at least 60 samples, so a whole record takes at most
+42 pages. If a schedule leaves no room for 60, every request is refused with a
+500 and the UI falls back to its live line. That takes a request near its 4 KB
+limit whose text grows when written back, such as steps sent as `1e3` or a name
+of control characters. `/kiln/state` has no such check: it repeats the whole
+schedule, however long.
+
+The body is one allocation, refused if it would leave under 32 KB of heap free.
+
+### Sampling
+
+- **Firing:** every 60 s from the start. After 30 hours the 1,800 samples are
+  full, so every second one is dropped and the interval doubles.
+- **Cooling:** every 120 s from the end, however the firing ended. It stops
+  after the first sample at or below `ready_temperature`, after 24 hours, or at
+  a new start.
+
+A reading over 30 seconds old is recorded as `null`, although the PID may still
+hold it.
+
+### Storage
+
+Samples are held in about 5 KB of fixed RAM and written in chunks to the
+`kiln_trace` NVS namespace: 15 firing samples (15 minutes at first) or 6
+cooling samples (12 minutes) at a time. The cooling's first sample is written
+alone, straight after the end, as its chunk may be the only one that holds when
+the firing ended. Each chunk is one record, at most 55 bytes, framed like the
+library's, and is never rewritten. There are 240 slots for the firing, about 5
+days, and 121 for the cooling, which is all 24 hours. Past that, the rest is
+kept in RAM only.
+
+A chunk holds its firing's id and the CRC of the firing's snapshot record. The
+id alone isn't enough: if a firing's records are lost, the next one can be given
+its id. The trace in RAM is matched the same way before it's served, resumed or
+discarded. If the controller holds another firing's trace, the firing asked for
+reads as empty, and one that's resumed records from there on. Two firings with
+the same id, schedule and start temperature, both started without a synced
+clock, still can't be told apart.
+
+All flash work happens after the control work in the 1 s loop, at most one
+write or one erase per loop. Writes aren't read back. A new start doesn't erase
+the old trace at once: its chunks are ignored and erased one per second.
+Like the library, the trace never takes the last 16 KiB of NVS, so it can't
+crowd out the firing records.
+
+A stop request can wait for the operation in progress, as both hold the control
+mutex. Moving the flash work outside it wouldn't turn the heater off sooner:
+`update()` does that, on the same task that does the write.
+
+A full trace holds 361 chunks of about four NVS entries, or 10% of the
+example's partition. A 24 h firing and 24 h of cooling write about 217 chunks,
+against at least 1,440 checkpoints: about a seventh as many writes.
+
+After a reboot the trace is rebuilt from flash. Up to 14 firing samples and 5
+cooling samples that weren't written yet are lost. A resumed firing carries on
+where the clock says it is, with `null` for the time the power was off. Cooling
+carries on once the clock syncs, if the firing's end was timed.
+
+If a firing's end couldn't be saved, it can be resumed and end again, with
+chunks from the first end still in flash. So each chunk holds how many times the
+firing had been resumed, and the firing's checkpoints say what that count was
+when it really ended. After a reboot:
+
+- Firing samples are kept whichever run took them.
+- The time of the end, and any cooling, is only believed from a chunk with the
+  final count.
+- If no such chunk was written, or the count can't be read, the end is taken
+  from the clock: the saved end less the start, but never before the last sample
+  kept. That can be wrong if the clock was changed during the firing.
+- If the start or the end wasn't timed either, there is no cooling. This needs a
+  cut in the second or two after the end, or failed writes.
+
+If the count can't be read, the cooling written before the reboot is lost, and
+what follows is kept in RAM only. The count can't repeat within a firing: a
+resume saves the new one in both checkpoints before any heat, and `max_resumes`
+stops it at 255 or below.
+
+| Failure | Effect |
+| --- | --- |
+| A chunk can't be written, or is damaged | Its samples read as `null` after a reboot. It isn't retried. Failed writes and erases are logged at most once a minute, with a count of those left out. |
+| The firing's snapshot couldn't be saved | Its trace is kept in RAM only, since a later firing may reuse its id |
+| A slot can't be read at boot, or is from newer firmware | Traces are kept in RAM until the next boot, and nothing in the namespace is changed |
 
 ## Firing recovery
 

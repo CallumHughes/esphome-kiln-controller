@@ -66,6 +66,31 @@ logged firing records its firmware commit, so this is still owed:
   is available as soon as the kiln acknowledges the resume. Repeat the
   short firing and use Stop after resuming to verify the heater turns off.
 
+- **Firing trace**
+  ([#105](https://github.com/CallumHughes/esphome-kiln-controller/issues/105)),
+  on a build with `measure_state_requests: true`. The recorder adds flash work
+  to the 1 s loop and holds the control lock while it formats a body.
+  - Run a short supervised firing of at least 20 minutes, so a chunk is
+    written. Cut the power and resume it, let it finish, then reboot during the
+    cooling. Check that `GET /kiln/firing` follows the readings, has `null`
+    for the outage, and carries on cooling once the clock syncs.
+  - Press Stop during a firing, including while the trace is being fetched.
+    Check that the heater turns off as quickly as before.
+  - With a stalled client: once the trace is over 8 hours long, so a page is
+    full, load it page after page from one client and drop that client's Wi-Fi
+    mid-request. At once, send Stop from another client. It should be
+    acknowledged and the heater turned off as promptly as with no stalled
+    client, not seconds later. Repeat a few times, as the drop has to land
+    during a reply, and record each time.
+  - Repeat the procedure of the
+    [`/kiln/state` log](2026-12-20-state-heap-latency.md) (40-step schedule,
+    1 then 3 clients) and compare the `State:` lines with it.
+  - Record the `Firing:` lines (build, send, body size, free heap, largest
+    block) for full pages, the `Trace:` flash operation times
+    and any "took a long time" warnings.
+  - Record the `Trace: loaded in` time printed when a log client connects,
+    after a boot with a stored trace.
+
 Add an item whenever a merged change needs a firing. Remove it once a log
 covers it, and list that log below.
 

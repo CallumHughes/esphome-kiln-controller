@@ -148,6 +148,15 @@ test("the limits are inclusive", () => {
 	).toEqual(["repeated_resets"]);
 });
 
+test("the resume count can't wrap", () => {
+	expect(
+		checkRecovery(firing({ resumes: 255 }), SAVED_AT, 1000, {
+			...limits,
+			maxResumes: 255,
+		}).reasons
+	).toEqual(["repeated_resets"]);
+});
+
 test("max_resumes 0 never allows a resume", () => {
 	expect(
 		checkRecovery(firing(), SAVED_AT, 1000, { ...limits, maxResumes: 0 })

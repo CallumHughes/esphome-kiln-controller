@@ -6,6 +6,7 @@
 //   goes out as 500. So the firmware's 405s arrive as 500. /kiln/state sends
 //   no ETag and never 304.
 // - web_server_base adds `Access-Control-Allow-Origin: *` to every response.
+import type { FiringRecord } from "@esphome-kiln-controller/contract";
 import {
 	ERROR_REASONS,
 	LIBRARY_ERRORS,
@@ -21,11 +22,29 @@ import { ScheduleLibrary } from "./library";
 
 // largest schedule request body accepted, in bytes (exclusive)
 const MAX_BODY_SIZE = 4096;
+const WHOLE_NUMBER = /^[0-9]+$/u;
 
 // The firmware writes these bodies as literal strings (json_contract.cpp).
 const OK_RESPONSE = '{"status": "ok"}';
 const errorResponse = (reason: string) =>
 	`{"status": "error", "reason": "${reason}"}`;
+
+// Mirror fit_firing_page() in json_contract.cpp. Reserve the headers and
+// fixed fields, then allow eight bytes per sample even on the last page.
+function fitFiringPage(record: FiringRecord) {
+	const scheduleBytes = Buffer.byteLength(JSON.stringify(record.schedule));
+	const limit = Math.floor((5760 - 256 - 280 - scheduleBytes) / 8);
+	if (limit < 60) {
+		return false;
+	}
+	const { samples, cooling } = record;
+	if (samples.length + (cooling?.samples.length ?? 0) > limit) {
+		record.more = true;
+		samples.splice(limit);
+		cooling?.samples.splice(limit - samples.length);
+	}
+	return true;
+}
 
 function methodNotAllowed(c: Context) {
 	// 405 in kiln_api_http.cpp, which web_server_idf can't send
@@ -37,6 +56,15 @@ function corsPreflight(c: Context) {
 	c.header("Access-Control-Allow-Headers", "*");
 	c.header("Access-Control-Max-Age", "86400");
 	return c.body(null, 204);
+}
+
+// `since` as ESPHome reads it: a key without "=" isn't there at all, though
+// `since=` is there and empty.
+function sinceParam(url: string): string | null {
+	const start = url.indexOf("?");
+	const query = start < 0 ? "" : url.slice(start + 1);
+	const pair = query.split("&").find((p) => p.startsWith("since="));
+	return new URLSearchParams(pair).get("since");
 }
 
 const json = (c: Context, body: string, status: 200 | 400 | 404 | 409 | 422) =>
@@ -71,6 +99,25 @@ export function createApp(
 			return methodNotAllowed(c);
 		}
 		return json(c, JSON.stringify(kiln.state()), 200);
+	});
+
+	app.all("/kiln/firing", (c) => {
+		if (c.req.method !== "GET") {
+			return methodNotAllowed(c);
+		}
+		c.header("Cache-Control", "no-store");
+		// plain decimal digits only: "", "-1", "1.0" and "1e3" are refused
+		const since = sinceParam(c.req.url) ?? "0";
+		if (!WHOLE_NUMBER.test(since)) {
+			return json(c, errorResponse(ERROR_REASONS.firingSince), 422);
+		}
+		const record = kiln.firingRecord(Number(since));
+		if (!record) {
+			return json(c, errorResponse(ERROR_REASONS.firingNone), 404);
+		}
+		return fitFiringPage(record)
+			? json(c, JSON.stringify(record), 200)
+			: c.text("Schedule too long", 500);
 	});
 
 	// Same order as the firmware's library_request: busy, then storage, then
@@ -238,7 +285,7 @@ export function createApp(
 
 	app.get("/", (c) =>
 		c.text(
-			"Kiln simulator. The API is under /kiln/ (state, schedules, schedule, schedule/cancel, recovery/resume). POST /sim/power-cut {outage_seconds, reset_reason} simulates a power cut."
+			"Kiln simulator. The API is under /kiln/ (state, firing, schedules, schedule, schedule/cancel, recovery/resume). POST /sim/power-cut {outage_seconds, reset_reason} simulates a power cut."
 		)
 	);
 

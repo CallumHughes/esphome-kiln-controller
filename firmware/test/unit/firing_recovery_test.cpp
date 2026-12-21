@@ -121,6 +121,14 @@ TEST_CASE("the limits are inclusive") {
   CHECK(reasons(check_recovery(interrupted, SAVED_AT, 1000.0f, limits)) == Reasons{REPEATED_RESETS});
 }
 
+TEST_CASE("the resume count can't wrap") {
+  auto interrupted = firing();
+  RecoveryLimits limits;
+  limits.max_resumes = UINT8_MAX;
+  interrupted.progress->resumes = UINT8_MAX;
+  CHECK(reasons(check_recovery(interrupted, SAVED_AT, 1000.0f, limits)) == Reasons{REPEATED_RESETS});
+}
+
 TEST_CASE("max_resumes 0 never allows a resume") {
   RecoveryLimits limits;
   limits.max_resumes = 0;

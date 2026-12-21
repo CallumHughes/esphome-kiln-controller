@@ -1,7 +1,9 @@
 #include "json_contract.h"
 
+#include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <utility>
 
@@ -21,6 +23,9 @@ const char *const RECOVERY_ID_REASON = "id must be the interrupted firing's id";
 const char *const RECOVERY_NONE_REASON = "no interrupted firing";
 const char *const RECOVERY_CHANGED_REASON = "interrupted firing has changed";
 const char *const RECOVERY_UNAVAILABLE_REASON = "recovery not available";
+
+const char *const FIRING_NONE_REASON = "no firing recorded";
+const char *const FIRING_SINCE_REASON = "since must be a whole number";
 
 const char *const OK_RESPONSE = "{\"status\": \"ok\"}";
 
@@ -115,6 +120,171 @@ void write_state(JsonObject root, const KilnStateView &state) {
   JsonArray reasons = recovery["reasons"].to<JsonArray>();
   for (const char *reason : check.reasons)
     reasons.add(reason);
+}
+
+namespace {
+
+// JSON text into a fixed buffer. Written by hand rather than with ArduinoJson:
+// a document of 480 samples would allocate several times the body.
+class JsonText {
+ public:
+  JsonText(char *out, size_t capacity) : out_(out), left_(capacity) {}
+  // only measures
+  JsonText() : JsonText(nullptr, SIZE_MAX) {}
+
+  void raw(std::string_view text) {
+    if (text.size() > left_)
+      full_ = true;
+    if (full_)
+      return;
+    if (out_) {
+      std::memcpy(out_, text.data(), text.size());
+      out_ += text.size();
+    }
+    left_ -= text.size();
+    size_ += text.size();
+  }
+
+  void number(int64_t value) {
+    char digits[20];
+    const auto end = std::to_chars(digits, digits + sizeof(digits), value).ptr;
+    raw({digits, size_t(end - digits)});
+  }
+
+  void string(std::string_view text) {
+    // the short escapes ArduinoJson and JSON.stringify() use
+    static constexpr std::string_view PLAIN = "\"\\\b\f\n\r\t", SHORT = "\"\\bfnrt";
+    raw("\"");
+    for (const char c : text) {
+      const size_t at = PLAIN.find(c);
+      if (at != std::string_view::npos) {
+        const char escaped[] = {'\\', SHORT[at]};
+        raw({escaped, 2});
+      } else if (static_cast<uint8_t>(c) < 0x20) {
+        static constexpr char HEX[] = "0123456789abcdef";
+        const char escaped[] = {'\\', 'u', '0', '0', HEX[c >> 4], HEX[c & 15]};
+        raw({escaped, 6});
+      } else {
+        raw({&c, 1});
+      }
+    }
+    raw("\"");
+  }
+
+  // °C to one decimal, whole numbers without it, null for no reading
+  void samples(const TraceSamples &samples) {
+    raw("[");
+    for (size_t i = 0; i < samples.size; ++i) {
+      if (i)
+        raw(",");
+      const int tenths = samples.data[i];
+      if (tenths == NO_READING) {
+        raw("null");
+        continue;
+      }
+      const int size = tenths < 0 ? -tenths : tenths;
+      if (tenths < 0)
+        raw("-");
+      number(size / 10);
+      if (size % 10) {
+        const char decimal[] = {'.', char('0' + size % 10)};
+        raw({decimal, 2});
+      }
+    }
+    raw("]");
+  }
+
+  // 0 if it didn't fit
+  size_t size() const { return full_ ? 0 : size_; }
+
+ protected:
+  char *out_;
+  size_t left_;
+  size_t size_ = 0;
+  bool full_ = false;
+};
+
+void write_schedule(JsonText &json, const FiringRecordView &record) {
+  json.raw("{\"name\":");
+  json.string(record.schedule_name);
+  json.raw(",\"steps\":[");
+  bool first = true;
+  for (const ScheduleStep &step : record.steps) {
+    json.raw(first ? "[" : ",[");
+    first = false;
+    json.number(step[0]);
+    json.raw(",");
+    json.number(step[1]);
+    json.raw(",");
+    json.number(step[2]);
+    json.raw("]");
+  }
+  json.raw("]}");
+}
+
+// "-3276.7,"
+constexpr size_t LONGEST_SAMPLE = 8;
+
+}  // namespace
+
+size_t firing_record_bound(const FiringRecordView &record) {
+  JsonText schedule;
+  write_schedule(schedule, record);
+  // The other keys and punctuation, and six numbers of at most 20 characters,
+  // come to under 280.
+  return 280 + schedule.size() + LONGEST_SAMPLE * (record.trace.samples.size + record.trace.cooling.size);
+}
+
+bool fit_firing_page(FiringRecordView &record) {
+  const size_t samples = record.trace.samples.size + record.trace.cooling.size;
+  const size_t rest = firing_record_bound(record) - LONGEST_SAMPLE * samples;
+  if (rest + LONGEST_SAMPLE * TRACE_PAGE_MIN_SAMPLES > FIRING_BODY_BUDGET)
+    return false;
+  record.trace.limit((FIRING_BODY_BUDGET - rest) / LONGEST_SAMPLE);
+  return true;
+}
+
+size_t write_firing_record(const FiringRecordView &record, char *out, size_t capacity) {
+  JsonText json(out, capacity);
+  json.raw("{\"id\":");
+  json.number(record.id);
+  json.raw(",\"schedule\":");
+  write_schedule(json, record);
+  json.raw(",\"started_at\":");
+  json.number(record.started_at);
+  json.raw(",\"start_temperature\":");
+  json.number(record.start_temperature);
+  json.raw(",\"interval_s\":");
+  json.number(record.trace.interval);
+  json.raw(",\"samples\":");
+  json.samples(record.trace.samples);
+  json.raw(",\"cooling\":");
+  if (record.trace.cooling_started_after) {
+    json.raw("{\"started_after_s\":");
+    json.number(*record.trace.cooling_started_after);
+    json.raw(",\"interval_s\":");
+    json.number(record.trace.cooling_interval);
+    json.raw(",\"samples\":");
+    json.samples(record.trace.cooling);
+    json.raw("}");
+  } else {
+    json.raw("null");
+  }
+  json.raw(record.trace.more ? ",\"more\":true}" : ",\"more\":false}");
+  return json.size();
+}
+
+std::optional<uint32_t> parse_since(std::string_view text) {
+  if (text.empty())
+    return std::nullopt;
+  uint32_t value = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9')
+      return std::nullopt;
+    const uint32_t digit = c - '0';
+    value = value > (UINT32_MAX - digit) / 10 ? UINT32_MAX : value * 10 + digit;
+  }
+  return value;
 }
 
 namespace {

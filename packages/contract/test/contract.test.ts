@@ -10,6 +10,8 @@ import type { RECOVERY_REASONS } from "../src/index.ts";
 import {
 	ERROR_REASONS,
 	ErrorResponse,
+	FIRING_RECORD_LIMITS,
+	FiringRecord,
 	KilnState,
 	OkResponse,
 	ResumeRequest,
@@ -101,6 +103,8 @@ describe("schedule error fixtures", () => {
 			recoveryChanged,
 			recoveryUnavailable,
 			endFailed,
+			firingNone,
+			firingSince,
 			...validation
 		} = ERROR_REASONS;
 		expect([...reasons].sort()).toEqual(Object.values(validation).sort());
@@ -235,6 +239,83 @@ describe("Recovery", () => {
 				})
 			).success
 		).toBe(false);
+	});
+});
+
+describe("FiringRecord", () => {
+	const all = fixtures("firing") as [string, FiringRecord][];
+	const named = (name: string) => {
+		const found = all.find(([f]) => f === `${name}.json`);
+		if (!found) {
+			throw new Error(`Missing fixtures/firing/${name}.json`);
+		}
+		return found[1];
+	};
+	const running = named("running");
+	const cooling = named("cooling");
+	const accepts = (change: object) =>
+		FiringRecord.safeParse({ ...running, ...change }).success;
+
+	it.each(all)("%s is a FiringRecord", (_, value) => {
+		validateFixture(FiringRecord, "FiringRecord", value);
+	});
+	it("fixtures cover a gap while running", () => {
+		expect(named("running-gap").samples).toContain(null);
+		expect(named("running-gap").cooling).toBeNull();
+	});
+	it.each([8, 12])("cooling-since-%i leaves out that many samples", (since) => {
+		const { samples } = cooling;
+		expect(named(`cooling-since-${since}`)).toEqual({
+			...cooling,
+			samples: samples.slice(since),
+			cooling: cooling.cooling && {
+				...cooling.cooling,
+				samples: cooling.cooling.samples.slice(
+					Math.max(0, since - samples.length)
+				),
+			},
+		});
+	});
+	it("only takes 60 s doubled as the firing's interval", () => {
+		for (const interval_s of [60, 120, 1920]) {
+			expect(accepts({ interval_s })).toBe(true);
+		}
+		for (const interval_s of [0, 30, 90, 180]) {
+			expect(accepts({ interval_s })).toBe(false);
+		}
+	});
+	it("only takes 120 s as the cooling's interval", () => {
+		expect(accepts({ cooling: { ...cooling.cooling, interval_s: 240 } })).toBe(
+			false
+		);
+	});
+	it("caps a page's samples, firing and cooling together", () => {
+		const { samples: max } = FIRING_RECORD_LIMITS.page;
+		const page = (firing: number, cool: number) =>
+			accepts({
+				samples: Array.from({ length: firing }, () => 20),
+				cooling: {
+					...cooling.cooling,
+					samples: Array.from({ length: cool }, () => 20),
+				},
+			});
+		expect(page(max, 0)).toBe(true);
+		expect(page(0, max)).toBe(true);
+		expect(page(max - 10, 10)).toBe(true);
+		expect(page(max + 1, 0)).toBe(false);
+		expect(page(0, max + 1)).toBe(false);
+		expect(page(max, 1)).toBe(false);
+	});
+	it("fixtures cover a full page before the cooling's turn", () => {
+		const more = named("more");
+		expect(more.more).toBe(true);
+		expect(more.samples).toHaveLength(FIRING_RECORD_LIMITS.page.samples);
+		expect(more.cooling?.samples).toEqual([]);
+	});
+	it("rejects unknown and missing fields", () => {
+		expect(accepts({ extra: 1 })).toBe(false);
+		expect(accepts({ cooling: undefined })).toBe(false);
+		expect(accepts({ more: undefined })).toBe(false);
 	});
 });
 
