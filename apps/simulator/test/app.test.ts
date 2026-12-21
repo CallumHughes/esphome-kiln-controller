@@ -125,20 +125,28 @@ describe("GET /kiln/firing", () => {
 		expect(await res.json()).toEqual(fixture("response/firing-none.json"));
 	});
 
-	it.each(["", "-1", "1.0", "1e3", "%205", "%2B5", "0x1", "abc", "null"])(
-		"refuses since=%s",
-		async (since) => {
-			const { app, start } = setupFiring();
-			const url = `/kiln/firing?since=${since}`;
-			// checked before whether there's a firing
-			expect((await app.request(url)).status).toBe(422);
-			await start();
-			const res = await app.request(url);
-			expect(res.status).toBe(422);
-			expect(res.headers.get("Cache-Control")).toBe("no-store");
-			expect(await res.json()).toEqual(fixture("response/firing-since.json"));
-		}
-	);
+	it.each([
+		"",
+		"-1",
+		"1.0",
+		"1e3",
+		"%205",
+		"%2B5",
+		"0x1",
+		"abc",
+		"null",
+		"2?x",
+	])("refuses since=%s", async (since) => {
+		const { app, start } = setupFiring();
+		const url = `/kiln/firing?since=${since}`;
+		// checked before whether there's a firing
+		expect((await app.request(url)).status).toBe(422);
+		await start();
+		const res = await app.request(url);
+		expect(res.status).toBe(422);
+		expect(res.headers.get("Cache-Control")).toBe("no-store");
+		expect(await res.json()).toEqual(fixture("response/firing-since.json"));
+	});
 
 	it("takes since without = as absent, as ESPHome does", async () => {
 		const { app, start, run, get } = setupFiring();

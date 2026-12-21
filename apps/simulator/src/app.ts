@@ -43,7 +43,8 @@ function corsPreflight(c: Context) {
 // `since` as ESPHome reads it: a key without "=" isn't there at all, though
 // `since=` is there and empty.
 function sinceParam(url: string): string | null {
-	const [, query = ""] = url.split("?", 2);
+	const start = url.indexOf("?");
+	const query = start < 0 ? "" : url.slice(start + 1);
 	const pair = query.split("&").find((p) => p.startsWith("since="));
 	return new URLSearchParams(pair).get("since");
 }
