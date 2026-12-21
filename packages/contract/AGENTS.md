@@ -6,6 +6,7 @@
 - `ScheduleRequest` reports issues in the firmware's check order, with the firmware's `reason` strings as messages: `scheduleRequestError(body)` returns what the device would answer. The fixture test checks this. Keep it true when changing the schema; the simulator (#6) relies on it.
 - `fixtures/`: `state/`, `firing/` (`GET /kiln/firing`; `cooling-since-<n>` is `cooling` read with that `since`, and `more` is a full first page), `schedule-request/` (valid), `schedule-error/` (`{request, response}`), `response/`, `resume/requests.json` (`POST /kiln/recovery/resume` bodies with the `id` or `reason` the firmware gives). Every fixture is checked against both the zod schema and the generated JSON Schema.
 - `json-schema/*.json`: generated, draft-07, committed for non-TS consumers such as `firmware/test/contract`. Run `pnpm --filter @esphome-kiln-controller/contract generate` after changing a schema; a test fails if they're stale. Biome skips this folder.
+- Import `stepsHash` from `@esphome-kiln-controller/contract/steps-hash` to compute the unsigned 32-bit fingerprint without loading zod. Empty steps hash to zero. Otherwise start at 2166136261 and XOR each integer in order into the hash, multiplying by 16777619 modulo 2³² after each integer. The name is excluded.
 - Consumers import types with `import type` so zod isn't bundled into `apps/web`'s `index.js`.
 
 ## Strictness decisions (#17)
@@ -13,7 +14,7 @@
 How strict the contract is compared with the firmware, and why. Change one only together with the firmware and fixtures.
 
 1. **Responses are strict; the request is not.** `KilnState`, `OkResponse` and `ErrorResponse` are `z.strictObject` (`additionalProperties: false`), so an unknown or renamed state field fails #4's check. A new state field therefore goes into the contract first: today only tests parse state at runtime, and `apps/web` imports types only. `ScheduleRequest` allows extra keys because the firmware ignores them, and its JSON Schema is generated with `io: "input"` to match.
-2. **Two `KilnState` rules are zod-only**: `running` exactly when `schedule.steps` is not empty, and `step <= schedule.steps.length`. JSON Schema can't express them, so `json-schema/KilnState.json` leaves them out. `firmware/test/contract` checks both on every state of its test firing, next to the schema check.
+2. **State carries schedule summaries.** Both `schedule` and `last_firing.schedule` require exactly `name` and `steps_hash`. Recovery and `GET /kiln/firing` retain full steps. When idle, `step` and `schedule.steps_hash` must both be zero (zod-only). A nonempty schedule can also hash to zero. Use `running` to determine activity. Checking a running step against the schedule length requires the full steps.
 3. **Requests: the firmware is as strict as the contract.** It used to truncate fractions with `as<int>()` (`1.5` → ramp 1, `0.5` → hold 0), read `"5"` or `null` as 0, and accept any `name` that was present, `null` included. Now `parse_schedule_request()` rejects:
    - a `name` that is present but not a string, with `ERROR_REASONS.name`;
    - a schedule value that isn't a whole number, with that value's range reason, as `boundedInt` does. `100.0` and `1e2` are whole numbers and accepted on both sides.

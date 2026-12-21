@@ -1,12 +1,15 @@
 import type { FiringRecord } from "@esphome-kiln-controller/contract";
+import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
 import { firingMutationKey, firingRecordKey } from "./firing";
+import type { RecordedFiring } from "./kiln-state";
+import { chartIdentity, validStep } from "./kiln-state";
 import { recordedLine } from "./measured-trace";
 
 // GET /kiln/firing: the temperatures the kiln recorded for a firing and the
-// cooling after it (#105). Only the charts use it. The live readings, the
-// connection and the firing controls never wait for it or see it fail.
+// cooling after it (#105). It also supplies the plan and step list. Live
+// readings, connection and firing controls never wait for it or see it fail.
 
 // Copies of the contract's limits: importing them would bundle zod.
 // firing-record.test.ts checks they still match.
@@ -17,30 +20,14 @@ export const RECORD_LIMITS = {
 	page: { samples: 480 },
 } as const;
 
-/** What `/kiln/state` and the record both say about a firing. */
-export type RecordedFiring = Pick<
-	FiringRecord,
-	"id" | "schedule" | "start_temperature" | "started_at"
->;
-
-/**
- * Tells one firing's charts and record from another's. An id can repeat once
- * the kiln fails to save a firing, and without a synced clock so can the start
- * time, so this takes in everything that stays fixed while a firing runs.
- */
-export function chartIdentity({
-	id,
-	schedule,
-	start_temperature,
-	started_at,
-}: RecordedFiring) {
-	return JSON.stringify([
-		id,
-		started_at,
-		start_temperature,
-		schedule.name,
-		schedule.steps,
-	]);
+function matches(record: FiringRecord, firing: RecordedFiring) {
+	const { name, steps } = record.schedule;
+	return (
+		chartIdentity({
+			...record,
+			schedule: { name, steps_hash: stepsHash(steps) },
+		}) === chartIdentity(firing)
+	);
 }
 
 type Samples = FiringRecord["samples"];
@@ -77,12 +64,17 @@ function isCooling(value: unknown) {
 	);
 }
 
-// One page of a record. Only the fields the charts read: the plan comes from `/kiln/state`.
+// One page of a record.
 export function isFiringRecord(value: unknown): value is FiringRecord {
 	return (
 		isObject(value) &&
 		isWhole(value.id, 1) &&
 		isObject(value.schedule) &&
+		typeof value.schedule.name === "string" &&
+		Array.isArray(value.schedule.steps) &&
+		value.schedule.steps.length > 0 &&
+		value.schedule.steps.every(validStep) &&
+		Number.isSafeInteger(value.start_temperature) &&
 		isWhole(value.started_at, 0) &&
 		isWhole(value.interval_s, RECORD_LIMITS.firing.interval) &&
 		Number.isInteger(
@@ -130,10 +122,7 @@ async function request(
 		: null;
 	// The kiln serves whichever firing it holds now. That can be a newer one
 	// than the one this page asked about.
-	if (
-		!isFiringRecord(record) ||
-		chartIdentity(record) !== chartIdentity(firing)
-	) {
+	if (!(isFiringRecord(record) && matches(record, firing))) {
 		throw new NoRecordError("No record of this firing");
 	}
 	return record;
@@ -308,7 +297,8 @@ async function readRecord(
 	};
 	// Without a start time the kiln estimates the length of a power cut, so its
 	// times can move relative to the copy's. Its own record replaces the copy.
-	const kept = firing.started_at > 0 ? copy : undefined;
+	const kept =
+		firing.started_at > 0 && copy && matches(copy, firing) ? copy : undefined;
 	const from = kept ? Math.max(0, topUpFrom(kept)) : 0;
 	if (kept && from > 0) {
 		const tail = await readPages(getPage, from, kept.interval_s);
@@ -352,7 +342,7 @@ const endedKey = (identity: string | undefined) =>
 	[...firingRecordKey, identity, "ended"] as const;
 
 /**
- * The line the kiln recorded for `firing`, or undefined without one. Pass the
+ * The plan and measured line from a single complete record. Pass the
  * firing from the newest reading, or undefined if its record isn't needed.
  *
  * Never polls. It reads the record on mount, after a gap in the readings
@@ -360,7 +350,7 @@ const endedKey = (identity: string | undefined) =>
  * A start, stop, resume or discard cancels an unfinished read, which starts
  * again once the action has settled and the kiln is connected. Any failure leaves the line as it was.
  */
-export function useRecordedLine(
+export function useFiringRecord(
 	firing: RecordedFiring | undefined,
 	{
 		connected,
@@ -369,10 +359,9 @@ export function useRecordedLine(
 	}: { connected: boolean; endedAt?: number; updatedAt: number }
 ) {
 	const client = useQueryClient();
-	// Firmware from before firing ids sends 0. It has no record either.
 	const known = firing && firing.id > 0 ? firing : undefined;
 	const identity = known && chartIdentity(known);
-	const { data, refetch } = useQuery({
+	const { data, refetch, isFetching, isError } = useQuery({
 		queryKey:
 			endedAt === undefined
 				? runningKey(identity)
@@ -386,11 +375,17 @@ export function useRecordedLine(
 					)
 				: Promise.reject(new NoRecordError("No firing to read")),
 		// The end has a key of its own, so its read never joins one sent before
-		// the firing ended. It carries on from the running firing's copy.
-		initialData: () =>
-			endedAt === undefined
-				? undefined
-				: client.getQueryData<FiringRecord>(runningKey(identity)),
+		// the firing ended. It carries on from the running firing's copy, or only
+		// its steps without a start time: the samples could be another firing's.
+		initialData: () => {
+			const copy =
+				endedAt === undefined
+					? undefined
+					: client.getQueryData<FiringRecord>(runningKey(identity));
+			return copy && copy.started_at === 0
+				? { ...copy, samples: [], cooling: null }
+				: copy;
+		},
 		// The effect below decides when to read.
 		enabled: false,
 		staleTime: Number.POSITIVE_INFINITY,
@@ -414,7 +409,11 @@ export function useRecordedLine(
 	const acting = useIsMutating({ mutationKey: firingMutationKey }) > 0;
 	const lastReading = useRef<{ firing: string; at: number } | null>(null);
 	useEffect(() => {
-		if (!(connected && identity)) {
+		if (!identity) {
+			lastReading.current = null;
+			return;
+		}
+		if (!connected) {
 			return;
 		}
 		// Ask the client too: the action may have started since this render.
@@ -452,5 +451,20 @@ export function useRecordedLine(
 	);
 
 	// Up to 2520 points, so only worked out again when a read changes them.
-	return useMemo(() => data && recordedLine(data), [data]);
+	const line = useMemo(() => data && recordedLine(data), [data]);
+	return {
+		line,
+		steps: data?.schedule.steps,
+		loading: Boolean(
+			!data && connected && identity && (isFetching || !isError)
+		),
+		retry:
+			connected && identity && isError && !acting && !isFetching
+				? () => {
+						if (!client.isMutating({ mutationKey: firingMutationKey })) {
+							void refetch();
+						}
+					}
+				: undefined,
+	};
 }

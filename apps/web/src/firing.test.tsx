@@ -1,5 +1,6 @@
 import type { ScheduleStep } from "@esphome-kiln-controller/contract";
 import { ERROR_REASONS } from "@esphome-kiln-controller/contract";
+import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import {
 	act,
 	cleanup,
@@ -71,7 +72,7 @@ test("starts the saved schedule after confirmation and shows it on Status", asyn
 	expect(kiln.firing).toEqual(bisque);
 	expect(starts(kiln)).toHaveLength(1);
 	expect(await screen.findByText("Bisque")).toBeDefined();
-	expect(screen.getByText("Step 1 of 2")).toBeDefined();
+	expect(await screen.findByText("Step 1 of 2")).toBeDefined();
 });
 
 test("an acknowledged start leaves Stop available even if every subsequent poll fails", async () => {
@@ -240,9 +241,9 @@ test("a running firing must be stopped, then the start confirmed separately", as
 	kiln.running = true;
 	await openStart();
 	expect(
-		await within(dialog()).findByText(
-			new RegExp(`“${HEATING_NAME}” is firing \\(step 1 of 3\\)`, "u")
-		)
+		await within(dialog()).findByText(`“${HEATING_NAME}” is firing.`, {
+			exact: false,
+		})
 	).toBeDefined();
 	expect(
 		within(dialog()).queryByRole("button", { name: "Start firing" })
@@ -404,11 +405,6 @@ test("Status stops a firing only after confirmation", async () => {
 	);
 });
 
-// Firmware from before firing ids (#55) sends none.
-// JSON leaves out the undefined id.
-const legacy = { ...heating, id: undefined };
-const unsynced = { ...legacy, started_at: 0 };
-
 test.each([
 	["ends", heating, idle],
 	[
@@ -425,27 +421,27 @@ test.each([
 		},
 	],
 	[
-		"restarts with the same schedule, without firing ids",
-		legacy,
-		{ ...legacy, started_at: legacy.started_at + 1 },
+		"restarts with the same schedule with the same id",
+		heating,
+		{ ...heating, started_at: heating.started_at + 1 },
 	],
 	[
-		"changes name, without firing ids",
-		legacy,
-		{ ...legacy, schedule: { ...legacy.schedule, name: "Glaze" } },
+		"changes name with the same id",
+		heating,
+		{ ...heating, schedule: { ...heating.schedule, name: "Glaze" } },
 	],
 	[
-		"changes steps without a synced clock or firing ids",
-		unsynced,
+		"changes steps with the same id",
+		heating,
 		{
-			...unsynced,
-			schedule: { ...legacy.schedule, steps: bisque.schedule },
+			...heating,
+			schedule: { ...heating.schedule, steps_hash: stepsHash(bisque.schedule) },
 		},
 	],
 	[
-		"changes start temperature without a synced clock or firing ids",
-		unsynced,
-		{ ...unsynced, start_temperature: unsynced.start_temperature + 1 },
+		"changes start temperature with the same id",
+		heating,
+		{ ...heating, start_temperature: heating.start_temperature + 1 },
 	],
 ] as const)(
 	"Status invalidates Stop when the original firing %s",

@@ -7,7 +7,9 @@ import {
 	FiringRecord,
 	KilnState,
 	OkResponse,
+	ScheduleRequest,
 } from "@esphome-kiln-controller/contract";
+import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { SimulatedKiln } from "../src/kiln";
@@ -61,6 +63,29 @@ describe("GET /kiln/state", () => {
 		expect(res.headers.get("ETag")).toBeNull();
 		expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
 		expect(await res.json()).toEqual(fixture("state/idle.json"));
+	});
+
+	it("saves over 1 KiB per poll during and after a 100-step firing", async () => {
+		const { app, post } = setup();
+		const name = "Long";
+		const steps = Array.from({ length: 100 }, () => [100, 900, 10]);
+		const full = JSON.stringify({ name, steps });
+		const compact = JSON.stringify({ name, steps_hash: stepsHash(steps) });
+		const checkPoll = async () => {
+			const body = await (await app.request("/kiln/state")).text();
+			expect(body).toContain(compact);
+			expect(body).not.toContain('"steps":');
+			const previous = body.replace(compact, full);
+			expect(previous.length - body.length).toBeGreaterThan(1024);
+			const record = await app.request("/kiln/firing");
+			expect(await record.text()).toContain(full);
+		};
+		expect(
+			(await post("/kiln/schedule", { name, schedule: steps })).status
+		).toBe(200);
+		await checkPoll();
+		expect((await post("/kiln/schedule/cancel")).status).toBe(200);
+		await checkPoll();
 	});
 
 	it("ignores If-None-Match, as the firmware can't send 304", async () => {
@@ -260,7 +285,7 @@ describe("GET /kiln/firing", () => {
 		const record = await get();
 		expect(record).toMatchObject({
 			id: last?.id,
-			schedule: last?.schedule,
+			schedule: { name: DRYING.name, steps: DRYING.schedule },
 			started_at: last?.started_at,
 			cooling: {
 				started_after_s: (last?.ended_at ?? 0) - NOW,
@@ -372,7 +397,7 @@ describe("POST /kiln/schedule", () => {
 		expect(OkResponse.parse(await res.json())).toEqual(
 			fixture("response/ok.json")
 		);
-		const r = request as { name: string; schedule: unknown };
+		const r = ScheduleRequest.parse(request);
 		expect(await getState()).toEqual({
 			id: 1,
 			running: true,
@@ -381,7 +406,7 @@ describe("POST /kiln/schedule", () => {
 			start_temperature: 20,
 			temperature: 20.4,
 			target_temperature: 20.4,
-			schedule: { name: r.name, steps: r.schedule },
+			schedule: { name: r.name, steps_hash: stepsHash(r.schedule) },
 			last_firing: null,
 			opening: null,
 			recovery: null,
@@ -531,7 +556,7 @@ describe("POST /kiln/schedule/cancel", () => {
 			step: 0,
 			started_at: 0,
 			target_temperature: 0,
-			schedule: { name: "", steps: [] },
+			schedule: { name: "", steps_hash: 0 },
 		});
 		expect(kiln.mode).toBe("HEAT");
 		kiln.tick();
@@ -575,7 +600,7 @@ describe("recovery after a power cut", () => {
 			running: false,
 			start_temperature: 0,
 			target_temperature: 0,
-			schedule: { name: "", steps: [] },
+			schedule: { name: "", steps_hash: 0 },
 		});
 		expect(state.recovery).toMatchObject({
 			id: 1,
@@ -818,7 +843,7 @@ describe("opening status", () => {
 			outcome: "cancelled",
 			started_at: NOW,
 			ended_at: NOW + 4,
-			schedule: { name: "Bisque", steps: [[100, 600, 1]] },
+			schedule: { name: "Bisque", steps_hash: stepsHash([[100, 600, 1]]) },
 		});
 		kiln.powerCut(60);
 		expect((await getState()).last_firing).toEqual(last);

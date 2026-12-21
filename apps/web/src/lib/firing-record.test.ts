@@ -2,6 +2,7 @@ import {
 	FIRING_RECORD_LIMITS,
 	FiringRecord,
 } from "@esphome-kiln-controller/contract";
+import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -15,15 +16,29 @@ import runningFixture from "../../../../packages/contract/fixtures/firing/runnin
 import gapFixture from "../../../../packages/contract/fixtures/firing/running-gap.json";
 import firingNone from "../../../../packages/contract/fixtures/response/firing-none.json";
 import { useCancelFiring } from "./firing";
-import type { RecordedFiring } from "./firing-record";
+
 import {
 	isFiringRecord,
 	READ_LIMITS,
 	RECORD_LIMITS,
 	readFiringRecord,
 	TOP_UP_GAP,
-	useRecordedLine,
+	useFiringRecord,
 } from "./firing-record";
+
+function summary({
+	id,
+	schedule,
+	started_at,
+	start_temperature,
+}: FiringRecord) {
+	return {
+		id,
+		started_at,
+		start_temperature,
+		schedule: { name: schedule.name, steps_hash: stepsHash(schedule.steps) },
+	};
+}
 
 const cooling = FiringRecord.parse(coolingFixture);
 const running = FiringRecord.parse(runningFixture);
@@ -57,6 +72,17 @@ test.each([
 	{ ...running, interval_s: 60 * 2 ** 27 },
 	{ ...running, started_at: 2 ** 32 },
 	{ ...running, schedule: undefined },
+	{ ...running, start_temperature: null },
+	{ ...running, schedule: { name: 1, steps: running.schedule.steps } },
+	...[
+		null,
+		[],
+		[null],
+		[[1, 2]],
+		[[0, 600, 0]],
+		[[80, 600, 50_000]],
+		[[80, 600.5, 0]],
+	].map((steps) => ({ ...running, schedule: { name: "Test", steps } })),
 	coolingWith({ started_after_s: 2 ** 32 }),
 	{ ...running, samples: null },
 	{ ...running, samples: [20, "21"] },
@@ -123,7 +149,7 @@ const otherFirings = [
 
 describe("readFiringRecord", () => {
 	const read = (copy?: FiringRecord) =>
-		readFiringRecord(copy ?? cooling, copy, signal);
+		readFiringRecord(summary(copy ?? cooling), copy, signal);
 	const early: FiringRecord = {
 		...cooling,
 		samples: cooling.samples.slice(0, 4),
@@ -135,6 +161,18 @@ describe("readFiringRecord", () => {
 		expect(await read()).toEqual(cooling);
 		expect(kiln.requests).toEqual([since(0)]);
 	});
+
+	it.each(otherFirings)(
+		"ignores a stale copy and reads from zero %j",
+		async (other) => {
+			const kiln = serve(cooling);
+			const stale = { ...cooling, ...other };
+			expect(await readFiringRecord(summary(cooling), stale, signal)).toEqual(
+				cooling
+			);
+			expect(kiln.requests).toEqual([since(0)]);
+		}
+	);
 
 	it("tops up a copy across the firing's end in one request", async () => {
 		const kiln = serve(cooling);
@@ -266,7 +304,9 @@ describe("readFiringRecord", () => {
 				kiln.record = gap;
 			}
 		};
-		expect(await readFiringRecord(gap, undefined, signal)).toEqual(gap);
+		expect(await readFiringRecord(summary(gap), undefined, signal)).toEqual(
+			gap
+		);
 		expect(kiln.requests).toEqual([0, 4, 0, 4, 8].map(since));
 	});
 
@@ -287,7 +327,9 @@ describe("readFiringRecord", () => {
 		kiln.before = (request) => {
 			kiln.record = { ...gap, interval_s: request % 2 ? 60 : 120 };
 		};
-		await expect(readFiringRecord(gap, undefined, signal)).rejects.toThrow();
+		await expect(
+			readFiringRecord(summary(gap), undefined, signal)
+		).rejects.toThrow();
 		expect(kiln.requests).toHaveLength(2 * (1 + READ_LIMITS.restarts));
 	});
 
@@ -349,7 +391,7 @@ describe("readFiringRecord", () => {
 				}
 			};
 			await expect(
-				readFiringRecord(cooling, undefined, signal)
+				readFiringRecord(summary(cooling), undefined, signal)
 			).rejects.toThrow("No record of this firing");
 			expect(kiln.requests).toHaveLength(2);
 		}
@@ -360,7 +402,7 @@ describe("readFiringRecord", () => {
 		const controller = new AbortController();
 		kiln.before = () => controller.abort();
 		await expect(
-			readFiringRecord(cooling, undefined, controller.signal)
+			readFiringRecord(summary(cooling), undefined, controller.signal)
 		).rejects.toThrow();
 		expect(kiln.requests).toHaveLength(1);
 	});
@@ -397,16 +439,16 @@ describe("readFiringRecord", () => {
 
 	it.each(otherFirings)("refuses another firing's record %j", async (other) => {
 		serve({ ...cooling, ...other });
-		await expect(readFiringRecord(cooling, undefined, signal)).rejects.toThrow(
-			"No record of this firing"
-		);
-		await expect(readFiringRecord(cooling, early, signal)).rejects.toThrow(
-			"No record of this firing"
-		);
+		await expect(
+			readFiringRecord(summary(cooling), undefined, signal)
+		).rejects.toThrow("No record of this firing");
+		await expect(
+			readFiringRecord(summary(cooling), early, signal)
+		).rejects.toThrow("No record of this firing");
 	});
 });
 
-describe("useRecordedLine", () => {
+describe("useFiringRecord", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 	});
@@ -418,7 +460,7 @@ describe("useRecordedLine", () => {
 	interface Props {
 		connected?: boolean;
 		endedAt?: number;
-		firing?: RecordedFiring;
+		firing?: FiringRecord;
 		updatedAt?: number;
 	}
 
@@ -433,7 +475,8 @@ describe("useRecordedLine", () => {
 		};
 		const hook = renderHook(
 			({ connected = true, endedAt, firing = cooling, updatedAt = 0 }: Props) =>
-				useRecordedLine(firing, { connected, endedAt, updatedAt }),
+				useFiringRecord(summary(firing), { connected, endedAt, updatedAt })
+					.line,
 			{ initialProps, wrapper }
 		);
 		const points = () => hook.result.current?.points.length;
@@ -649,7 +692,7 @@ describe("useRecordedLine", () => {
 		expect(kiln.requests).toEqual([0, 0, 4, 8, 12].map(since));
 	});
 
-	it("doesn't ask firmware without firing ids", async () => {
+	it("skips the record when the firing id is zero", async () => {
 		const kiln = serve(cooling);
 		render({ firing: { ...cooling, id: 0 } });
 		await settle();

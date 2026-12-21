@@ -34,6 +34,17 @@ std::string error_response(const std::string &reason) {
   return "{\"status\": \"error\", \"reason\": \"" + reason + "\"}";
 }
 
+// Match packages/contract's stepsHash: mix each whole integer once, in wire order.
+static uint32_t steps_hash(const std::vector<ScheduleStep> &steps) {
+  if (steps.empty())
+    return 0;
+  uint32_t hash = 2166136261u;
+  for (const ScheduleStep &step : steps)
+    for (int value : step)
+      hash = (hash ^ static_cast<uint32_t>(value)) * 16777619u;
+  return hash;
+}
+
 static void write_opening(JsonObject root, const KilnStateView &state) {
   root["last_firing"] = nullptr;
   root["opening"] = nullptr;
@@ -46,7 +57,7 @@ static void write_opening(JsonObject root, const KilnStateView &state) {
     JsonObject last = root["last_firing"].to<JsonObject>();
     last["id"] = snapshot.id;
     last["schedule"]["name"] = snapshot.name;
-    last["schedule"]["steps"] = snapshot.steps;
+    last["schedule"]["steps_hash"] = steps_hash(snapshot.steps);
     last["started_at"] = snapshot.started_at;
     last["start_temperature"] = snapshot.start_temperature;
     last["ended_at"] = end.ended_at;
@@ -85,7 +96,7 @@ void write_state(JsonObject root, const KilnStateView &state) {
   }
   root["target_temperature"] = state.target_temperature;
   root["schedule"]["name"] = state.schedule_name;
-  root["schedule"]["steps"] = state.steps;
+  root["schedule"]["steps_hash"] = steps_hash(state.steps);
   write_opening(root, state);
   if (!state.recovery) {
     root["recovery"] = nullptr;

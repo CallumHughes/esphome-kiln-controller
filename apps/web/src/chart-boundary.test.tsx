@@ -48,7 +48,7 @@ const wait = (ms = 100) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 /** Opens Status on a kiln with this state and record. */
 async function openStatus(state: object, record?: object) {
-	const kiln = { requests: [] as string[], state };
+	const kiln = { requests: [] as string[], state, record };
 	vi.stubGlobal("fetch", (url: string) => {
 		kiln.requests.push(url);
 		if (url === "/kiln/state") {
@@ -58,8 +58,8 @@ async function openStatus(state: object, record?: object) {
 			return Promise.resolve(Response.json({ status: "ok" }));
 		}
 		return Promise.resolve(
-			record
-				? Response.json(record)
+			kiln.record
+				? Response.json(kiln.record)
 				: Response.json(firingNone, { status: 404 })
 		);
 	});
@@ -68,7 +68,7 @@ async function openStatus(state: object, record?: object) {
 	return kiln;
 }
 
-test("a record with an impossible interval leaves the live chart and Stop", async () => {
+test("a record with an impossible interval leaves the readings and Stop", async () => {
 	await openStatus(heating, {
 		...recorded,
 		interval_s: 60 * 2 ** 38,
@@ -76,13 +76,13 @@ test("a record with an impossible interval leaves the live chart and Stop", asyn
 	});
 	expect(screen.getByText("312.5")).toBeDefined();
 	expect(screen.getByRole("button", { name: "Stop firing" })).toBeDefined();
-	expect(screen.getByRole("slider")).toBeDefined();
+	expect(screen.queryByRole("slider")).toBeNull();
 	expect(screen.queryByText(FAILED)).toBeNull();
 });
 
 test.each([
 	["the recorded line", recorded],
-	["only the live line", undefined],
+	["only the live line", { ...recorded, samples: [] }],
 ])(
 	"a chart of %s that can't be drawn leaves Stop working",
 	async (_, record) => {
@@ -106,10 +106,11 @@ test.each([
 
 test("the next firing's chart is drawn again", async () => {
 	chart.broken = true;
-	const kiln = await openStatus(heating);
+	const kiln = await openStatus(heating, recorded);
 	chart.broken = false;
 	await wait(5000);
 	expect(screen.getByText(FAILED)).toBeDefined();
+	kiln.record = { ...recorded, id: heating.id + 1 };
 	kiln.state = { ...heating, id: heating.id + 1 };
 	await wait(5000);
 	expect(screen.queryByText(FAILED)).toBeNull();
@@ -122,7 +123,7 @@ test("a last firing's chart that can't be drawn leaves its card", async () => {
 	await openStatus(lastCooling, {
 		...recorded,
 		id: last_firing.id,
-		schedule: last_firing.schedule,
+		schedule: { name: last_firing.schedule.name, steps: [[200, 600, 5]] },
 		started_at: last_firing.started_at,
 		start_temperature: last_firing.start_temperature,
 	});

@@ -146,11 +146,25 @@ how to measure again).
 Results from the real kiln, and the test firings still owed before a release,
 are in [`docs/device-tests`](../docs/device-tests/README.md).
 
+## Schedules in state responses
+
+`GET /kiln/state` returns `{name, steps_hash}` for both `schedule` and
+`last_firing.schedule`. Fetch `GET /kiln/firing` for the full steps.
+`recovery.schedule` still includes the full steps for review.
+Replacing `steps` with `steps_hash` is a breaking change. Update the UI and
+firmware together.
+
+An empty schedule has hash 0. Otherwise start at 2166136261 and, for each
+ramp, target and hold in order, XOR the hash with the whole integer and
+multiply by 16777619, keeping the low 32 bits. The result is unsigned.
+Different schedules can share a hash, so use the firing metadata too when
+matching a trace to a state response.
+
 ## Last firing and opening status
 
 For 24 hours after completion, cancellation or a fault shutdown,
-`GET /kiln/state` includes `last_firing` with the firing id, schedule as
-started, outcome, start and end times, start temperature and peak reading.
+`GET /kiln/state` includes `last_firing` with the firing id, schedule name
+and hash at start, outcome, start and end times, start temperature and peak reading.
 Starting another firing clears the summary. A firing under review takes
 precedence, and discarding one leaves no summary.
 
@@ -210,7 +224,8 @@ one, else `last_firing` for the 24 hours `/kiln/state` reports it:
 
 | Field | |
 | --- | --- |
-| `id`, `schedule`, `started_at`, `start_temperature` | As in `/kiln/state` |
+| `id`, `started_at`, `start_temperature` | As in `/kiln/state` |
+| `schedule` | Full `{name, steps}` as started, on every page |
 | `interval_s` | Seconds between `samples`: 60, doubled each time the trace fills |
 | `samples` | °C to 0.1, up to 1,800. `samples[i]` was taken `i × interval_s` after the start. `null` means no fresh reading, or the power was off. |
 | `cooling` | `null` until the firing ends, then `{started_after_s, interval_s, samples}`: seconds from start to end, 120, and up to 720 samples |
@@ -238,11 +253,16 @@ take 151. Any library schedule fits with 480 samples. A longer schedule posted
 straight to `/kiln/schedule` gets fewer samples a page.
 
 A page with `more` true has at least 60 samples, so a whole record takes at most
-42 pages. If a schedule leaves no room for 60, every request is refused with a
-500 and the UI falls back to its live line. That takes a request near its 4 KB
-limit whose text grows when written back, such as steps sent as `1e3` or a name
-of control characters. `/kiln/state` has no such check: it repeats the whole
-schedule, however long.
+42 pages. If a schedule leaves no room for 60, every request returns HTTP
+500. That takes a request near its 4 KB limit whose text grows when written
+back, such as steps sent as `1e3` or a name
+of control characters. Only interrupted firings under review include full
+steps in `/kiln/state`.
+
+Without a matching cached record, the UI keeps live readings and Stop
+available during a firing. It shows “Schedule steps unavailable.” When
+connected, it offers “Retry loading steps”. The chart and step list stay
+hidden until the schedule loads.
 
 The body is one allocation, refused if it would leave under 32 KB of heap free.
 

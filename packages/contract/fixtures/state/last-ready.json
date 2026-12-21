@@ -8,14 +8,14 @@
 	"target_temperature": 0,
 	"schedule": {
 		"name": "",
-		"steps": []
+		"steps_hash": 0
 	},
 	"recovery": null,
 	"last_firing": {
 		"id": 3,
 		"schedule": {
 			"name": "Bisque",
-			"steps": [[200, 600, 5]]
+			"steps_hash": 1513673320
 		},
 		"started_at": 1797600000,
 		"start_temperature": 20,

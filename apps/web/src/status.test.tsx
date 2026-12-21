@@ -1,3 +1,4 @@
+import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	act,
@@ -33,11 +34,22 @@ afterEach(() => {
 
 const noRecord = () => Response.json(firingNone, { status: 404 });
 
+function summary({ name, steps }: typeof recordedRunning.schedule) {
+	return { name, steps_hash: stepsHash(steps) };
+}
+
+function planOnly({
+	id,
+	started_at,
+}: Pick<typeof heating, "id" | "started_at">) {
+	return async () =>
+		Response.json({ ...recordedRunning, id, started_at, samples: [] });
+}
+
 function renderStatus(
 	fetchMock: typeof fetch,
 	client = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } }),
-	// Kilns without a record, unless the test is about it.
-	record: (url: string) => Promise<Response> = async () => noRecord()
+	record: (url: string) => Promise<Response> = planOnly(heating)
 ) {
 	vi.stubGlobal("fetch", ((input, init) => {
 		const url = String(input);
@@ -60,7 +72,7 @@ test.each([
 	[unavailable, "Sensor not ready"],
 	[finished, "Finished"],
 ] as const)("displays the state for %j", async (state, label) => {
-	renderStatus(async () => Response.json(state));
+	renderStatus(async () => Response.json(state), undefined, planOnly(state));
 	expect(await screen.findByText(label)).toBeDefined();
 });
 
@@ -172,7 +184,7 @@ test.each([
 		expect(screen.getByText("Firing status unknown")).toBeDefined();
 		expect(screen.getByRole("button", { name: "Stop firing" })).toBeDefined();
 		await act(async () => resolve(Response.json(heating)));
-		await act(() => vi.advanceTimersByTimeAsync(0));
+		await act(() => vi.advanceTimersByTimeAsync(100));
 		expect(screen.getByText("Connected")).toBeDefined();
 		expect(screen.queryByText(LAST_KNOWN)).toBeNull();
 		expect(screen.getByText("Step 1 of 3")).toBeDefined();
@@ -225,7 +237,11 @@ test("reports a failed initial request and stops polling after unmount", async (
 });
 
 test("keeps the planned curve and step progress without a synced clock", async () => {
-	renderStatus(async () => Response.json(unsynced));
+	renderStatus(
+		async () => Response.json(unsynced),
+		undefined,
+		planOnly(unsynced)
+	);
 	expect(await screen.findByText("Step 1 of 3")).toBeDefined();
 	expect(screen.getByText("Elapsed time")).toBeDefined();
 	expect(screen.getByText("Estimated duration · 12h 39m")).toBeDefined();
@@ -313,11 +329,11 @@ test("freezes elapsed time while disconnected and catches up on recovery", async
 });
 
 test("omits the chart when the target is already reached with no hold", async () => {
-	renderStatus(async () =>
-		Response.json({
-			...heating,
-			schedule: { name: "Same", steps: [[80, 21, 0]] },
-		})
+	const schedule = { name: "Same", steps: [[80, 21, 0]] };
+	renderStatus(
+		async () => Response.json({ ...heating, schedule: summary(schedule) }),
+		undefined,
+		async () => Response.json({ ...recordedRunning, schedule, samples: [] })
 	);
 	expect(await screen.findByText("Estimated duration · 0s")).toBeDefined();
 	expect(screen.queryByRole("slider")).toBeNull();
@@ -360,21 +376,21 @@ test("waits for a new reading before timing the firing after a remount", async (
 	client.clear();
 });
 
-test.each([
-	{ step: 4 },
-	{ started_at: -1 },
-	{ start_temperature: null },
-	{ schedule: { name: "Bad ramp", steps: [[0, 600, 0]] } },
-	{ schedule: { name: "Long hold", steps: [[80, 600, 50_000]] } },
-])("keeps live readings when firing data is out of range %j", async (odd) => {
-	renderStatus(async () => Response.json({ ...heating, ...odd }));
-	expect(await screen.findByText("Connected")).toBeDefined();
-	expect(screen.getByText("312.5")).toBeDefined();
-	expect(
-		screen.getByText("can't draw the plan", { exact: false })
-	).toBeDefined();
-	expect(screen.queryByRole("slider")).toBeNull();
-});
+test.each([{ step: 4 }, { started_at: -1 }, { start_temperature: null }])(
+	"keeps live readings when firing data is out of range %j",
+	async (odd) => {
+		renderStatus(async () => Response.json({ ...heating, ...odd }));
+		expect(await screen.findByText("Connected")).toBeDefined();
+		expect(screen.getByText("312.5")).toBeDefined();
+		expect(
+			await screen.findByText(
+				"step" in odd ? "can't draw the plan" : "Schedule steps unavailable.",
+				{ exact: false }
+			)
+		).toBeDefined();
+		expect(screen.queryByRole("slider")).toBeNull();
+	}
+);
 
 test("rejects a state without live readings", async () => {
 	renderStatus(async () => Response.json({ ...heating, temperature: "hot" }));
@@ -417,7 +433,7 @@ test("keeps the live trace across polls only while viewing the same firing", asy
 
 	// A return visit can reuse the query cache, but starts with no trace.
 	cleanup();
-	renderStatus(read, client);
+	renderStatus(read, client, () => planOnly({ id, started_at: startedAt })());
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	expect(screen.queryByText("Planned")).toBeNull();
 	temperature = 310;
@@ -429,6 +445,7 @@ test("keeps the live trace across polls only while viewing the same firing", asy
 	temperature = null;
 	await act(() => vi.advanceTimersByTimeAsync(5000));
 	expect(screen.queryByText("Planned")).toBeNull();
+	expect(screen.getByRole("slider")).toBeDefined();
 	client.clear();
 });
 
@@ -437,7 +454,7 @@ test.each([
 	["the sensor is not ready", { ...heating, temperature: null }],
 ] as const)("omits the measured trace when %s", async (_, state) => {
 	vi.useFakeTimers({ now: heating.started_at * 1000 + 60_000 });
-	renderStatus(async () => Response.json(state));
+	renderStatus(async () => Response.json(state), undefined, planOnly(state));
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	expect(screen.getByRole("slider")).toBeDefined();
 	expect(measuredReading()).toBeNull();
@@ -637,7 +654,7 @@ const recordedLast = {
 	last_firing: {
 		...lastCooling.last_firing,
 		id: recordedCooling.id,
-		schedule: recordedCooling.schedule,
+		schedule: summary(recordedCooling.schedule),
 		started_at: recordedCooling.started_at,
 		ended_at: recordedCooling.started_at + 545,
 	},
@@ -669,7 +686,7 @@ test.each([
 		"sends another firing",
 		async () => Response.json({ ...recordedRunning, id: heating.id + 1 }),
 	],
-])("keeps live readings and Stop when the kiln %s", async (_, record) => {
+])("keeps live readings and Stop when the kiln %s", async (failure, record) => {
 	vi.useFakeTimers({ now: (heating.started_at + 310) * 1000 });
 	renderStatus(async () => Response.json(heating), undefined, record);
 	await act(() => vi.advanceTimersByTimeAsync(30_000));
@@ -679,8 +696,14 @@ test.each([
 	expect(
 		screen.getByRole("button", { name: "Stop firing" }).matches(":disabled")
 	).toBe(false);
-	// Today's live line, with its warning.
-	expect(screen.getByText(CLEARS)).toBeDefined();
+	expect(screen.queryByRole("slider")).toBeNull();
+	expect(
+		screen.getByText(
+			failure === "never answers"
+				? "Loading schedule steps…"
+				: "Schedule steps unavailable."
+		)
+	).toBeDefined();
 });
 
 test("draws the last firing's plan, record and cooling, then live readings", async () => {
@@ -723,8 +746,12 @@ test.each([
 	],
 	[
 		"a plan out of range",
-		{ schedule: { name: "Odd", steps: [[0, 100, 1]] } },
-		async () => Response.json(recordedCooling),
+		{},
+		async () =>
+			Response.json({
+				...recordedCooling,
+				schedule: { name: "Drying", steps: [[0, 100, 1]] },
+			}),
 	],
 ])("leaves the last firing's card alone with %s", async (_, odd, record) => {
 	vi.useFakeTimers();
@@ -739,7 +766,8 @@ test.each([
 	);
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	expect(screen.getByText("Last firing")).toBeDefined();
-	expect(screen.getByRole("list", { name: "Schedule steps" })).toBeDefined();
+	expect(screen.queryByRole("list", { name: "Schedule steps" })).toBeNull();
+	expect(screen.getByText("Schedule steps unavailable.")).toBeDefined();
 	expect(screen.queryByRole("slider")).toBeNull();
 	expect(screen.queryByText("Measured")).toBeNull();
 });
@@ -750,7 +778,7 @@ test("tops the record up when the firing ends", async () => {
 	const firing = {
 		...heating,
 		id,
-		schedule,
+		schedule: summary(schedule),
 		started_at,
 		start_temperature: 20,
 	};
@@ -849,8 +877,14 @@ test("adds nothing to a cooling the kiln recorded to the end", async () => {
 
 test("drops the live line when a new firing reuses the id", async () => {
 	vi.useFakeTimers({ now: (heating.started_at + 12_000) * 1000 });
-	const kiln = { state: heating as object };
-	renderStatus(async () => Response.json(kiln.state));
+	const kiln = {
+		state: { ...heating, temperature: heating.temperature as number | null },
+	};
+	renderStatus(
+		async () => Response.json(kiln.state),
+		undefined,
+		() => planOnly(kiln.state)()
+	);
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	expect(screen.getByText("Measured")).toBeDefined();
 	kiln.state = {
@@ -859,6 +893,7 @@ test("drops the live line when a new firing reuses the id", async () => {
 		temperature: null,
 	};
 	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(screen.getByRole("slider")).toBeDefined();
 	expect(screen.queryByText("Measured")).toBeNull();
 });
 
@@ -877,7 +912,12 @@ test("reads again when an untimed last firing is replaced by one with its id", a
 			},
 			state: {
 				...recordedLast,
-				last_firing: { ...recordedLast.last_firing, ...firing, ended_at: 0 },
+				last_firing: {
+					...recordedLast.last_firing,
+					...firing,
+					schedule: summary(firing.schedule),
+					ended_at: 0,
+				},
 			},
 		};
 	};
@@ -895,3 +935,229 @@ test("reads again when an untimed last firing is replaced by one with its id", a
 	expect(screen.getByText("Second")).toBeDefined();
 	expect(measuredReading()).toContain("60 °C");
 });
+
+test("retries a missing plan without polling the record or losing Stop", async () => {
+	vi.useFakeTimers();
+	const read = vi
+		.fn()
+		.mockResolvedValueOnce(noRecord())
+		.mockResolvedValueOnce(Response.json(recordedRunning));
+	renderStatus(async () => Response.json(heating), undefined, read);
+	await act(() => vi.advanceTimersByTimeAsync(15_000));
+	expect(read).toHaveBeenCalledTimes(1);
+	const stop = screen.getByRole("button", { name: "Stop firing" });
+	fireEvent.click(screen.getByRole("button", { name: "Retry loading steps" }));
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(read.mock.calls).toEqual([
+		["/kiln/firing?since=0"],
+		["/kiln/firing?since=0"],
+	]);
+	expect(screen.getByText("Step 1 of 3")).toBeDefined();
+	expect(screen.getByRole("button", { name: "Stop firing" })).toBe(stop);
+});
+
+test("a changed steps hash drops the cached plan and reads the replacement in full", async () => {
+	vi.useFakeTimers();
+	const replacement = {
+		...recordedRunning,
+		schedule: { name: heating.schedule.name, steps: [[100, 900, 20]] },
+	};
+	let state = heating;
+	const pending = Promise.withResolvers<Response>();
+	const record = vi
+		.fn()
+		.mockResolvedValueOnce(Response.json(recordedRunning))
+		.mockReturnValueOnce(pending.promise);
+	renderStatus(async () => Response.json(state), undefined, record);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Step 1 of 3")).toBeDefined();
+	state = {
+		...heating,
+		schedule: summary(replacement.schedule),
+		temperature: 320,
+	};
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(screen.getByText("320.0")).toBeDefined();
+	expect(screen.getByText("Loading schedule steps…")).toBeDefined();
+	expect(screen.queryByRole("list", { name: "Schedule steps" })).toBeNull();
+	expect(screen.queryByRole("slider")).toBeNull();
+	expect(record.mock.calls).toEqual([
+		["/kiln/firing?since=0"],
+		["/kiln/firing?since=0"],
+	]);
+	pending.resolve(Response.json(replacement));
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Step 1 of 1")).toBeDefined();
+});
+
+test.each([undefined, -1, 1.5, 2 ** 32])(
+	"rejects an invalid state steps hash %s",
+	async (steps_hash) => {
+		renderStatus(async () =>
+			Response.json({
+				...heating,
+				schedule: { ...heating.schedule, steps_hash },
+			})
+		);
+		expect(await screen.findByText("Disconnected")).toBeDefined();
+	}
+);
+
+test("a late record cannot supply steps after the hash changes", async () => {
+	vi.useFakeTimers();
+	const late = Promise.withResolvers<Response>();
+	let state = heating;
+	const record = vi
+		.fn()
+		.mockReturnValueOnce(late.promise)
+		.mockResolvedValueOnce(noRecord());
+	renderStatus(async () => Response.json(state), undefined, record);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	state = {
+		...heating,
+		schedule: { ...heating.schedule, steps_hash: stepsHash([[100, 900, 20]]) },
+	};
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	late.resolve(Response.json(recordedRunning));
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Schedule steps unavailable.")).toBeDefined();
+	expect(screen.queryByRole("list", { name: "Schedule steps" })).toBeNull();
+	expect(screen.queryByRole("slider")).toBeNull();
+	expect(record).toHaveBeenCalledTimes(2);
+});
+
+test("shows an untimed firing's steps and plan without its recorded line", async () => {
+	layOutChart();
+	renderStatus(
+		async () => Response.json(unsynced),
+		undefined,
+		async () =>
+			Response.json({ ...recordedRunning, id: unsynced.id, started_at: 0 })
+	);
+	expect(await screen.findByText("Step 1 of 3")).toBeDefined();
+	expect(screen.getByRole("list", { name: "Schedule steps" })).toBeDefined();
+	expect(
+		screen.getByText("measured temperature on the chart are unavailable", {
+			exact: false,
+		})
+	).toBeDefined();
+	expect(measuredPaths()).toEqual([]);
+	expect(screen.queryByText("Measured")).toBeNull();
+});
+
+test("an untimed firing's end keeps its steps but draws only the record read after it", async () => {
+	vi.useFakeTimers();
+	const { id, schedule, start_temperature } = recordedCooling;
+	const ended = Promise.withResolvers<Response>();
+	const kiln: { state: object } = {
+		state: {
+			...unsynced,
+			id,
+			schedule: summary(schedule),
+			start_temperature,
+		},
+	};
+	const record = vi
+		.fn()
+		.mockResolvedValueOnce(
+			Response.json({ ...recordedCooling, started_at: 0, cooling: null })
+		)
+		.mockReturnValueOnce(ended.promise);
+	renderStatus(async () => Response.json(kiln.state), undefined, record);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByRole("slider")).toBeDefined();
+	kiln.state = {
+		...recordedLast,
+		last_firing: { ...recordedLast.last_firing, started_at: 0, ended_at: 0 },
+	};
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(screen.getByText("Last firing")).toBeDefined();
+	expect(record).toHaveBeenCalledTimes(2);
+	expect(screen.getByRole("list", { name: "Schedule steps" })).toBeDefined();
+	expect(screen.queryByRole("slider")).toBeNull();
+	ended.resolve(Response.json({ ...recordedCooling, started_at: 0 }));
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(measuredReading()).toMatch(LAST_SAMPLE);
+	expect(record.mock.calls).toEqual([
+		["/kiln/firing?since=0"],
+		["/kiln/firing?since=0"],
+	]);
+});
+
+test("ends the cooling line at the threshold when the record arrives later", async () => {
+	const { started_at } = recordedCooling;
+	vi.useFakeTimers({ now: (started_at + 1200) * 1000 });
+	const pending = Promise.withResolvers<Response>();
+	const opening = { ...recordedLast.opening, phase: "ready" };
+	const kiln = { state: { ...recordedLast, opening, temperature: 49.9 } };
+	renderStatus(
+		async () => Response.json(kiln.state),
+		undefined,
+		() => pending.promise
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	kiln.state = { ...kiln.state, temperature: 49.8 };
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(screen.getByText("49.8")).toBeDefined();
+	expect(screen.getByText("Loading schedule steps…")).toBeDefined();
+	pending.resolve(Response.json(recordedCooling));
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(measuredReading()).toContain("49.9 °C");
+});
+
+test("starts the cooling line again when the same firing ends again", async () => {
+	const { started_at } = recordedCooling;
+	vi.useFakeTimers({ now: (started_at + 1200) * 1000 });
+	const opening = { ...recordedLast.opening, phase: "ready" };
+	const kiln = { state: { ...recordedLast, opening, temperature: 49.9 } };
+	renderStatus(
+		async () => Response.json(kiln.state),
+		undefined,
+		async () => Response.json(recordedCooling)
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(measuredReading()).toContain("49.9 °C");
+	const { last_firing } = recordedLast;
+	kiln.state = {
+		...kiln.state,
+		last_firing: { ...last_firing, ended_at: last_firing.ended_at + 60 },
+		temperature: 49.5,
+	};
+	await act(() => vi.advanceTimersByTimeAsync(5100));
+	expect(measuredReading()).toContain("49.5 °C");
+});
+
+test.each([
+	["a running firing", "loads", heating, recordedRunning],
+	["a running firing", "fails", heating, undefined],
+	["the last firing", "loads", recordedLast, recordedCooling],
+	["the last firing", "fails", recordedLast, undefined],
+])(
+	"retrying the steps of %s focuses the page heading when it %s",
+	async (_, __, state, record) => {
+		vi.useFakeTimers();
+		const answer = Promise.withResolvers<Response>();
+		const read = vi
+			.fn()
+			.mockResolvedValueOnce(noRecord())
+			.mockReturnValueOnce(answer.promise);
+		renderStatus(async () => Response.json(state), undefined, read);
+		await act(() => vi.advanceTimersByTimeAsync(100));
+		const retry = screen.getByRole("button", { name: "Retry loading steps" });
+		retry.focus();
+		fireEvent.click(retry);
+		const heading = screen.getByRole("heading", { name: "Status" });
+		await act(() => vi.advanceTimersByTimeAsync(100));
+		expect(screen.getByText("Loading schedule steps…")).toBeDefined();
+		expect(document.activeElement).toBe(heading);
+		answer.resolve(record ? Response.json(record) : noRecord());
+		await act(() => vi.advanceTimersByTimeAsync(100));
+		expect(read).toHaveBeenCalledTimes(2);
+		expect(
+			record
+				? screen.getByRole("list", { name: "Schedule steps" })
+				: screen.getByRole("button", { name: "Retry loading steps" })
+		).toBeDefined();
+		expect(document.activeElement).toBe(heading);
+	}
+);
