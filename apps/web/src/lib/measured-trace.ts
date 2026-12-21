@@ -25,8 +25,29 @@ const MIN_SPACING = 30;
 // Slack for the 5 s polling, before a missing sample counts as a gap.
 const GAP_SLACK = 120;
 
+/**
+ * The recorded line's firing and cooling, to draw apart. The firing's runs to
+ * the first cooling sample so the two meet, unless a sample is missing there.
+ */
+export function splitCooling(
+	points: readonly MeasuredPoint[],
+	coolingFrom = Number.POSITIVE_INFINITY
+) {
+	const found = points.findIndex(({ seconds }) => seconds >= coolingFrom);
+	const start = found < 0 ? points.length : found;
+	const joined =
+		typeof points[start - 1]?.measured === "number" &&
+		typeof points[start]?.measured === "number";
+	return {
+		firing: points.slice(0, joined ? start + 1 : start),
+		cooling: points.slice(start),
+	};
+}
+
 /** What the kiln recorded, on the plan's time axis. */
 export interface RecordedLine {
+	/** Seconds at which the cooling starts, once the firing has ended. */
+	coolingFrom?: number;
 	/** Samples after the last reading, when the kiln had none or was off. */
 	missing: readonly MeasuredPoint[];
 	/** Ends at a reading. */
@@ -60,6 +81,7 @@ export function recordedLine({
 	const end = points.findLastIndex(({ measured }) => measured !== null) + 1;
 	return end > 0
 		? {
+				coolingFrom: cooling?.started_after_s,
 				missing: points.slice(end),
 				points: points.slice(0, end),
 				spacing: cooling?.samples.length ? cooling.interval_s : interval_s,

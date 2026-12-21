@@ -1,7 +1,7 @@
 import type { FiringRecord } from "@esphome-kiln-controller/contract";
 import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { firingMutationKey, firingRecordKey } from "./firing";
 import type { RecordedFiring } from "./kiln-state";
 import { chartIdentity, validStep } from "./kiln-state";
@@ -336,6 +336,29 @@ export async function readFiringRecord(
 /** A longer gap between readings can hide a sample, so the record is topped up. */
 export const TOP_UP_GAP = RECORD_LIMITS.firing.interval * 1000;
 
+/**
+ * How often the record is polled while the kiln adds to it, far less often than
+ * /kiln/state: two new samples while firing, one while cooling.
+ */
+export const RECORD_POLL_INTERVAL = 120_000;
+
+/** The cooling rate isn't shown from a record last read longer ago than this. */
+export const COOLING_STALE = 300_000;
+
+/**
+ * Whether the kiln has stopped adding to the record. It stops for good at its
+ * first cooling sample at or below the opening threshold, even if the
+ * temperature rises again.
+ */
+function isFinal(record: FiringRecord | undefined, threshold?: number) {
+	return Boolean(
+		threshold !== undefined &&
+			record?.cooling?.samples.some(
+				(sample) => sample !== null && sample <= threshold
+			)
+	);
+}
+
 const runningKey = (identity: string | undefined) =>
 	[...firingRecordKey, identity, "running"] as const;
 const endedKey = (identity: string | undefined) =>
@@ -345,35 +368,59 @@ const endedKey = (identity: string | undefined) =>
  * The plan and measured line from a single complete record. Pass the
  * firing from the newest reading, or undefined if its record isn't needed.
  *
- * Never polls. It reads the record on mount, after a gap in the readings
- * longer than TOP_UP_GAP, and when the firing ends, and only while connected.
+ * It reads the record on mount, after a gap in the readings longer than
+ * TOP_UP_GAP, and when the firing ends, and only while connected. While
+ * `recording` it also polls for new samples every RECORD_POLL_INTERVAL, once it
+ * has a record and until that's final. An untimed record would have to be read
+ * in full each time, so it isn't polled. A failed poll waits for the next one.
+ *
  * A start, stop, resume or discard cancels an unfinished read, which starts
- * again once the action has settled and the kiln is connected. Any failure leaves the line as it was.
+ * again once the action has settled and the kiln is connected. Any failure
+ * leaves the line as it was.
  */
 export function useFiringRecord(
 	firing: RecordedFiring | undefined,
 	{
 		connected,
+		recording = false,
 		endedAt,
+		threshold,
 		updatedAt,
-	}: { connected: boolean; endedAt?: number; updatedAt: number }
+	}: {
+		connected: boolean;
+		/** Whether the kiln is adding samples: it's firing, or cooling after it. */
+		recording?: boolean;
+		endedAt?: number;
+		/** The opening threshold in °C, once the firing has ended. */
+		threshold?: number;
+		updatedAt: number;
+	}
 ) {
 	const client = useQueryClient();
 	const known = firing && firing.id > 0 ? firing : undefined;
 	const identity = known && chartIdentity(known);
-	const { data, refetch, isFetching, isError } = useQuery({
-		queryKey:
-			endedAt === undefined
-				? runningKey(identity)
-				: [...endedKey(identity), endedAt],
-		queryFn: ({ queryKey, signal }) =>
-			known
-				? readFiringRecord(
-						known,
-						client.getQueryData<FiringRecord>(queryKey),
-						signal
-					)
-				: Promise.reject(new NoRecordError("No firing to read")),
+	const ended = endedAt !== undefined;
+	const queryKey = ended
+		? [...endedKey(identity), endedAt]
+		: runningKey(identity);
+	// Why the newest read was sent. A poll that fails isn't retried.
+	const reason = useRef<"needed" | "poll">("needed");
+	const { data, dataUpdatedAt, refetch, isFetching, isError } = useQuery({
+		queryKey,
+		queryFn: async ({ signal }) => {
+			if (!known) {
+				throw new NoRecordError("No firing to read");
+			}
+			const record = await readFiringRecord(
+				known,
+				client.getQueryData<FiringRecord>(queryKey),
+				signal
+			);
+			// A read sent while the firing ran can be answered after its end. If
+			// saving Stop failed the firing can still resume, so its cooling is only
+			// kept under the end's key. That read asks for all of it.
+			return ended ? record : { ...record, cooling: null };
+		},
 		// The end has a key of its own, so its read never joins one sent before
 		// the firing ended. It carries on from the running firing's copy, or only
 		// its steps without a start time: the samples could be another firing's.
@@ -386,6 +433,9 @@ export function useFiringRecord(
 				? { ...copy, samples: [], cooling: null }
 				: copy;
 		},
+		// Copying isn't reading: the copy is as old as its last read.
+		initialDataUpdatedAt: () =>
+			client.getQueryState(runningKey(identity))?.dataUpdatedAt,
 		// The effect below decides when to read.
 		enabled: false,
 		staleTime: Number.POSITIVE_INFINITY,
@@ -394,7 +444,9 @@ export function useFiringRecord(
 		gcTime: known && known.started_at > 0 ? Number.POSITIVE_INFINITY : 0,
 		networkMode: "always",
 		retry: (failures, error) =>
-			failures < 2 && !(error instanceof NoRecordError),
+			reason.current === "needed" &&
+			failures < 2 &&
+			!(error instanceof NoRecordError),
 		retryDelay: 5000,
 	});
 
@@ -408,6 +460,23 @@ export function useFiringRecord(
 
 	const acting = useIsMutating({ mutationKey: firingMutationKey }) > 0;
 	const lastReading = useRef<{ firing: string; at: number } | null>(null);
+	// By the readings' clock, like lastReading.
+	const lastAttempt = useRef(0);
+	const final = isFinal(data, threshold);
+	const polls = Boolean(
+		recording && !final && data !== undefined && known && known.started_at > 0
+	);
+	const read = useCallback(() => {
+		reason.current = "needed";
+		void refetch();
+	}, [refetch]);
+	const poll = useCallback(() => {
+		// A read that takes longer than the interval carries on, with its retries.
+		if (!client.isFetching({ queryKey: firingRecordKey })) {
+			reason.current = "poll";
+			void refetch();
+		}
+	}, [client, refetch]);
 	useEffect(() => {
 		if (!identity) {
 			lastReading.current = null;
@@ -424,9 +493,27 @@ export function useFiringRecord(
 		const current = `${identity} ${endedAt}`;
 		lastReading.current = { firing: current, at: updatedAt };
 		if (previous?.firing !== current || updatedAt - previous.at > TOP_UP_GAP) {
-			void refetch();
+			lastAttempt.current = updatedAt;
+			read();
+		} else if (
+			polls &&
+			// Either way, in case the browser's clock was set back.
+			Math.abs(updatedAt - lastAttempt.current) >= RECORD_POLL_INTERVAL
+		) {
+			lastAttempt.current = updatedAt;
+			poll();
 		}
-	}, [acting, client, connected, endedAt, identity, refetch, updatedAt]);
+	}, [
+		acting,
+		client,
+		connected,
+		endedAt,
+		identity,
+		poll,
+		polls,
+		read,
+		updatedAt,
+	]);
 	// Every firing action cancels a read in flight, so read again after it. Its
 	// start is what counts: one sent while disconnected can fail before a render
 	// ever sees it pending.
@@ -453,7 +540,12 @@ export function useFiringRecord(
 	// Up to 2520 points, so only worked out again when a read changes them.
 	const line = useMemo(() => data && recordedLine(data), [data]);
 	return {
+		cooling: data?.cooling ?? null,
+		/** Whether the kiln has finished recording the cooling. */
+		final,
 		line,
+		/** When the record was last read in full or topped up, 0 if never. */
+		readAt: dataUpdatedAt,
 		steps: data?.schedule.steps,
 		loading: Boolean(
 			!data && connected && identity && (isFetching || !isError)
@@ -462,7 +554,8 @@ export function useFiringRecord(
 			connected && identity && isError && !acting && !isFetching
 				? () => {
 						if (!client.isMutating({ mutationKey: firingMutationKey })) {
-							void refetch();
+							lastAttempt.current = updatedAt;
+							read();
 						}
 					}
 				: undefined,

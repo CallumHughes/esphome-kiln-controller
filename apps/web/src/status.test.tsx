@@ -6,6 +6,7 @@ import {
 	fireEvent,
 	render,
 	screen,
+	within,
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
@@ -407,7 +408,7 @@ function measuredReading() {
 	fireEvent.keyDown(chart, { key: "Home" });
 	for (let stop = 0; stop <= Number(chart.getAttribute("aria-valuemax")); ) {
 		const text = chart.getAttribute("aria-valuetext") ?? "";
-		if (text.startsWith("Measured")) {
+		if (text.startsWith("Measured") || text.startsWith("Cooling")) {
 			return text;
 		}
 		stop += 1;
@@ -623,14 +624,15 @@ test("opening guidance stays steady through normal polling", async () => {
 });
 
 const CLEARS = "Leaving or reloading this page clears the measured line.";
-const LAST_SAMPLE = /^Measured · .* · 83\.2 °C$/u;
+const COOLING_98 = /^Cooling · .* · 98 °C$/u;
+const LAST_SAMPLE = /^Cooling · .* · 83\.2 °C$/u;
 
 /** The measured lines' path data as drawn: the recorded line, then the live. */
-function measuredPaths() {
+function measuredPaths(line: "cooling" | "measured" = "measured") {
 	return [
 		...screen
 			.getByRole("slider")
-			.querySelectorAll('path[stroke="var(--color-measured)"]'),
+			.querySelectorAll(`path[stroke="var(--color-${line})"]`),
 	].map((path) => path.getAttribute("d") ?? "");
 }
 
@@ -832,7 +834,78 @@ test("draws the cooling on from the firing, broken at its gap", async () => {
 		async () => Response.json(recordedCooling)
 	);
 	await screen.findByText("Measured");
-	expect(measuredPaths().map(stretches)).toEqual([[14, 1]]);
+	// They meet at the first cooling sample.
+	expect(measuredPaths().map(stretches)).toEqual([[11]]);
+	expect(measuredPaths("cooling").map(stretches)).toEqual([[4, 1]]);
+	expect(dots()).toEqual([]);
+	expect(screen.getByText("Cooling")).toBeDefined();
+});
+
+/** The small dots on samples with no neighbours, by colour. */
+function dots() {
+	return [
+		...screen
+			.getByRole("slider")
+			.querySelectorAll('.recharts-reference-dot-dot[r="3"]'),
+	].map((dot) => dot.getAttribute("fill"));
+}
+
+test.each([
+	["the firing's last sample", [20, 50, null], [100, 99, 98], [2], [3], []],
+	["the cooling's first sample", [20, 50, 90], [null, 99, 98], [3], [2], []],
+	[
+		"every sample around a lone one of each",
+		[20, null, 50, null],
+		[null, 99, null, 97, 96],
+		[1, 1],
+		[1, 2],
+		["measured", "measured", "cooling"],
+	],
+] as const)(
+	"leaves a gap between the firing and its cooling without %s",
+	async (_, samples, coolingSamples, firing, after, alone) => {
+		layOutChart();
+		renderStatus(
+			async () =>
+				Response.json({
+					...recordedLast,
+					temperature: null,
+					opening: {
+						...lastCooling.opening,
+						phase: "unknown",
+						valid_for_ms: 0,
+					},
+				}),
+			undefined,
+			async () =>
+				Response.json({
+					...recordedCooling,
+					samples,
+					cooling: { ...recordedCooling.cooling, samples: coolingSamples },
+				})
+		);
+		await screen.findByText("Measured");
+		expect(measuredPaths().map(stretches)).toEqual([firing]);
+		expect(measuredPaths("cooling").map(stretches)).toEqual([after]);
+		expect(dots()).toEqual(alone.map((line) => `var(--color-${line})`));
+	}
+);
+
+test("draws live cooling readings in the cooling colour", async () => {
+	layOutChart();
+	const { started_at } = recordedCooling;
+	vi.useFakeTimers({ now: (started_at + 600) * 1000 });
+	const record = { ...recordedCooling, cooling: null };
+	renderStatus(
+		async () => Response.json({ ...recordedLast, temperature: 98 }),
+		undefined,
+		// The kiln's record of the end hasn't arrived.
+		async () => Response.json(record)
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(measuredPaths().map(stretches)).toEqual([[10]]);
+	expect(measuredPaths("cooling").map(stretches)).toEqual([[2]]);
+	expect(measuredReading()).toMatch(COOLING_98);
 });
 
 test("ends the cooling line at the first reading ready to open", async () => {
@@ -1161,3 +1234,563 @@ test.each([
 		expect(document.activeElement).toBe(heading);
 	}
 );
+
+const UNAVAILABLE = "Cooling rate unavailable";
+const RATE = /^(?:Cooling at|Cooling rate|Temperature (?:steady|rising))/u;
+
+/** `count` cooling samples falling by `rate` °C/h. */
+const cooled = (count: number, rate = 90) =>
+	Array.from({ length: count }, (_, index) => 600 - (index * rate) / 30);
+
+/** A kiln cooling from the recorded firing, 20 minutes after it ended. */
+function coolingKiln(
+	samples: (number | null)[],
+	{
+		state = { ...recordedLast, temperature: 560 } as object,
+		startedAt = recordedCooling.started_at,
+	} = {}
+) {
+	const { ended_at } = recordedLast.last_firing;
+	vi.useFakeTimers({ now: (ended_at + 1200) * 1000 });
+	const kiln = {
+		down: false as boolean,
+		reads: [] as string[],
+		/** Undefined for a kiln that has no record. */
+		samples: samples as (number | null)[] | undefined,
+		state,
+	};
+	renderStatus(
+		() =>
+			kiln.down
+				? Promise.reject(new TypeError("offline"))
+				: Promise.resolve(Response.json(kiln.state)),
+		undefined,
+		(url) => {
+			kiln.reads.push(url);
+			if (!kiln.samples) {
+				return Promise.resolve(noRecord());
+			}
+			// Always the whole record's shape, with the samples from `since` on.
+			const since = Number(url.split("=")[1]);
+			const { length } = recordedCooling.samples;
+			return Promise.resolve(
+				Response.json({
+					...recordedCooling,
+					started_at: startedAt,
+					samples: recordedCooling.samples.slice(since),
+					cooling: {
+						...recordedCooling.cooling,
+						samples: kiln.samples.slice(Math.max(0, since - length)),
+					},
+				})
+			);
+		}
+	);
+	return kiln;
+}
+
+const pass = (ms = 100) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+test.each(["completed", "cancelled"])(
+	"shows the cooling rate after a firing that was %s",
+	async (outcome) => {
+		const last_firing = { ...recordedLast.last_firing, outcome };
+		coolingKiln(cooled(8), { state: { ...recordedLast, last_firing } });
+		await pass();
+		const rate = screen.getByText("Cooling at 90 °C/h");
+		expect(rate.closest('[data-slot="card"]')?.textContent).toContain(
+			"Current temperature"
+		);
+		// Not read out on every update.
+		expect(rate.closest("[aria-live], [role=status]")).toBeNull();
+	}
+);
+
+test.each([
+	["steady", cooled(8, 3), "Temperature steady"],
+	["rising", cooled(8, -40), "Temperature rising"],
+	["measured too few times", cooled(4), UNAVAILABLE],
+	["missing its newest sample", [...cooled(8), null], UNAVAILABLE],
+])("says when the temperature is %s", async (_, samples, text) => {
+	coolingKiln(samples);
+	await pass();
+	expect(screen.getByText(RATE).textContent).toBe(text);
+});
+
+test("refreshes the rate every 2 minutes while cooling, then stops", async () => {
+	const kiln = coolingKiln(cooled(4));
+	await pass();
+	expect(screen.getByText(UNAVAILABLE)).toBeDefined();
+	kiln.samples = cooled(5);
+	await pass(115_000);
+	expect(kiln.reads).toHaveLength(1);
+	await pass(10_000);
+	expect(kiln.reads).toEqual(["/kiln/firing?since=0", "/kiln/firing?since=14"]);
+	expect(screen.getByText("Cooling at 90 °C/h")).toBeDefined();
+	kiln.state = {
+		...recordedLast,
+		opening: { ...recordedLast.opening, phase: "ready" },
+		temperature: 49,
+	};
+	await pass(300_000);
+	expect(screen.queryByText(RATE)).toBeNull();
+	expect(kiln.reads).toHaveLength(2);
+});
+
+test("a slow refresh holds up neither the readings nor the rate", async () => {
+	const kiln = coolingKiln(cooled(8));
+	await pass();
+	const answer = fetch;
+	const slow: string[] = [];
+	vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+		if (url.startsWith("/kiln/firing")) {
+			slow.push(url);
+			return new Promise(() => undefined);
+		}
+		return answer(url, init);
+	});
+	kiln.state = { ...recordedLast, temperature: 551 };
+	await pass(130_000);
+	expect(slow).toHaveLength(1);
+	expect(screen.getByText("551.0")).toBeDefined();
+	expect(screen.getByText("Connected")).toBeDefined();
+	expect(screen.getByText("Cooling at 90 °C/h")).toBeDefined();
+});
+
+test("withdraws the rate once the record is over 5 minutes old", async () => {
+	const kiln = coolingKiln(cooled(8));
+	await pass();
+	kiln.samples = undefined;
+	await pass(295_000);
+	expect(screen.getByText("Cooling at 90 °C/h")).toBeDefined();
+	await pass(10_000);
+	expect(screen.getByText(UNAVAILABLE)).toBeDefined();
+	kiln.samples = cooled(10);
+	await pass(120_000);
+	expect(screen.getByText("Cooling at 90 °C/h")).toBeDefined();
+});
+
+test("withdraws the rate while disconnected, then hides it with the advisory", async () => {
+	const kiln = coolingKiln(cooled(8));
+	await pass();
+	kiln.down = true;
+	await pass(5000);
+	expect(screen.getByText("Disconnected")).toBeDefined();
+	expect(screen.getByText(UNAVAILABLE)).toBeDefined();
+	await pass(30_000);
+	expect(screen.queryByText(RATE)).toBeNull();
+});
+
+test("hides the rate on a sensor fault", async () => {
+	const kiln = coolingKiln(cooled(8));
+	await pass();
+	kiln.state = {
+		...recordedLast,
+		temperature: null,
+		opening: { ...recordedLast.opening, phase: "unknown", valid_for_ms: 0 },
+	};
+	await pass(5000);
+	expect(screen.getByText("Sensor not ready")).toBeDefined();
+	expect(screen.queryByText(RATE)).toBeNull();
+});
+
+test("a new firing hides the rate, and its cooling starts without one", async () => {
+	const kiln = coolingKiln(cooled(8));
+	await pass();
+	kiln.state = { ...heating, temperature: 550 };
+	await pass(5000);
+	expect(screen.queryByText(RATE)).toBeNull();
+	// The same firing resumed and ended again: only the end differs.
+	const { last_firing } = recordedLast;
+	kiln.samples = [550];
+	kiln.state = {
+		...recordedLast,
+		last_firing: { ...last_firing, ended_at: last_firing.ended_at + 1300 },
+	};
+	await pass(5000);
+	expect(screen.getByText(UNAVAILABLE)).toBeDefined();
+});
+
+test("doesn't give a rate without the firing's start time", async () => {
+	const last_firing = {
+		...recordedLast.last_firing,
+		started_at: 0,
+		ended_at: 0,
+	};
+	const kiln = coolingKiln(cooled(8), {
+		startedAt: 0,
+		state: { ...recordedLast, last_firing },
+	});
+	await pass(300_000);
+	expect(screen.getByText(UNAVAILABLE)).toBeDefined();
+	expect(kiln.reads).toHaveLength(1);
+	expect(measuredReading()).toContain("579 °C");
+});
+
+test("a hot kiln without a last firing shows no rate", async () => {
+	coolingKiln(cooled(8), {
+		state: { ...idle, opening: recordedLast.opening, temperature: 300 },
+	});
+	await pass();
+	expect(screen.getByText("300.0")).toBeDefined();
+	expect(screen.queryByText(RATE)).toBeNull();
+});
+
+/** A kiln `elapsed` seconds into a firing that heats 1 °C every 50 s. */
+function firingKiln(elapsed: number) {
+	vi.useFakeTimers({ now: (heating.started_at + elapsed) * 1000 });
+	const seconds = () => Math.floor(Date.now() / 1000) - heating.started_at;
+	const kiln = {
+		cancels: 0,
+		pages: [] as AbortSignal[],
+		reads: [] as string[],
+		/** How the kiln answers a read of the record, if not with it. */
+		reply: undefined as (() => Promise<Response>) | undefined,
+	};
+	vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+		if (url === "/kiln/state") {
+			return Promise.resolve(
+				Response.json({ ...heating, temperature: 20 + seconds() / 50 })
+			);
+		}
+		if (url === "/kiln/schedule/cancel") {
+			kiln.cancels += 1;
+			return Promise.resolve(Response.json({ status: "ok" }));
+		}
+		kiln.reads.push(url);
+		kiln.pages.push(init.signal as AbortSignal);
+		if (kiln.reply) {
+			return kiln.reply();
+		}
+		const samples = Array.from(
+			{ length: Math.floor(seconds() / 60) + 1 },
+			(_, index) => 20 + (index * 60) / 50
+		);
+		return Promise.resolve(
+			Response.json({
+				...recordedRunning,
+				samples: samples.slice(Number(url.split("=")[1])),
+			})
+		);
+	});
+	render(
+		<QueryClientProvider client={new QueryClient()}>
+			<MemoryRouter>
+				<Status />
+			</MemoryRouter>
+		</QueryClientProvider>
+	);
+	return kiln;
+}
+
+/** The points of a drawn line without breaks. */
+const drawn = (path = "") =>
+	path
+		.slice(1)
+		.split("L")
+		.map((point) => point.split(",").map(Number));
+
+test("joins the live line to the record across a poll during a firing", async () => {
+	layOutChart();
+	const kiln = firingKiln(310);
+	await pass();
+	expect(measuredPaths().map(stretches)).toEqual([[6], [2]]);
+	await pass(115_000);
+	const before = measuredPaths();
+	expect(kiln.reads).toEqual(["/kiln/firing?since=0"]);
+	await pass(5000);
+	expect(kiln.reads).toEqual(["/kiln/firing?since=0", "/kiln/firing?since=5"]);
+	const after = measuredPaths();
+	// Two more samples, at 360 and 420 s, and one unbroken live line from there.
+	expect(after.map(stretches)).toEqual([[8], [2]]);
+	expect(stretches(before[0])).toEqual([6]);
+	const [recorded = [], live = []] = after.map(drawn);
+	expect(live[0]).toEqual(recorded.at(-1));
+	const line = [...recorded, ...live.slice(1)];
+	const times = line.map(([x]) => x);
+	expect(times).toEqual([...new Set(times)].sort((a = 0, b = 0) => a - b));
+	const heights = line.map(([, y]) => y);
+	expect(heights).toEqual([...heights].sort((a = 0, b = 0) => b - a));
+	expect(dots()).toEqual([]);
+	expect(measuredReading()).toContain("28.6 °C");
+	expect(screen.getByText("Step 1 of 3")).toBeDefined();
+	// The rate is only for cooling.
+	expect(screen.queryByText(RATE)).toBeNull();
+});
+
+test("a failed poll during a firing keeps the line, the readings and Stop", async () => {
+	layOutChart();
+	const kiln = firingKiln(310);
+	await pass();
+	const [recorded] = measuredPaths();
+	kiln.reply = async () => noRecord();
+	await pass(125_000);
+	expect(kiln.reads).toHaveLength(2);
+	expect(stretches(measuredPaths()[0])).toEqual(stretches(recorded));
+	expect(measuredPaths()).toHaveLength(2);
+	expect(screen.getByText("Connected")).toBeDefined();
+	expect(screen.queryByRole("alert")).toBeNull();
+	expect(
+		screen.getByRole("button", { name: "Stop firing" }).matches(":disabled")
+	).toBe(false);
+});
+
+test("Stop cancels a slow poll during a firing without waiting for it", async () => {
+	const kiln = firingKiln(310);
+	await pass();
+	kiln.reply = () => new Promise(() => undefined);
+	await pass(121_000);
+	expect(kiln.reads).toHaveLength(2);
+	expect(kiln.pages[1]?.aborted).toBe(false);
+	fireEvent.click(screen.getByRole("button", { name: "Stop firing" }));
+	fireEvent.click(
+		within(screen.getByRole("alertdialog")).getByRole("button", {
+			name: "Stop firing",
+		})
+	);
+	await pass(0);
+	expect(kiln.cancels).toBe(1);
+	expect(kiln.pages[1]?.aborted).toBe(true);
+});
+
+// The kiln's last sample is at the opening threshold, where it stops for good.
+const FINISHED = [55, 54, 53, 52, 51, 50];
+const rebounded = { ...recordedLast, temperature: 51 };
+
+const status = () => ({
+	coolingLines: measuredPaths("cooling").map(stretches),
+	inspected: measuredReading()?.split(" · ").at(-1),
+	rate: screen.getByText(RATE).textContent,
+	warning: screen.queryByText("Heater off. Keep the kiln closed.") !== null,
+});
+// The recorded cooling with no live line after it. The advisory still warns.
+const FINISHED_STATUS = {
+	coolingLines: [[6]],
+	inspected: "50 °C",
+	rate: UNAVAILABLE,
+	warning: true,
+};
+
+test("a finished record gives no rate or live line once the kiln warms again", async () => {
+	layOutChart();
+	const kiln = coolingKiln(FINISHED, { state: rebounded });
+	await pass();
+	expect(status()).toEqual(FINISHED_STATUS);
+	await pass(300_000);
+	expect(status()).toEqual(FINISHED_STATUS);
+	expect(kiln.reads).toHaveLength(1);
+});
+
+test("withdraws the rate when the kiln warms again while on the page", async () => {
+	layOutChart();
+	const kiln = coolingKiln(FINISHED.slice(0, -1), {
+		state: { ...recordedLast, temperature: 50.6 },
+	});
+	await pass();
+	expect(screen.getByText("Cooling at 30 °C/h")).toBeDefined();
+	kiln.samples = FINISHED;
+	kiln.state = {
+		...recordedLast,
+		opening: { ...recordedLast.opening, phase: "ready" },
+		temperature: 49.9,
+	};
+	await pass(60_000);
+	expect(screen.getByText("Ready to open")).toBeDefined();
+	// The live line ends at the threshold before the record does.
+	expect(measuredReading()).toContain("49.9 °C");
+	expect(kiln.reads).toHaveLength(1);
+	kiln.state = rebounded;
+	await pass(65_000);
+	expect(kiln.reads).toHaveLength(2);
+	expect(status()).toEqual(FINISHED_STATUS);
+	await pass(300_000);
+	expect(status()).toEqual(FINISHED_STATUS);
+	expect(kiln.reads).toHaveLength(2);
+});
+
+const ESTIMATE = /^Estimated to reach 50 °C ·/u;
+const ADVISORY = "Advisory opening threshold · 50 °C";
+const KEEP_CLOSED = "Heater off. Keep the kiln closed.";
+
+const estimatedAt = () =>
+	screen.queryByText(ESTIMATE)?.querySelector("time")?.dateTime;
+
+test("estimates when the kiln will be cool enough to open", async () => {
+	const kiln = coolingKiln(cooled(8));
+	await pass();
+	const estimate = screen.getByText(ESTIMATE);
+	// 569.5 / 90 h × ln(559 / 30) after the newest sample, up to the next
+	// quarter hour.
+	const at = new Date((recordedCooling.started_at + 68_100) * 1000);
+	expect(estimate.textContent).toBe(
+		`Estimated to reach 50 °C · ${at.toLocaleString()}`
+	);
+	expect(estimatedAt()).toBe(at.toISOString());
+	const card = estimate.closest('[data-slot="card"]');
+	expect(card?.textContent).toContain(KEEP_CLOSED);
+	// The estimate names the threshold already.
+	expect(screen.queryByText(ADVISORY)).toBeNull();
+	// Not read out on every update.
+	expect(estimate.closest("[aria-live], [role=status]")).toBeNull();
+	// It comes from the record, so readings in between don't move it.
+	kiln.state = { ...recordedLast, temperature: 400 };
+	await pass(60_000);
+	expect(screen.getByText("400.0")).toBeDefined();
+	expect(estimatedAt()).toBe(at.toISOString());
+	expect(kiln.reads).toHaveLength(1);
+});
+
+test("still estimates while the kiln cools too slowly to give a rate", async () => {
+	const kiln = coolingKiln(cooled(14, 3));
+	await pass();
+	expect(screen.getByText(RATE).textContent).toBe("Temperature steady");
+	expect(estimatedAt()).toBeUndefined();
+	kiln.samples = cooled(15, 3);
+	await pass(125_000);
+	expect(screen.getByText(RATE).textContent).toBe("Temperature steady");
+	expect(estimatedAt()).toBeDefined();
+});
+
+test("shows the advisory threshold whenever there's no estimate", async () => {
+	const kiln = coolingKiln(cooled(4));
+	/** Which of the two lines show, always under the warning. */
+	const lines = () => {
+		expect(screen.getByText(KEEP_CLOSED)).toBeDefined();
+		return [ESTIMATE, ADVISORY].map(
+			(line) => screen.queryAllByText(line).length
+		);
+	};
+	await pass();
+	expect(lines()).toEqual([0, 1]);
+	kiln.samples = cooled(5);
+	await pass(125_000);
+	expect(lines()).toEqual([1, 0]);
+	kiln.samples = [...cooled(5), null];
+	await pass(125_000);
+	expect(lines()).toEqual([0, 1]);
+	kiln.state = {
+		...recordedLast,
+		opening: { ...recordedLast.opening, phase: "ready" },
+		temperature: 49,
+	};
+	await pass(5000);
+	expect(screen.getByText("Ready to open")).toBeDefined();
+	expect(screen.queryByText(ESTIMATE)).toBeNull();
+	expect(screen.getByText(ADVISORY)).toBeDefined();
+});
+
+type CoolingKiln = ReturnType<typeof coolingKiln>;
+
+test.each<[string, (kiln: CoolingKiln) => void, number]>([
+	[
+		"the kiln is ready to open",
+		(kiln) => {
+			kiln.state = {
+				...recordedLast,
+				opening: { ...recordedLast.opening, phase: "ready" },
+				temperature: 49,
+			};
+		},
+		5000,
+	],
+	[
+		"the kiln is disconnected",
+		(kiln) => {
+			kiln.down = true;
+		},
+		5000,
+	],
+	[
+		"the record is over 5 minutes old",
+		(kiln) => {
+			kiln.samples = undefined;
+		},
+		305_000,
+	],
+	[
+		"the sensor fails",
+		(kiln) => {
+			kiln.state = {
+				...recordedLast,
+				opening: { ...recordedLast.opening, phase: "unknown", valid_for_ms: 0 },
+				temperature: null,
+			};
+		},
+		5000,
+	],
+	[
+		"a new firing starts",
+		(kiln) => {
+			kiln.state = { ...heating, temperature: 550 };
+		},
+		5000,
+	],
+])("withdraws the estimate once %s", async (_, change, wait) => {
+	const kiln = coolingKiln(cooled(8));
+	await pass();
+	expect(estimatedAt()).toBeDefined();
+	change(kiln);
+	await pass(wait);
+	expect(screen.queryByText(ESTIMATE)).toBeNull();
+});
+
+test("only the kiln's reading decides when it's ready to open", async () => {
+	// The record says it's still 60 °C, and minutes away.
+	const kiln = coolingKiln([81, 78, 75, 72, 69, 66, 63, 60], {
+		state: {
+			...recordedLast,
+			opening: { ...recordedLast.opening, phase: "ready" },
+			temperature: 49,
+		},
+	});
+	await pass();
+	expect(screen.getByText("Ready to open")).toBeDefined();
+	expect(screen.queryByText(ESTIMATE)).toBeNull();
+	kiln.state = { ...recordedLast, temperature: 560 };
+	await pass(5000);
+	const at = Date.parse(estimatedAt() ?? "");
+	// Past the estimated time, and still too hot.
+	await pass(at - Date.now() + 60_000);
+	expect(screen.getByText(KEEP_CLOSED)).toBeDefined();
+	expect(screen.queryByText("Ready to open")).toBeNull();
+});
+
+test("readings too extreme for an estimate leave the page and Stop working", async () => {
+	const kiln = coolingKiln([1e12, 1e12, 1e12, 1e12, 1e12 - 1]);
+	await pass();
+	// The record was read and used.
+	expect(screen.getByText("Cooling at 6 °C/h")).toBeDefined();
+	expect(screen.getByText(KEEP_CLOSED)).toBeDefined();
+	expect(screen.queryByText(ESTIMATE)).toBeNull();
+	kiln.state = { ...heating, temperature: 550 };
+	await pass(5000);
+	expect(
+		screen.getByRole("button", { name: "Stop firing" }).matches(":disabled")
+	).toBe(false);
+});
+
+test("doesn't estimate without the firing's start time", async () => {
+	coolingKiln(cooled(8), {
+		startedAt: 0,
+		state: {
+			...recordedLast,
+			last_firing: { ...recordedLast.last_firing, started_at: 0, ended_at: 0 },
+		},
+	});
+	await pass();
+	expect(measuredReading()).toContain("579 °C");
+	expect(screen.getByText(KEEP_CLOSED)).toBeDefined();
+	expect(screen.queryByText(ESTIMATE)).toBeNull();
+});
+
+test.each([
+	["ends at the threshold", FINISHED],
+	// The kiln records nothing after that, but these alone would give a time.
+	["has later, hotter samples", [50, ...cooled(8)]],
+])("doesn't estimate from a final record that %s", async (_, samples) => {
+	coolingKiln(samples, { state: rebounded });
+	await pass();
+	expect(screen.getByText(UNAVAILABLE)).toBeDefined();
+	expect(screen.getByText(KEEP_CLOSED)).toBeDefined();
+	expect(screen.queryByText(ESTIMATE)).toBeNull();
+});

@@ -7,6 +7,7 @@ import {
 	isolatedSamples,
 	liveTail,
 	recordedLine,
+	splitCooling,
 	useMeasuredTrace,
 } from "./measured-trace";
 
@@ -91,6 +92,31 @@ test("places the cooling from the firing's end", () => {
 		{ seconds: 665, measured: 96.4 },
 	]);
 	expect(line?.points.at(-1)).toEqual({ seconds: 1145, measured: 83.2 });
+	expect(line?.coolingFrom).toBe(545);
+	expect(recordedLine(running)?.coolingFrom).toBeUndefined();
+});
+
+test("splits the line where the cooling starts, meeting at its first sample", () => {
+	const line = recordedLine(cooling);
+	const points = line?.points ?? [];
+	const split = splitCooling(points, line?.coolingFrom);
+	expect(split.firing).toEqual(points.slice(0, 11));
+	expect(split.cooling).toEqual(points.slice(10));
+	expect(splitCooling(points)).toEqual({ firing: points, cooling: [] });
+});
+
+test.each([
+	["the firing's last sample", [20, null], [100, 99], 2],
+	["the cooling's first sample", [20, 21], [null, 99], 2],
+])("keeps the two apart when %s is missing", (_, samples, cooled, length) => {
+	const line = recordedLine({
+		...cooling,
+		samples,
+		cooling: { ...cooling.cooling, samples: cooled },
+	});
+	const split = splitCooling(line?.points ?? [], line?.coolingFrom);
+	expect(split.firing).toHaveLength(length);
+	expect(split.cooling.map(({ measured }) => measured)).toEqual(cooled);
 });
 
 test("ends the recorded line at a reading", () => {
