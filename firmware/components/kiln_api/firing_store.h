@@ -26,6 +26,9 @@ struct FiringSnapshot {
   int start_temperature = 0;
   std::string name;
   std::vector<ScheduleStep> steps;
+  // The CRC its record ends with, set by decode_snapshot(). It isn't a field
+  // of the record, and isn't compared.
+  uint32_t checksum = 0;
   bool operator==(const FiringSnapshot &other) const;
 };
 
@@ -130,6 +133,9 @@ class FiringStore {
   // within a boot, and across boots only while the store works: a disabled
   // store numbers from 1 again on each boot.
   uint32_t begin(FiringSnapshot snapshot);
+  // The CRC of the snapshot last saved by begin(), which tells apart firings
+  // given the same id. Only meaningful while recorded().
+  uint32_t snapshot_checksum() const;
   // Whether firing `id` has its snapshot saved: begun or resumed, and not ended.
   bool recorded(uint32_t id) const;
   // Save the progress of firing `progress.id`. Does nothing unless recorded().
@@ -161,6 +167,7 @@ class FiringStore {
   uint32_t next_sequence_ = 1;
   // the running firing whose snapshot is saved, or 0
   uint32_t recorded_ = 0;
+  uint32_t snapshot_checksum_ = 0;
   // the progress copy (0 or 1) holding the latest checkpoint
   unsigned progress_copy_ = 1;
   std::optional<InterruptedFiring> interrupted_;

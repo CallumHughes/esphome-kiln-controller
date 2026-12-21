@@ -228,19 +228,20 @@ page's, the trace was thinned: start again from 0. Responses are sent with
 | --- | --- |
 | 404 `no firing recorded` | There is no firing to serve |
 | 422 `since must be a whole number` | `since` isn't plain decimal digits |
-| 500, plain text | Not enough free heap for the body. The firing is unaffected. |
+| 500, plain text | Not enough free heap for the body, or a schedule too long to leave room for a sample (below). The firing is unaffected. |
 
 **Why pages.** The HTTP server runs every request on one task. A reply bigger
 than the socket's 5,760-byte send buffer holds that task while a client has
 stalled, and a stop sent from any client waits behind it. So a page's body is
 kept to 5,504 bytes (`FIRING_BODY_BUDGET`), leaving 256 for the headers, which
 take 151. Any library schedule fits with 480 samples. A longer schedule posted
-straight to `/kiln/schedule` gets fewer samples a page, but always at least one.
+straight to `/kiln/schedule` gets fewer samples a page.
 
-A schedule that passes the budget on its own could still fill the buffer. It
-would take a request near its 4 KB limit whose text grows when written back,
-such as steps sent as `1e3` or a name of control characters. `/kiln/state`
-also repeats the whole schedule, so it has the same limit.
+If a schedule leaves no room for even one sample, the request is refused with a
+500 and the UI falls back to its live line. That takes a request near its 4 KB
+limit whose text grows when written back, such as steps sent as `1e3` or a name
+of control characters. `/kiln/state` has no such check: it repeats the whole
+schedule, however long.
 
 The body is one allocation, refused if it would leave under 32 KB of heap free.
 
@@ -259,25 +260,38 @@ hold it.
 
 Samples are held in about 5 KB of fixed RAM and written in chunks to the
 `kiln_trace` NVS namespace: 15 firing samples (15 minutes at first) or 6
-cooling samples (12 minutes) at a time. Each chunk is one record, at most 50
-bytes, framed like the library's, and is never rewritten. There are 240
-slots for the firing, about 5 days, and 120 for the cooling. Past that, the rest
-is kept in RAM only.
+cooling samples (12 minutes) at a time. The cooling's first sample is written
+alone, straight after the end, as its chunk may be the only one that holds when
+the firing ended. Each chunk is one record, at most 54 bytes, framed like the
+library's, and is never rewritten. There are 240 slots for the firing, about 5
+days, and 121 for the cooling, which is all 24 hours. Past that, the rest is
+kept in RAM only.
+
+A chunk holds its firing's id and the CRC of the firing's snapshot record. The
+id alone isn't enough: if a firing's records are lost, the next one can be given
+its id. Two firings with the same id, schedule and start temperature, both
+started without a synced clock, still can't be told apart.
 
 All flash work happens after the control work in the 1 s loop, at most one
 write or one erase per loop. Writes aren't read back. A new start doesn't erase
-the old trace at once: its chunks are ignored by id and erased one per second.
+the old trace at once: its chunks are ignored and erased one per second.
 Like the library, the trace never takes the last 16 KiB of NVS, so it can't
 crowd out the firing records.
 
-A full trace holds 360 chunks of about four NVS entries, or 10% of the
-example's partition. A 24 h firing and 24 h of cooling write about 216 chunks,
+A stop request can wait for the operation in progress, as both hold the control
+mutex. Moving the flash work outside it wouldn't turn the heater off sooner:
+`update()` does that, on the same task that does the write.
+
+A full trace holds 361 chunks of about four NVS entries, or 10% of the
+example's partition. A 24 h firing and 24 h of cooling write about 217 chunks,
 against at least 1,440 checkpoints: about a seventh as many writes.
 
 After a reboot the trace is rebuilt from flash. Up to 14 firing samples and 5
 cooling samples that weren't written yet are lost. A resumed firing carries on
 where the clock says it is, with `null` for the time the power was off. Cooling
-carries on once the clock syncs, if the firing's end was timed.
+carries on once the clock syncs, if the firing's end was timed. A cut in the
+second or two between the end and its first write can lose the cooling if the
+firing's start wasn't timed.
 
 If a firing's end couldn't be saved, it can be resumed and end again, with
 cooling from the first end still in flash. Every chunk written after an end
@@ -286,7 +300,7 @@ and its slots are reused.
 
 | Failure | Effect |
 | --- | --- |
-| A chunk can't be written, or is damaged | Its samples read as `null` after a reboot. It isn't retried. |
+| A chunk can't be written, or is damaged | Its samples read as `null` after a reboot. It isn't retried. Failed writes and erases are logged at most once a minute, with a count of those left out. |
 | The firing's snapshot couldn't be saved | Its trace is kept in RAM only, since a later firing may reuse its id |
 | A slot can't be read at boot, or is from newer firmware | Traces are kept in RAM until the next boot, and nothing in the namespace is changed |
 

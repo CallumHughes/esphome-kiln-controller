@@ -74,9 +74,11 @@ void KilnApi::setup() {
   // The heater is already off, so a slow read here only delays booting.
   std::optional<StoredFiring> stored;
   if (auto firing = this->firing_store_.interrupted()) {
-    stored = StoredFiring{firing->snapshot.id, firing->snapshot.started_at, std::nullopt};
+    const auto &snapshot = firing->snapshot;
+    stored = StoredFiring{{snapshot.id, snapshot.started_at, snapshot.checksum}, std::nullopt};
   } else if (summary_) {
-    stored = StoredFiring{summary_->snapshot.id, summary_->snapshot.started_at, summary_->end.ended_at};
+    const auto &snapshot = summary_->snapshot;
+    stored = StoredFiring{{snapshot.id, snapshot.started_at, snapshot.checksum}, summary_->end.ended_at};
   }
 #ifdef KILN_API_MEASURE_STATE
   const int64_t load_started = esp_timer_get_time();
@@ -235,7 +237,8 @@ KilnApi::FiringBody KilnApi::build_firing_body_(uint32_t since, Body &body, size
                    int start_temperature) {
     FiringRecordView record{id,    name, steps, started_at, start_temperature,
                             recorder_.trace(id, started_at, since)};
-    fit_firing_page(record);
+    if (!fit_firing_page(record))
+      return FiringBody::TOO_BIG;
     const size_t bound = firing_record_bound(record);
     if (heap_caps_get_free_size(MALLOC_CAP_8BIT) < bound + HEAP_TO_LEAVE)
       return FiringBody::OUT_OF_MEMORY;

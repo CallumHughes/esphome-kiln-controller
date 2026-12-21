@@ -67,6 +67,7 @@ bool decode_snapshot(const RecordBytes &bytes, FiringSnapshot &snapshot) {
     decoded.steps.push_back({int(number(bytes, i, 2)), int(number(bytes, i + 2, 2)), int(number(bytes, i + 4, 2))});
   if (!decoded.id || ScheduleRunner::validate(decoded.steps))
     return false;
+  decoded.checksum = number(bytes, bytes.size() - 4, 4);
   snapshot = std::move(decoded);
   return true;
 }
@@ -268,9 +269,16 @@ uint32_t FiringStore::begin(FiringSnapshot snapshot) {
   if (!ready_ || pending_end_)
     return snapshot.id;
   interrupted_.reset();
-  if (write_checked_(FIRING_SNAPSHOT_KEY + (snapshot.id & 1), encode_snapshot(snapshot)))
+  const RecordBytes bytes = encode_snapshot(snapshot);
+  snapshot_checksum_ = number(bytes, bytes.size() - 4, 4);
+  if (write_checked_(FIRING_SNAPSHOT_KEY + (snapshot.id & 1), bytes))
     recorded_ = snapshot.id;
   return snapshot.id;
+}
+
+uint32_t FiringStore::snapshot_checksum() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return snapshot_checksum_;
 }
 
 bool FiringStore::recorded(uint32_t id) const {

@@ -71,6 +71,8 @@ struct RecorderRig {
   int64_t uptime = 1000;
   uint32_t now = NOW;
   uint32_t started_at = 0;
+  // what the firing's record holds
+  uint32_t snapshot = 1;
   bool synced = true;
   // the reading at `uptime`
   std::function<float(int64_t)> read = [](int64_t) { return 500.0f; };
@@ -80,16 +82,19 @@ struct RecorderRig {
   void boot(const std::optional<StoredFiring> &firing) {
     recorder = std::make_unique<FiringRecorder>(flash, [this](const char *message) { warnings.push_back(message); });
     recorder->set_ready_temperature(READY);
-    if (firing)
-      started_at = firing->started_at;
-    loaded = recorder->load(firing);
+    std::optional<StoredFiring> stored = firing;
+    if (stored) {
+      started_at = stored->started_at;
+      stored->snapshot = snapshot;
+    }
+    loaded = recorder->load(stored);
   }
 
   size_t operations() const { return flash.writes + flash.erased.size(); }
   float reading() const { return read(uptime); }
   void begin(uint32_t id = 1, bool persist = true) {
     started_at = synced ? now : 0;
-    recorder->begin(id, started_at, uptime, reading(), persist);
+    recorder->begin({id, started_at, snapshot}, uptime, reading(), persist);
   }
   void end() { recorder->end(uptime, reading()); }
   void run(int seconds) {
@@ -146,7 +151,11 @@ struct RecorderRig {
   }
 };
 
-inline StoredFiring interrupted(uint32_t id, uint32_t started_at) { return {id, started_at, std::nullopt}; }
-inline StoredFiring ended(uint32_t id, uint32_t started_at, uint32_t ended_at) { return {id, started_at, ended_at}; }
+inline StoredFiring interrupted(uint32_t id, uint32_t started_at) {
+  return {{id, started_at, 0}, std::nullopt};
+}
+inline StoredFiring ended(uint32_t id, uint32_t started_at, uint32_t ended_at) {
+  return {{id, started_at, 0}, ended_at};
+}
 
 }  // namespace test

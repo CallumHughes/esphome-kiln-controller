@@ -29,9 +29,10 @@ constexpr uint32_t TRACE_COOLING_INTERVAL = 120;
 // most samples in one page, firing and cooling together
 constexpr size_t TRACE_PAGE_SAMPLES = 480;
 
-// Storage keys: 240 for the firing (about 5 days), then 120 for the cooling.
+// Storage keys: 240 for the firing (about 5 days), then 121 for the cooling:
+// 24 h in sixes, after a first chunk of one sample.
 constexpr size_t TRACE_FIRING_SLOTS = 240;
-constexpr size_t TRACE_COOLING_SLOTS = 120;
+constexpr size_t TRACE_COOLING_SLOTS = 121;
 constexpr size_t TRACE_SLOTS = TRACE_FIRING_SLOTS + TRACE_COOLING_SLOTS;
 constexpr size_t TRACE_FIRING_CHUNK = 15;
 constexpr size_t TRACE_COOLING_CHUNK = 6;
@@ -42,9 +43,21 @@ int16_t to_tenths(float temperature);
 
 enum class TraceSection : uint8_t { FIRING = 0, COOLING = 1 };
 
+// Which firing a trace is of. An id alone isn't enough: one can be given out
+// again if the firing's records are lost.
+struct TracedFiring {
+  uint32_t id = 0;
+  // unix seconds, 0 when the clock wasn't synced
+  uint32_t started_at = 0;
+  // the CRC of the firing's snapshot record (FiringSnapshot::checksum)
+  uint32_t snapshot = 0;
+};
+
 // A run of samples, written to flash once and never changed.
 struct TraceChunk {
   uint32_t id = 0;
+  // TracedFiring::snapshot
+  uint32_t snapshot = 0;
   TraceSection section = TraceSection::FIRING;
   uint32_t interval = TRACE_FIRING_INTERVAL;
   // index of samples[0] in its section, at `interval`
@@ -60,10 +73,7 @@ void encode_trace_chunk(const TraceChunk &chunk, RecordBytes &bytes);
 bool decode_trace_chunk(const RecordBytes &bytes, TraceChunk &chunk);
 
 // The firing load() rebuilds.
-struct StoredFiring {
-  uint32_t id = 0;
-  // unix seconds, 0 when the clock wasn't synced
-  uint32_t started_at = 0;
+struct StoredFiring : TracedFiring {
   // unix seconds, 0 if it ended without a synced clock. nullopt for an
   // interrupted firing.
   std::optional<uint32_t> ended_at;
@@ -117,8 +127,7 @@ class FiringRecorder {
 
   // A firing starts. `persist` is whether its record was saved: an unsaved
   // firing's id can be used again after a reset, so its trace stays in RAM.
-  // `started_at` is unix seconds, 0 when the clock wasn't synced.
-  void begin(uint32_t id, uint32_t started_at, int64_t uptime, float reading, bool persist);
+  void begin(const TracedFiring &firing, int64_t uptime, float reading, bool persist);
   // The interrupted firing carries on. Every sample due while the power was
   // off is null. `saved_at` is its last checkpoint's time; all but `uptime`
   // are unix seconds.
@@ -173,7 +182,7 @@ class FiringRecorder {
     FINISHED,
   };
 
-  void reset_(uint32_t id, uint32_t started_at, Phase phase, bool persist);
+  void reset_(const TracedFiring &firing, Phase phase, bool persist);
   void load_chunk_(size_t slot, const TraceChunk &chunk);
   Section &section_(TraceSection name) { return name == TraceSection::FIRING ? firing_ : cooling_; }
   bool cooled_(int16_t tenths) const { return tenths != NO_READING && tenths <= ready_tenths_; }
@@ -195,10 +204,7 @@ class FiringRecorder {
   Section firing_;
   Section cooling_;
 
-  uint32_t id_ = 0;
-  // With the id, says which firing this is: ids can repeat if the firing
-  // records fail.
-  uint32_t started_at_ = 0;
+  TracedFiring firing_id_;
   Phase phase_ = Phase::EMPTY;
   std::optional<uint32_t> cooling_offset_;
   // uptime at which the section being sampled began. Negative when that was

@@ -235,11 +235,13 @@ size_t firing_record_bound(const FiringRecordView &record) {
   return 280 + schedule.size() + LONGEST_SAMPLE * (record.trace.samples.size + record.trace.cooling.size);
 }
 
-void fit_firing_page(FiringRecordView &record) {
+bool fit_firing_page(FiringRecordView &record) {
   const size_t samples = record.trace.samples.size + record.trace.cooling.size;
   const size_t rest = firing_record_bound(record) - LONGEST_SAMPLE * samples;
-  const size_t room = rest < FIRING_BODY_BUDGET ? (FIRING_BODY_BUDGET - rest) / LONGEST_SAMPLE : 0;
-  record.trace.limit(room ? room : 1);
+  if (rest + (samples ? LONGEST_SAMPLE : 0) > FIRING_BODY_BUDGET)
+    return false;
+  record.trace.limit((FIRING_BODY_BUDGET - rest) / LONGEST_SAMPLE);
+  return true;
 }
 
 size_t write_firing_record(const FiringRecordView &record, char *out, size_t capacity) {

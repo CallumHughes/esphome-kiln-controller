@@ -371,8 +371,36 @@ TEST_CASE("a new start") {
     CHECK(rig.flash.erased.size() == old - 1);
     CHECK(std::count(rig.flash.erased.begin(), rig.flash.erased.end(), 0u) == 0);
     const auto left = rig.chunks();
-    REQUIRE(left.size() == 1);
+    REQUIRE(left.size() == 2);
+    // and the cooling's first sample
     CHECK(left[0].id == 2);
+    CHECK(left[1].id == 2);
+  }
+
+  SUBCASE("ignores another firing's chunks under the same id") {
+    rig.read = [](int64_t) { return 700.0f; };
+    rig.begin();
+    rig.run(HOUR);
+    rig.end();
+    rig.run(HOUR);
+    // its records were lost, so the next firing is given its id
+    rig.snapshot = 2;
+    rig.read = [](int64_t) { return 25.0f; };
+    rig.begin();
+    rig.run(1);
+    const uint32_t started = rig.started_at;
+    rig.power_cut(MINUTE, interrupted(1, started));
+    CHECK(rig.samples().empty());
+    rig.recorder->resume(rig.uptime, rig.now, started, rig.now);
+    rig.run(20 * MINUTE);
+    rig.end();
+    const uint32_t ended_at = rig.now;
+    rig.run(1);
+    rig.power_cut(0, ended(1, started, ended_at));
+    const Values samples = rig.samples();
+    CHECK(std::count(samples.begin(), samples.end(), 700) == 0);
+    CHECK(std::count(samples.begin(), samples.end(), 25) > 0);
+    CHECK(rig.cooling().empty());
   }
 }
 
@@ -549,14 +577,14 @@ TEST_CASE("a power cut while firing") {
 
 TEST_CASE("a power cut while cooling") {
   RecorderRig rig;
-  // 10 min of firing, then 13 min of cooling: 7 cooling samples, 6 written
+  // 10 min of firing, then 15 min of cooling: 8 cooling samples, 7 written
   uint32_t ended_at = 0;
   auto cool = [&] {
     rig.begin();
     rig.run(10 * MINUTE);
     rig.end();
     ended_at = rig.now;
-    rig.run(13 * MINUTE);
+    rig.run(15 * MINUTE);
   };
 
   SUBCASE("keeps the whole firing and carries on cooling once the clock syncs") {
@@ -566,13 +594,13 @@ TEST_CASE("a power cut while cooling") {
     rig.run(30);
     CHECK(rig.samples() == count(11, 500, 0));
     CHECK(rig.trace().cooling_started_after == 600u);
-    CHECK(rig.cooling() == count(6, 500, 0));
+    CHECK(rig.cooling() == count(7, 500, 0));
     rig.synced = true;
-    // 18 min 30 s after the end
+    // 20 min 30 s after the end
     rig.run(1);
-    CHECK(rig.cooling() == join({count(6, 500, 0), nulls(4)}));
+    CHECK(rig.cooling() == join({count(7, 500, 0), nulls(4)}));
     rig.run(90);
-    CHECK(rig.cooling() == join({count(6, 500, 0), nulls(4), {500}}));
+    CHECK(rig.cooling() == join({count(7, 500, 0), nulls(4), {500}}));
   }
 
   SUBCASE("stays as recorded when the end wasn't timed") {
@@ -582,7 +610,7 @@ TEST_CASE("a power cut while cooling") {
     rig.power_cut(MINUTE, ended(1, 0, 0));
     rig.run(HOUR);
     CHECK(rig.trace().cooling_started_after == 600u);
-    CHECK(rig.cooling() == count(6, 500, 0));
+    CHECK(rig.cooling() == count(7, 500, 0));
   }
 
   SUBCASE("doesn't carry on once the kiln had cooled") {
@@ -601,18 +629,18 @@ TEST_CASE("a power cut while cooling") {
     cool();
     rig.power_cut(DAY, ended(1, NOW, ended_at));
     rig.run(HOUR);
-    CHECK(rig.cooling().size() == 6);
+    CHECK(rig.cooling().size() == 7);
   }
 
   SUBCASE("never goes back over the cooling's samples when the clock was set back") {
     cool();
-    // the last written sample is at 10 min, and the clock says 1 min
+    // the last written sample is at 12 min, and the clock says 1 min
     rig.power_cut(0, ended(1, NOW, ended_at));
     rig.now = ended_at + MINUTE;
     rig.run(2 * MINUTE);
-    CHECK(rig.cooling() == count(6, 500, 0));
-    rig.run(1);
     CHECK(rig.cooling() == count(7, 500, 0));
+    rig.run(1);
+    CHECK(rig.cooling() == count(8, 500, 0));
   }
 
   SUBCASE("leaves a full 24 hours as it was") {
@@ -633,14 +661,54 @@ TEST_CASE("a power cut while cooling") {
     rig.run(20 * MINUTE);
     rig.end();
     // cut before the last part chunk is written
-    rig.power_cut(0, ended(1, NOW, rig.now));
+    ended_at = rig.now;
+    rig.power_cut(0, ended(1, 0, 0));
+    CHECK_FALSE(rig.trace().cooling_started_after);
+    rig.power_cut(0, ended(1, NOW, ended_at));
     CHECK(rig.samples() == join({count(15, 500, 0), nulls(6)}));
     CHECK(rig.trace().cooling_started_after == 1200u);
     CHECK(rig.cooling().empty());
     rig.run(1);
     CHECK(rig.cooling() == Values{500});
-    rig.power_cut(0, ended(1, 0, 0));
-    CHECK_FALSE(rig.trace().cooling_started_after);
+  }
+
+  SUBCASE("knows when the firing ended from the cooling's first sample") {
+    for (float last : {500.0f, NAN}) {
+      CAPTURE(last);
+      // the clock syncs during the firing, too late to time its start
+      RecorderRig r;
+      r.synced = false;
+      r.begin();
+      r.run(5 * MINUTE);
+      r.synced = true;
+      // every firing sample is already written, so no part chunk holds the end
+      r.run(9 * MINUTE + 50);
+      REQUIRE(r.flash.records.size() == 1);
+      r.read = [last](int64_t) { return last; };
+      r.end();
+      const uint32_t end = r.now;
+      r.run(1);
+      CHECK(r.flash.records.size() == 2);
+      r.read = [](int64_t) { return 450.0f; };
+      r.run(5 * MINUTE);
+      r.power_cut(MINUTE, ended(1, 0, end));
+      const Values first = {std::isnan(last) ? NIL : 500};
+      CHECK(r.trace().cooling_started_after == 890u);
+      CHECK(r.cooling() == first);
+      r.run(20 * MINUTE);
+      CHECK(r.cooling() == join({first, nulls(3), count(10, 450, 0)}));
+    }
+  }
+
+  SUBCASE("has room in flash for 24 hours of cooling") {
+    rig.begin();
+    rig.end();
+    rig.run(DAY);
+    CHECK(rig.warnings.empty());
+    size_t used = 0;
+    for (const auto &record : rig.flash.records)
+      used += record.first >= TRACE_FIRING_SLOTS;
+    CHECK(used == TRACE_COOLING_SLOTS);
   }
 }
 
@@ -655,8 +723,8 @@ TEST_CASE("cooling left from an earlier end of the same firing") {
   rig.end();
   rig.run(20 * MINUTE);
   REQUIRE(rig.flash.records.count(240) == 1);
-  REQUIRE(rig.flash.records.rbegin()->first == 240);
-  const RecordBytes left = rig.flash.records.at(240);
+  REQUIRE(rig.flash.records.rbegin()->first == 241);
+  const RecordBytes first = rig.flash.records.at(240), second = rig.flash.records.at(241);
   rig.power_cut(0, interrupted(1, NOW));
 
   // resumes at 30 min 30 s, ends and cools for `cooling` seconds
@@ -687,26 +755,27 @@ TEST_CASE("cooling left from an earlier end of the same firing") {
   }
 
   SUBCASE("is ignored after the new cooling, and its slot used next") {
-    end_again(11 * MINUTE);
-    // it outlived the sweep, in the slot after the new chunk
+    end_again(13 * MINUTE);
+    // it outlived the sweep, in the slot after the new chunks
     TraceChunk stale;
-    REQUIRE(decode_trace_chunk(left, stale));
-    stale.offset = 6;
-    encode_trace_chunk(stale, rig.flash.records[241]);
+    REQUIRE(decode_trace_chunk(second, stale));
+    stale.offset = 7;
+    encode_trace_chunk(stale, rig.flash.records[242]);
     rig.power_cut(0, ended(1, NOW, ended_at));
     CHECK(rig.trace().cooling_started_after == uint32_t(40 * MINUTE));
-    CHECK(rig.cooling() == count(6, 700, 0));
+    CHECK(rig.cooling() == count(7, 700, 0));
     rig.run(15 * MINUTE);
-    CHECK(chunk_at(241).cooling_offset == uint32_t(40 * MINUTE));
-    CHECK(chunk_at(241).offset == 6);
-    CHECK(rig.cooling() == count(13, 700, 0));
+    CHECK(chunk_at(242).cooling_offset == uint32_t(40 * MINUTE));
+    CHECK(chunk_at(242).offset == 7);
+    CHECK(rig.cooling() == count(14, 700, 0));
   }
 
   SUBCASE("is ignored when the power goes before the new cooling's first chunk") {
     // long enough to write the part firing chunk, which knows the new end
-    end_again(3);
+    end_again(1);
     // the sweep's erases failed
-    rig.flash.records[240] = left;
+    rig.flash.records[240] = first;
+    rig.flash.records[241] = second;
     rig.power_cut(0, ended(1, NOW, ended_at));
     CHECK(rig.trace().cooling_started_after == uint32_t(40 * MINUTE));
     CHECK(rig.cooling().empty());
@@ -718,14 +787,14 @@ TEST_CASE("cooling left from an earlier end of the same firing") {
   }
 
   SUBCASE("gives way to new cooling in a later slot") {
-    end_again(23 * MINUTE);
+    end_again(13 * MINUTE);
     // the new cooling's first write failed, as did the sweep's erases
-    rig.flash.records[240] = left;
+    rig.flash.records[240] = first;
     // and no firing chunk knows the new end
     lose_part_chunk();
     rig.power_cut(0, ended(1, NOW, ended_at));
     CHECK(rig.trace().cooling_started_after == uint32_t(40 * MINUTE));
-    CHECK(rig.cooling() == join({nulls(6), count(6, 700, 0)}));
+    CHECK(rig.cooling() == join({nulls(1), count(6, 700, 0)}));
   }
 
   SUBCASE("gives way to a later end that only a cooling chunk knows") {

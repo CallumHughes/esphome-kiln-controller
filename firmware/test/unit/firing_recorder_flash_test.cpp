@@ -17,6 +17,8 @@ namespace {
 TraceChunk chunk_of(uint32_t id, size_t count = TRACE_FIRING_CHUNK) {
   TraceChunk chunk;
   chunk.id = id;
+  // the rig's
+  chunk.snapshot = 1;
   chunk.interval = 240;
   chunk.offset = 300;
   chunk.count = uint8_t(count);
@@ -43,17 +45,20 @@ RecordBytes changed(RecordBytes bytes, size_t at, uint8_t value) {
 
 TEST_CASE("a chunk round-trips through its bytes") {
   TraceChunk chunk = chunk_of(0x01020304);
+  chunk.snapshot = 0x05060708;
   chunk.samples[0] = NO_READING;
   chunk.samples[1] = -32767;
   chunk.samples[2] = 32767;
   const RecordBytes bytes = encoded(chunk);
-  // 50 bytes: two 32-byte NVS entries, plus the blob's two of headers
-  CHECK(bytes.size() == 50);
-  const RecordBytes header = {1, 4, 3, 2, 1, 0, 240, 0, 0, 0, 44, 1, 255, 255, 255, 255, 0, 128, 1, 128, 255, 127};
+  // 54 bytes: two 32-byte NVS entries, plus the blob's two of headers
+  CHECK(bytes.size() == 54);
+  const RecordBytes header = {1, 4,   3,   2,   1,   8, 7,   6, 5,   0,   240, 0, 0,
+                              0, 44, 1, 255, 255, 255, 255, 0, 128, 1, 128, 255, 127};
   CHECK(RecordBytes(bytes.begin(), bytes.begin() + header.size()) == header);
   TraceChunk decoded;
   REQUIRE(decode_trace_chunk(bytes, decoded));
   CHECK(decoded.id == chunk.id);
+  CHECK(decoded.snapshot == chunk.snapshot);
   CHECK(decoded.section == TraceSection::FIRING);
   CHECK(decoded.interval == 240);
   CHECK(decoded.offset == 300);
@@ -85,11 +90,11 @@ TEST_CASE("a chunk that doesn't make sense is refused") {
   }
   // with a good CRC
   CHECK_FALSE(decode_trace_chunk(changed(good, 1, 0), out));      // id 0
-  CHECK_FALSE(decode_trace_chunk(changed(good, 5, 2), out));      // unknown section
-  CHECK_FALSE(decode_trace_chunk(changed(good, 5, 1), out));      // too long for the cooling
-  CHECK_FALSE(decode_trace_chunk(changed(good, 6, 0), out));      // interval 0
-  CHECK_FALSE(decode_trace_chunk(changed(good, 6, 180), out));    // not 60 × 2^n
-  CHECK_FALSE(decode_trace_chunk(changed(good, 11, 0xff), out));  // past the last sample
+  CHECK_FALSE(decode_trace_chunk(changed(good, 9, 2), out));      // unknown section
+  CHECK_FALSE(decode_trace_chunk(changed(good, 9, 1), out));      // too long for the cooling
+  CHECK_FALSE(decode_trace_chunk(changed(good, 10, 0), out));     // interval 0
+  CHECK_FALSE(decode_trace_chunk(changed(good, 10, 180), out));   // not 60 × 2^n
+  CHECK_FALSE(decode_trace_chunk(changed(good, 15, 0xff), out));  // past the last sample
   CHECK_FALSE(decode_trace_chunk(encoded(chunk_of(1, 0)), out));  // no samples
   TraceChunk cooling = chunk_of(1, 6);
   cooling.section = TraceSection::COOLING;
@@ -106,7 +111,7 @@ TEST_CASE("a write cut off partway reads as null") {
   // the power goes during the second chunk
   rig.flash.fault = Fault::INTERRUPT;
   rig.run(10 * MINUTE);
-  REQUIRE(rig.flash.records.at(1).size() == 25);
+  REQUIRE(rig.flash.records.at(1).size() == 27);
   rig.flash.fault = Fault::NONE;
   rig.power_cut(60, interrupted(1, NOW));
   CHECK(rig.loaded);
@@ -133,9 +138,9 @@ TEST_CASE("a cooling chunk cut off partway leaves the rest") {
   rig.flash.fault = Fault::NONE;
   rig.power_cut(0, ended(1, NOW, ended_at));
   CHECK(rig.samples() == count(6, 500, 0));
-  CHECK(rig.cooling() == count(6, 500, 0));
+  CHECK(rig.cooling() == count(7, 500, 0));
   rig.run(2 * MINUTE);
-  CHECK(rig.cooling() == join({count(6, 500, 0), nulls(7), {500}}));
+  CHECK(rig.cooling() == join({count(7, 500, 0), nulls(6), {500}}));
 }
 
 TEST_CASE("a chunk with a flipped bit reads as null") {
@@ -232,7 +237,7 @@ TEST_CASE("flash is left alone when a slot can't be read or is from newer firmwa
   SUBCASE("a read error on every slot") { rig.flash.fault = Fault::READ_ERROR; }
   SUBCASE("a newer format") { rig.flash.records[1] = changed(rig.flash.records[1], 0, 2); }
   SUBCASE("a newer format in a slot of its own") {
-    rig.flash.records[359] = changed(encoded(chunk_of(9)), 0, 2);
+    rig.flash.records[360] = changed(encoded(chunk_of(9)), 0, 2);
   }
   const auto records = rig.flash.records;
   const size_t before = rig.operations();
@@ -292,7 +297,7 @@ TEST_CASE("a chunk where this firmware wouldn't write it is ignored") {
 TEST_CASE("nothing is written before the slots have been read") {
   MemoryStorage storage;
   FiringRecorder recorder(storage);
-  recorder.begin(1, NOW, 0, 500, true);
+  recorder.begin({1, NOW, 1}, 0, 500, true);
   for (int64_t uptime = 0; uptime < HOUR; ++uptime)
     recorder.service(uptime, NOW, 500);
   CHECK(recorder.trace(1, NOW).samples.size == 60);
@@ -455,6 +460,36 @@ TEST_CASE("the trace is only discarded once the firing is") {
     CHECK(c.cancel());
     CHECK(c.trace(id).samples.size == 0);
   }
+}
+
+TEST_CASE("a firing given a lost firing's id doesn't load its trace") {
+  Controller c;
+  ThermalModel model;
+  c.kiln.current_temperature = 700;
+  REQUIRE(c.start(SCHEDULE, "A"));
+  const uint32_t id = c.firing_id;
+  for (int t = 0; t < 1800; ++t)
+    c.tick(model);
+  // its end can't be written, its checkpoints are erased, then its snapshot is
+  // damaged: nothing says the id was used
+  c.storage.fail_write_key = FIRING_END_KEY;
+  CHECK(c.cancel());
+  c.tick(model);
+  c.storage.fail_write_key = SIZE_MAX;
+  c.storage.records.at(FIRING_SNAPSHOT_KEY + (id & 1)).back() ^= 1;
+  c.power_cut(60, model);
+  REQUIRE_FALSE(c.trace_storage.records.empty());
+
+  bool timed = true;
+  SUBCASE("timed") {}
+  SUBCASE("untimed, with another schedule") { timed = false; }
+  c.clock_synced = timed;
+  REQUIRE(c.start({{500, 900, 720}}, "B"));
+  REQUIRE(c.firing_id == id);
+  c.tick(model);
+  c.power_cut(60, model);
+  REQUIRE(c.interrupted_id() == id);
+  CHECK(c.trace(id).samples.size == 0);
 }
 
 TEST_CASE("a firing whose record couldn't be saved is traced in RAM only") {

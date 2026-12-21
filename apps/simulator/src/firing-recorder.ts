@@ -14,16 +14,28 @@ type SectionName = "firing" | "cooling";
 export const NO_READING = -32_768;
 const MAX_TENTHS = 32_767;
 
-// Flash slots: 240 for the firing (about 5 days), then 120 for the cooling.
+// Flash slots: 240 for the firing (about 5 days), then 121 for the cooling:
+// 24 h in sixes, after a first chunk of one sample.
 const LAYOUT = {
 	firing: { firstSlot: 0, slots: 240, chunk: 15 },
-	cooling: { firstSlot: 240, slots: 120, chunk: 6 },
+	cooling: { firstSlot: 240, slots: 121, chunk: 6 },
 } as const;
 const SLOTS = LAYOUT.firing.slots + LAYOUT.cooling.slots;
 
 const LAST_COOLING_SAMPLE_AT =
 	(FIRING_RECORD_LIMITS.cooling.samples - 1) *
 	FIRING_RECORD_LIMITS.cooling.interval;
+
+// Which firing a trace is of. An id alone isn't enough: on the device one can
+// be given out again if the firing's records are lost.
+export interface TracedFiring {
+	id: number;
+	// what was fired (snapshotKey()), where the firmware has the CRC of the
+	// snapshot's record
+	snapshot: string;
+	// unix seconds, 0 when the clock wasn't synced
+	startedAt: number;
+}
 
 // A run of samples, written once and never changed.
 export interface TraceChunk {
@@ -35,19 +47,18 @@ export interface TraceChunk {
 	offset: number;
 	samples: number[];
 	section: SectionName;
+	// TracedFiring.snapshot
+	snapshot: string;
 }
 
 // "Flash": the chunks by slot. It outlives the recorder, as NVS does a reset.
 export type TraceFlash = Map<number, TraceChunk>;
 
 // The firing load() rebuilds.
-export interface StoredFiring {
+export interface StoredFiring extends TracedFiring {
 	// unix seconds, 0 if it ended without a synced clock. Leave out for an
 	// interrupted firing.
 	endedAt?: number;
-	id: number;
-	// unix seconds, 0 when the clock wasn't synced
-	startedAt: number;
 }
 
 export interface FiringTrace {
@@ -80,6 +91,8 @@ type Phase =
 	// loaded after a reset, until the clock says how long the kiln has cooled
 	| "awaiting-clock"
 	| "finished";
+
+const NO_FIRING: TracedFiring = { id: 0, startedAt: 0, snapshot: "" };
 
 const f32 = Math.fround;
 
@@ -120,10 +133,7 @@ export class FiringRecorder {
 	readonly #readyTenths: number;
 	readonly #warn: (message: string) => void;
 
-	#id = 0;
-	// unix seconds, 0 when the clock wasn't synced. With the id, says which
-	// firing this is: ids can repeat if the firing records fail.
-	#startedAt = 0;
+	#traced: TracedFiring = NO_FIRING;
 	#phase: Phase = "empty";
 	#firing = newSection("firing");
 	#cooling = newSection("cooling");
@@ -150,9 +160,8 @@ export class FiringRecorder {
 		this.#warnedFull = false;
 	}
 
-	#reset(id: number, startedAt: number, phase: Phase, persist: boolean): void {
-		this.#id = id;
-		this.#startedAt = startedAt;
+	#reset(firing: TracedFiring, phase: Phase, persist: boolean): void {
+		this.#traced = firing;
 		this.#phase = phase;
 		this.#firing = newSection("firing");
 		this.#cooling = newSection("cooling");
@@ -165,12 +174,17 @@ export class FiringRecorder {
 	}
 
 	// At boot: rebuild the interrupted or last firing from its chunks.
-	load({ id, startedAt, endedAt }: StoredFiring): void {
+	load({ endedAt, ...traced }: StoredFiring): void {
+		const { id, startedAt, snapshot } = traced;
 		const ended = endedAt !== undefined;
-		this.#reset(id, startedAt, ended ? "finished" : "interrupted", true);
+		this.#reset(traced, ended ? "finished" : "interrupted", true);
 		for (let slot = 0; slot < SLOTS; slot += 1) {
 			const chunk = this.#flash.get(slot);
-			if (chunk?.id === id && (ended || chunk.section === "firing")) {
+			if (
+				chunk?.id === id &&
+				chunk.snapshot === snapshot &&
+				(ended || chunk.section === "firing")
+			) {
 				this.#loadChunk(slot, chunk);
 			}
 		}
@@ -227,13 +241,12 @@ export class FiringRecorder {
 	// A firing starts. `persist` is whether its record was saved: an unsaved
 	// firing's id can be used again after a reset, so its trace stays in RAM.
 	begin(
-		id: number,
-		startedAt: number,
+		firing: TracedFiring,
 		uptime: number,
 		reading: number,
 		{ persist = true }: { persist?: boolean } = {}
 	): void {
-		this.#reset(id, startedAt, "firing", persist);
+		this.#reset(firing, "firing", persist);
 		this.#sectionStart = uptime;
 		this.#push("firing", toTenths(reading));
 	}
@@ -284,7 +297,7 @@ export class FiringRecorder {
 	// firing sweeps them.
 	discard(): void {
 		if (this.#phase === "interrupted") {
-			this.#reset(0, 0, "empty", false);
+			this.#reset(NO_FIRING, "empty", false);
 		}
 	}
 
@@ -310,7 +323,11 @@ export class FiringRecorder {
 	// A page of what GET /kiln/firing serves of a firing, less the first `since`
 	// samples. Empty for a firing it doesn't hold.
 	trace(id: number, startedAt: number, since = 0): FiringTrace {
-		if (id === 0 || id !== this.#id || startedAt !== this.#startedAt) {
+		if (
+			id === 0 ||
+			id !== this.#traced.id ||
+			startedAt !== this.#traced.startedAt
+		) {
 			return {
 				interval: FIRING_RECORD_LIMITS.firing.interval,
 				samples: [],
@@ -429,14 +446,18 @@ export class FiringRecorder {
 		const section = this.#section(name);
 		while (section.written < section.samples.length) {
 			const offset = section.written;
-			const samples = section.samples.slice(offset, offset + chunk);
-			if (samples.length < chunk && !done) {
+			// The cooling's first sample is written at once, even if it's null: its
+			// chunk may be the only one that holds when the firing ended.
+			const firstCooling = name === "cooling" && offset === 0;
+			const whole = firstCooling ? 1 : chunk;
+			const samples = section.samples.slice(offset, offset + whole);
+			if (samples.length < whole && !done) {
 				return false;
 			}
 			// written once, whatever comes of it: there are no retries
 			section.written += samples.length;
 			// a missing chunk reads as null anyway
-			if (samples.every((s) => s === NO_READING)) {
+			if (!firstCooling && samples.every((s) => s === NO_READING)) {
 				continue;
 			}
 			if (section.nextSlot >= slots) {
@@ -447,7 +468,8 @@ export class FiringRecorder {
 				continue;
 			}
 			this.#flash.set(firstSlot + section.nextSlot, {
-				id: this.#id,
+				id: this.#traced.id,
+				snapshot: this.#traced.snapshot,
 				section: name,
 				interval: section.interval,
 				offset,

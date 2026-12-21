@@ -63,9 +63,10 @@ struct Controller {
     REQUIRE(store->load(&summary));
     std::optional<StoredFiring> stored;
     if (auto firing = store->interrupted())
-      stored = StoredFiring{firing->snapshot.id, firing->snapshot.started_at, std::nullopt};
+      stored = StoredFiring{{firing->snapshot.id, firing->snapshot.started_at, firing->snapshot.checksum}, std::nullopt};
     else if (summary)
-      stored = StoredFiring{summary->snapshot.id, summary->snapshot.started_at, summary->end.ended_at};
+      stored = StoredFiring{{summary->snapshot.id, summary->snapshot.started_at, summary->snapshot.checksum},
+                            summary->end.ended_at};
     recorder = std::make_unique<FiringRecorder>(trace_storage);
     recorder->load(stored);
   }
@@ -81,7 +82,8 @@ struct Controller {
     peak = kiln.current_temperature;
     resumes = 0;
     firing_id = store->begin({0, clock(), kiln.runner.start_temperature(), name, kiln.runner.steps()});
-    recorder->begin(firing_id, started_at, uptime, kiln.current_temperature, store->recorded(firing_id));
+    recorder->begin({firing_id, started_at, store->snapshot_checksum()}, uptime, kiln.current_temperature,
+                    store->recorded(firing_id));
     if (store->recorded(firing_id))
       checkpoint();
     heat_delay = 3;  // two countdown ticks and the mode change

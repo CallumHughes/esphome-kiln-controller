@@ -11,8 +11,8 @@ using record::number;
 // A CRC-valid record with any other format byte was written by newer
 // firmware: load() then leaves flash alone.
 constexpr uint8_t FORMAT = 1;
-// format, id, section, interval, offset, cooling offset
-constexpr size_t HEADER_BYTES = 16;
+// format, id, snapshot, section, interval, offset, cooling offset
+constexpr size_t HEADER_BYTES = 20;
 constexpr size_t CRC_BYTES = 4;
 constexpr size_t MAX_CHUNK_BYTES = HEADER_BYTES + 2 * TRACE_FIRING_CHUNK + CRC_BYTES;
 // the cooling offset of a chunk written before the firing ended. Not 0: a
@@ -43,6 +43,7 @@ void encode_trace_chunk(const TraceChunk &chunk, RecordBytes &bytes) {
   bytes.clear();
   bytes.push_back(FORMAT);
   append(bytes, chunk.id, 4);
+  append(bytes, chunk.snapshot, 4);
   bytes.push_back(static_cast<uint8_t>(chunk.section));
   append(bytes, chunk.interval, 4);
   append(bytes, chunk.offset, 2);
@@ -54,14 +55,15 @@ void encode_trace_chunk(const TraceChunk &chunk, RecordBytes &bytes) {
 
 bool decode_trace_chunk(const RecordBytes &bytes, TraceChunk &chunk) {
   if (bytes.size() < HEADER_BYTES + 2 + CRC_BYTES || bytes.size() > MAX_CHUNK_BYTES || bytes.size() % 2 ||
-      !record::framed(bytes) || bytes[0] != FORMAT || bytes[5] > uint8_t(TraceSection::COOLING))
+      !record::framed(bytes) || bytes[0] != FORMAT || bytes[9] > uint8_t(TraceSection::COOLING))
     return false;
   TraceChunk decoded;
   decoded.id = number(bytes, 1, 4);
-  decoded.section = static_cast<TraceSection>(bytes[5]);
-  decoded.interval = number(bytes, 6, 4);
-  decoded.offset = static_cast<uint16_t>(number(bytes, 10, 2));
-  const uint32_t ended = number(bytes, 12, 4);
+  decoded.snapshot = number(bytes, 5, 4);
+  decoded.section = static_cast<TraceSection>(bytes[9]);
+  decoded.interval = number(bytes, 10, 4);
+  decoded.offset = static_cast<uint16_t>(number(bytes, 14, 2));
+  const uint32_t ended = number(bytes, 16, 4);
   if (ended != NOT_ENDED)
     decoded.cooling_offset = ended;
   decoded.count = static_cast<uint8_t>((bytes.size() - HEADER_BYTES - CRC_BYTES) / 2);
@@ -123,12 +125,11 @@ FiringRecorder::FiringRecorder(RecordStorage &storage, Warn warn)
       cooling_{TraceSection::COOLING, cooling_samples_.data(), TRACE_COOLING_SAMPLES, TRACE_COOLING_INTERVAL,
                TRACE_FIRING_SLOTS, TRACE_COOLING_SLOTS, TRACE_COOLING_CHUNK} {
   bytes_.reserve(MAX_CHUNK_BYTES);
-  reset_(0, 0, Phase::EMPTY, false);
+  reset_({}, Phase::EMPTY, false);
 }
 
-void FiringRecorder::reset_(uint32_t id, uint32_t started_at, Phase phase, bool persist) {
-  id_ = id;
-  started_at_ = started_at;
+void FiringRecorder::reset_(const TracedFiring &firing, Phase phase, bool persist) {
+  firing_id_ = firing;
   phase_ = phase;
   firing_.clear();
   cooling_.clear();
@@ -144,7 +145,7 @@ bool FiringRecorder::load(const std::optional<StoredFiring> &firing) {
   storage_ready_ = false;
   occupied_.reset();
   const bool ended = firing && firing->ended_at;
-  reset_(firing ? firing->id : 0, firing ? firing->started_at : 0,
+  reset_(firing ? TracedFiring(*firing) : TracedFiring{},
          !firing ? Phase::EMPTY : ended ? Phase::FINISHED : Phase::INTERRUPTED, false);
 
   bool failed = false;
@@ -165,7 +166,7 @@ bool FiringRecorder::load(const std::optional<StoredFiring> &firing) {
       continue;
     }
     TraceChunk chunk;
-    if (firing && decode_trace_chunk(bytes_, chunk) && chunk.id == firing->id &&
+    if (firing && decode_trace_chunk(bytes_, chunk) && chunk.id == firing->id && chunk.snapshot == firing->snapshot &&
         (ended || chunk.section == TraceSection::FIRING))
       load_chunk_(slot, chunk);
   }
@@ -224,8 +225,8 @@ void FiringRecorder::load_chunk_(size_t slot, const TraceChunk &chunk) {
   section.next_slot = slot - section.first_slot + 1;
 }
 
-void FiringRecorder::begin(uint32_t id, uint32_t started_at, int64_t uptime, float reading, bool persist) {
-  reset_(id, started_at, Phase::FIRING, persist);
+void FiringRecorder::begin(const TracedFiring &firing, int64_t uptime, float reading, bool persist) {
+  reset_(firing, Phase::FIRING, persist);
   section_start_ = uptime;
   push_(firing_, to_tenths(reading));
 }
@@ -257,7 +258,7 @@ void FiringRecorder::end(int64_t uptime, float reading) {
 
 void FiringRecorder::discard() {
   if (phase_ == Phase::INTERRUPTED)
-    reset_(0, 0, Phase::EMPTY, false);
+    reset_({}, Phase::EMPTY, false);
 }
 
 bool FiringRecorder::service(int64_t uptime, uint32_t now, float reading) {
@@ -273,7 +274,7 @@ bool FiringRecorder::service(int64_t uptime, uint32_t now, float reading) {
 
 FiringTrace FiringRecorder::trace(uint32_t id, uint32_t started_at, size_t since) const {
   FiringTrace trace;
-  if (!id || id != id_ || started_at != started_at_)
+  if (!id || id != firing_id_.id || started_at != firing_id_.started_at)
     return trace;
   trace.interval = firing_.interval;
   trace.samples = {firing_.samples, firing_.size};
@@ -344,14 +345,18 @@ bool FiringRecorder::use_flash_() {
 bool FiringRecorder::write_chunk_(Section &section, bool done) {
   while (section.written < section.size) {
     const size_t offset = section.written;
-    const size_t count = std::min(section.chunk, section.size - offset);
-    if (count < section.chunk && !done)
+    // The cooling's first sample is written at once, even if it's null: its
+    // chunk may be the only one that holds when the firing ended.
+    const bool first_cooling = section.name == TraceSection::COOLING && offset == 0;
+    const size_t whole = first_cooling ? 1 : section.chunk;
+    const size_t count = std::min(whole, section.size - offset);
+    if (count < whole && !done)
       return false;
     // written once, whatever comes of it: there are no retries
     section.written += count;
     const int16_t *samples = section.samples + offset;
     // a missing chunk reads as null anyway
-    if (std::all_of(samples, samples + count, [](int16_t tenths) { return tenths == NO_READING; }))
+    if (!first_cooling && std::all_of(samples, samples + count, [](int16_t tenths) { return tenths == NO_READING; }))
       continue;
     if (section.next_slot >= section.slots) {
       if (!warned_full_ && warn_)
@@ -360,7 +365,8 @@ bool FiringRecorder::write_chunk_(Section &section, bool done) {
       continue;
     }
     TraceChunk chunk;
-    chunk.id = id_;
+    chunk.id = firing_id_.id;
+    chunk.snapshot = firing_id_.snapshot;
     chunk.section = section.name;
     chunk.interval = section.interval;
     chunk.offset = static_cast<uint16_t>(offset);

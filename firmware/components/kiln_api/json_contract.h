@@ -99,9 +99,9 @@ constexpr size_t RESPONSE_HEADER_ALLOWANCE = 256;
 constexpr size_t FIRING_BODY_BUDGET = SOCKET_SEND_BUFFER - RESPONSE_HEADER_ALLOWANCE;
 
 // Drop samples off the end of the page until firing_record_bound() is within
-// FIRING_BODY_BUDGET, setting `more`. Always leaves one if there are any, so a
-// client moves on even when the schedule alone passes the budget.
-void fit_firing_page(FiringRecordView &record);
+// FIRING_BODY_BUDGET, setting `more`. False when the schedule leaves no room
+// for even one of them: the page must then be refused, not sent.
+bool fit_firing_page(FiringRecordView &record);
 
 // The most bytes write_firing_record() can write, so the body can be
 // allocated once. The schedule is measured, as its longest form is far from

@@ -13,7 +13,7 @@ import { FiringRecorder } from "./firing-recorder";
 import type { RecoveryLimits } from "./firing-recovery";
 import { checkRecovery, DEFAULT_RECOVERY_LIMITS } from "./firing-recovery";
 import type { FiringOutcome, FiringSnapshot } from "./firing-store";
-import { FiringStore, firingPeak } from "./firing-store";
+import { FiringStore, firingPeak, snapshotKey } from "./firing-store";
 import type { Step } from "./schedule-runner";
 import { Event, ScheduleRunner } from "./schedule-runner";
 import { ThermalModel } from "./thermal-model";
@@ -361,15 +361,19 @@ export class SimulatedKiln {
 		this.log("I", `Starting schedule ${name}, heating kiln`);
 		this.startedAt = this.now();
 		this.#peak = this.currentTemperature;
-		this.#firingId = this.store.begin({
+		const snapshot = {
 			name,
 			startedAt: this.startedAt,
 			startTemperature: this.runner.startTemperature,
 			steps: this.runner.steps.map((s) => [s[0], s[1], s[2]] as const),
-		});
+		};
+		this.#firingId = this.store.begin(snapshot);
 		this.#recorder.begin(
-			this.#firingId,
-			this.startedAt,
+			{
+				id: this.#firingId,
+				startedAt: this.startedAt,
+				snapshot: snapshotKey({ ...snapshot, id: this.#firingId }),
+			},
 			this.#clockOffset,
 			this.currentTemperature,
 			{ persist: this.store.recorded(this.#firingId) }
@@ -511,11 +515,16 @@ export class SimulatedKiln {
 		this.#recorder = this.#newRecorder();
 		const { summary } = this.store;
 		if (interrupted) {
-			this.#recorder.load(interrupted);
+			this.#recorder.load({
+				id: interrupted.id,
+				startedAt: interrupted.startedAt,
+				snapshot: snapshotKey(interrupted),
+			});
 		} else if (summary && summary.end.outcome !== "discarded") {
 			this.#recorder.load({
 				id: summary.snapshot.id,
 				startedAt: summary.snapshot.startedAt,
+				snapshot: snapshotKey(summary.snapshot),
 				endedAt: summary.end.endedAt,
 			});
 		}

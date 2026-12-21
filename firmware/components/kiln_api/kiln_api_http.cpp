@@ -100,9 +100,9 @@ void KilnApi::handle_firing_request(AsyncWebServerRequest *request) {
     refuse(404, FIRING_NONE_REASON);
     return;
   }
-  if (result == FiringBody::OUT_OF_MEMORY) {
+  if (result != FiringBody::OK) {
     // sent without allocating
-    request->send(500, "text/plain", "Out of memory");
+    request->send(500, "text/plain", result == FiringBody::TOO_BIG ? "Schedule too long" : "Out of memory");
     return;
   }
 #ifdef KILN_API_MEASURE_STATE
@@ -266,8 +266,9 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
                                                   this->runner_.steps()});
     // Latched here: recorded() is false again once the firing ends.
     const bool recorded = this->firing_store_.recorded(this->firing_id_);
-    recorder_.begin(this->firing_id_, static_cast<uint32_t>(this->started_at_), uptime_(), fresh_reading_(),
-                    recorded);
+    recorder_.begin({this->firing_id_, static_cast<uint32_t>(this->started_at_),
+                     this->firing_store_.snapshot_checksum()},
+                    uptime_(), fresh_reading_(), recorded);
     if (recorded)
       this->checkpoint_();
     else

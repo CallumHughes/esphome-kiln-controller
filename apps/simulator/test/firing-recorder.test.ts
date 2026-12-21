@@ -25,6 +25,8 @@ class Rig {
 	uptime = 1000;
 	now = NOW;
 	startedAt = 0;
+	// what the firing's record holds
+	snapshot = "first";
 	synced: boolean;
 	// the reading at `uptime`
 	read: (uptime: number) => number;
@@ -53,7 +55,13 @@ class Rig {
 	}
 	begin(id = 1, options?: { persist?: boolean }): void {
 		this.startedAt = this.synced ? this.now : 0;
-		this.recorder.begin(id, this.startedAt, this.uptime, this.reading, options);
+		const { startedAt, snapshot } = this;
+		this.recorder.begin(
+			{ id, startedAt, snapshot },
+			this.uptime,
+			this.reading,
+			options
+		);
 	}
 	end(): void {
 		this.recorder.end(this.uptime, this.reading);
@@ -70,12 +78,12 @@ class Rig {
 		}
 	}
 	// RAM is lost and uptime starts again
-	powerCut(seconds: number, firing: StoredFiring): void {
+	powerCut(seconds: number, firing: Omit<StoredFiring, "snapshot">): void {
 		this.now += seconds;
 		this.uptime = 0;
 		this.recorder = this.#recorder();
 		this.startedAt = firing.startedAt;
-		this.recorder.load(firing);
+		this.recorder.load({ ...firing, snapshot: this.snapshot });
 	}
 	// every page, joined as a client would
 	trace(id = 1): Omit<FiringTrace, "more"> {
@@ -512,7 +520,33 @@ describe("a new start", () => {
 		rig.run(400);
 		expect(rig.erased).toHaveLength(old - 1);
 		expect(rig.erased).not.toContain(0);
-		expect([...rig.flash.values()].map(({ id }) => id)).toEqual([2]);
+		expect([...rig.flash.values()].map(({ id }) => id)).toEqual([2, 2]);
+	});
+
+	it("ignores another firing's chunks under the same id", () => {
+		const rig = new Rig();
+		rig.read = () => 700;
+		rig.begin();
+		rig.run(HOUR);
+		rig.end();
+		rig.run(HOUR);
+		// its records were lost, so the next firing is given its id
+		rig.snapshot = "second";
+		rig.read = () => 25;
+		rig.begin();
+		rig.run(1);
+		const started = rig.startedAt;
+		rig.powerCut(MINUTE, { id: 1, startedAt: started });
+		expect(rig.samples()).toEqual([]);
+		rig.recorder.resume(rig.uptime, rig.now, started, rig.now);
+		rig.run(20 * MINUTE);
+		rig.end();
+		const ended = rig.now;
+		rig.run(1);
+		rig.powerCut(0, { id: 1, startedAt: started, endedAt: ended });
+		expect(rig.samples()).not.toContain(700);
+		expect(rig.samples()).toContain(25);
+		expect(rig.cooling()?.samples).toEqual([]);
 	});
 });
 
@@ -717,14 +751,14 @@ describe("a power cut while firing", () => {
 });
 
 describe("a power cut while cooling", () => {
-	// 10 min of firing, then 13 min of cooling: 7 cooling samples, 6 written
+	// 10 min of firing, then 15 min of cooling: 8 cooling samples, 7 written
 	function cooled(synced = true) {
 		const rig = new Rig({ synced });
 		rig.begin();
 		rig.run(10 * MINUTE);
 		rig.end();
 		const ended = rig.now;
-		rig.run(13 * MINUTE);
+		rig.run(15 * MINUTE);
 		return { rig, ended };
 	}
 
@@ -737,14 +771,14 @@ describe("a power cut while cooling", () => {
 		expect(rig.cooling()).toEqual({
 			startedAfter: 600,
 			interval: 120,
-			samples: count(6, 500, 0),
+			samples: count(7, 500, 0),
 		});
 		rig.synced = true;
-		// 18 min 30 s after the end
+		// 20 min 30 s after the end
 		rig.run(1);
-		expect(rig.cooling()?.samples).toEqual([...count(6, 500, 0), ...nulls(4)]);
+		expect(rig.cooling()?.samples).toEqual([...count(7, 500, 0), ...nulls(4)]);
 		rig.run(90);
-		expect(rig.cooling()?.samples.slice(10)).toEqual([500]);
+		expect(rig.cooling()?.samples.slice(11)).toEqual([500]);
 	});
 
 	it("stays as recorded when the end wasn't timed", () => {
@@ -755,7 +789,7 @@ describe("a power cut while cooling", () => {
 		expect(rig.cooling()).toEqual({
 			startedAfter: 600,
 			interval: 120,
-			samples: count(6, 500, 0),
+			samples: count(7, 500, 0),
 		});
 	});
 
@@ -776,18 +810,18 @@ describe("a power cut while cooling", () => {
 		const { rig, ended } = cooled();
 		rig.powerCut(DAY, { id: 1, startedAt: NOW, endedAt: ended });
 		rig.run(HOUR);
-		expect(rig.cooling()?.samples).toHaveLength(6);
+		expect(rig.cooling()?.samples).toHaveLength(7);
 	});
 
 	it("never goes back over the cooling's samples when the clock was set back", () => {
 		const { rig, ended } = cooled();
-		// the last written sample is at 10 min, and the clock says 1 min
+		// the last written sample is at 12 min, and the clock says 1 min
 		rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: ended });
 		rig.now = ended + MINUTE;
 		rig.run(2 * MINUTE);
-		expect(rig.cooling()?.samples).toEqual(count(6, 500, 0));
-		rig.run(1);
 		expect(rig.cooling()?.samples).toEqual(count(7, 500, 0));
+		rig.run(1);
+		expect(rig.cooling()?.samples).toEqual(count(8, 500, 0));
 	});
 
 	it("leaves a full 24 hours as it was", () => {
@@ -810,13 +844,56 @@ describe("a power cut while cooling", () => {
 		rig.run(20 * MINUTE);
 		rig.end();
 		// cut before the last part chunk is written
-		rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: rig.now });
+		const ended = rig.now;
+		rig.powerCut(0, { id: 1, startedAt: 0, endedAt: 0 });
+		expect(rig.cooling()).toBeNull();
+		rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: ended });
 		expect(rig.samples()).toEqual([...count(15, 500, 0), ...nulls(6)]);
 		expect(rig.cooling()).toMatchObject({ startedAfter: 1200, samples: [] });
 		rig.run(1);
 		expect(rig.cooling()?.samples).toEqual([500]);
-		rig.powerCut(0, { id: 1, startedAt: 0, endedAt: 0 });
-		expect(rig.cooling()).toBeNull();
+	});
+
+	it("knows when the firing ended from the cooling's first sample", () => {
+		for (const last of [500, Number.NaN]) {
+			// the clock syncs during the firing, too late to time its start
+			const rig = new Rig({ synced: false });
+			rig.begin();
+			rig.run(5 * MINUTE);
+			rig.synced = true;
+			// every firing sample is already written, so no part chunk holds the end
+			rig.run(9 * MINUTE + 50);
+			expect(rig.flash.size).toBe(1);
+			rig.read = () => last;
+			rig.end();
+			const ended = rig.now;
+			rig.run(1);
+			expect(rig.flash.size).toBe(2);
+			rig.read = () => 450;
+			rig.run(5 * MINUTE);
+			rig.powerCut(MINUTE, { id: 1, startedAt: 0, endedAt: ended });
+			expect(rig.cooling()).toEqual({
+				startedAfter: 890,
+				interval: 120,
+				samples: [last === 500 ? 500 : null],
+			});
+			rig.run(20 * MINUTE);
+			expect(rig.cooling()?.samples.slice(1)).toEqual([
+				...nulls(3),
+				...count(10, 450, 0),
+			]);
+		}
+	});
+
+	it("has room in flash for 24 hours of cooling", () => {
+		const rig = new Rig();
+		rig.begin();
+		rig.end();
+		rig.run(DAY);
+		expect(rig.warnings).toEqual([]);
+		expect([...rig.flash.keys()].filter((slot) => slot >= 240)).toEqual(
+			count(121, 240)
+		);
 	});
 });
 
@@ -848,37 +925,37 @@ describe("cooling left from an earlier end of the same firing", () => {
 
 	it("isn't served while the firing awaits review", () => {
 		const { rig, left } = endedTwice();
-		expect(left.map(([slot]) => slot)).toEqual([240]);
+		expect(left.map(([slot]) => slot)).toEqual([240, 241]);
 		expect(rig.cooling()).toBeNull();
 	});
 
 	it("is ignored after the new cooling, and its slot used next", () => {
 		const { rig, left } = endedTwice();
-		const ended = endAgain(rig, 11 * MINUTE);
-		// it outlived the sweep, in the slot after the new chunk
-		const [[, chunk] = []] = left;
+		const ended = endAgain(rig, 13 * MINUTE);
+		// it outlived the sweep, in the slot after the new chunks
+		const [, [, chunk] = []] = left;
 		if (!chunk) {
 			throw new Error("No cooling chunk was written");
 		}
-		rig.flash.set(241, { ...chunk, offset: 6 });
+		rig.flash.set(242, { ...chunk, offset: 7 });
 		rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: ended });
 		expect(rig.cooling()).toEqual({
 			startedAfter: 40 * MINUTE,
 			interval: 120,
-			samples: count(6, 700, 0),
+			samples: count(7, 700, 0),
 		});
 		rig.run(15 * MINUTE);
-		expect(rig.flash.get(241)).toMatchObject({
+		expect(rig.flash.get(242)).toMatchObject({
 			coolingOffset: 40 * MINUTE,
-			offset: 6,
+			offset: 7,
 		});
-		expect(rig.cooling()?.samples).toEqual(count(13, 700, 0));
+		expect(rig.cooling()?.samples).toEqual(count(14, 700, 0));
 	});
 
 	it("is ignored when the power goes before the new cooling's first chunk", () => {
 		const { rig, left } = endedTwice();
 		// long enough to write the part firing chunk, which knows the new end
-		const ended = endAgain(rig, 3);
+		const ended = endAgain(rig, 1);
 		// the sweep's erases failed
 		for (const [slot, chunk] of left) {
 			rig.flash.set(slot, chunk);
@@ -900,9 +977,9 @@ describe("cooling left from an earlier end of the same firing", () => {
 
 	it("gives way to new cooling in a later slot", () => {
 		const { rig, left } = endedTwice();
-		const ended = endAgain(rig, 23 * MINUTE);
+		const ended = endAgain(rig, 13 * MINUTE);
 		// the new cooling's first write failed, as did the sweep's erases
-		for (const [slot, chunk] of left) {
+		for (const [slot, chunk] of left.slice(0, 1)) {
 			rig.flash.set(slot, chunk);
 		}
 		// and no firing chunk knows the new end
@@ -912,7 +989,7 @@ describe("cooling left from an earlier end of the same firing", () => {
 		expect(rig.cooling()).toEqual({
 			startedAfter: 40 * MINUTE,
 			interval: 120,
-			samples: [...nulls(6), ...count(6, 700, 0)],
+			samples: [null, ...count(6, 700, 0)],
 		});
 	});
 

@@ -18,6 +18,17 @@ export interface FiringSnapshot {
 	steps: Step[];
 }
 
+// Tells apart firings given the same id: the firmware uses the CRC of the
+// snapshot's record.
+export const snapshotKey = ({
+	id,
+	startedAt,
+	startTemperature,
+	name,
+	steps,
+}: FiringSnapshot): string =>
+	JSON.stringify([id, startedAt, startTemperature, name, steps]);
+
 export interface FiringProgress {
 	// seconds of hold still to run, 0 while ramping
 	holdRemaining: number;

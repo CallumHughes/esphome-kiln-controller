@@ -786,7 +786,7 @@ TEST_CASE("a full page ends where the firing fixture's does") {
   FiringRecordView view = fixture.view();
   view.trace.more = false;
   view.trace.limit(TRACE_PAGE_SAMPLES);
-  fit_firing_page(view);
+  CHECK(fit_firing_page(view));
   CHECK(firing_body(view) == expected);
 }
 
@@ -810,20 +810,24 @@ struct LongestTrace {
 };
 
 // Read every page as a client would, checking `more` and each body's size.
-// Returns the samples in the first page.
-size_t read_pages(const std::string &name, const std::vector<ScheduleStep> &steps, size_t max_body) {
+// Returns the samples in the first page, or 0 if it's refused.
+size_t read_pages(const std::string &name, const std::vector<ScheduleStep> &steps) {
   const LongestTrace longest;
   const size_t total = longest.samples.size() + longest.cooling.size();
   size_t since = 0, first = 0;
   bool more = true;
   while (more) {
     FiringRecordView record{UINT32_MAX, name, steps, UINT32_MAX, 1400, longest.page(since)};
-    fit_firing_page(record);
+    if (!fit_firing_page(record)) {
+      REQUIRE(since == 0);
+      return 0;
+    }
     const size_t samples = record.trace.samples.size + record.trace.cooling.size;
     REQUIRE(samples > 0);
     REQUIRE(samples <= TRACE_PAGE_SAMPLES);
-    REQUIRE(firing_record_bound(record) <= max_body);
+    REQUIRE(firing_record_bound(record) <= FIRING_BODY_BUDGET);
     const std::string body = firing_body(record);
+    REQUIRE(body.size() <= FIRING_BODY_BUDGET);
     if (!since) {
       first = samples;
       JsonDocument sent = parse(body, "page");
@@ -838,7 +842,7 @@ size_t read_pages(const std::string &name, const std::vector<ScheduleStep> &step
   CHECK(since == total);
   // and past the end there's nothing, and no more
   FiringRecordView end{1, name, steps, 0, 20, longest.page(total)};
-  fit_firing_page(end);
+  CHECK(fit_firing_page(end));
   CHECK(end.trace.samples.size + end.trace.cooling.size == 0);
   CHECK_FALSE(end.trace.more);
   return first;
@@ -850,24 +854,44 @@ TEST_CASE("a page fits the budget, and every page leads to the next") {
   const ScheduleStep longest_step = {MAX_RAMP, MAX_TARGET, MAX_HOLD};
   SUBCASE("a library schedule gets a full page") {
     const std::vector<ScheduleStep> steps(LIBRARY_STEPS, longest_step);
-    CHECK(read_pages(std::string(64, 'n'), steps, FIRING_BODY_BUDGET) == TRACE_PAGE_SAMPLES);
+    CHECK(read_pages(std::string(64, 'n'), steps) == TRACE_PAGE_SAMPLES);
     // even with every character of the name escaped
-    CHECK(read_pages(std::string(64, '\x01'), steps, FIRING_BODY_BUDGET) == TRACE_PAGE_SAMPLES);
+    CHECK(read_pages(std::string(64, '\x01'), steps) == TRACE_PAGE_SAMPLES);
   }
   SUBCASE("a long name leaves room for fewer") {
     // the most a request body under 4096 bytes can carry with one step
-    const size_t first = read_pages(std::string(4050, 'n'), {longest_step}, FIRING_BODY_BUDGET);
+    const size_t first = read_pages(std::string(4050, 'n'), {longest_step});
     CHECK(first > 100);
     CHECK(first < TRACE_PAGE_SAMPLES);
+    CHECK(read_pages(std::string(3400, 'a'), {{500, 600, 720}}) > 200);
+    // as many line breaks as fit such a request, each sent as two characters
+    CHECK(read_pages(std::string(2025, '\n'), {longest_step}) > 100);
   }
   SUBCASE("many steps leave room for fewer") {
     // 4095 / 18 of the longest, or 4095 / 8 of the shortest
-    CHECK(read_pages("", std::vector<ScheduleStep>(226, longest_step), FIRING_BODY_BUDGET) > 100);
-    CHECK(read_pages("", std::vector<ScheduleStep>(508, {1, 1, 0}), FIRING_BODY_BUDGET) > 100);
+    CHECK(read_pages("", std::vector<ScheduleStep>(226, longest_step)) > 100);
+    CHECK(read_pages("", std::vector<ScheduleStep>(508, {1, 1, 0})) > 100);
   }
-  SUBCASE("a schedule past the budget alone still gets one sample a page") {
-    const std::string name(4050, '\n');
-    CHECK(read_pages(name, {longest_step}, 280 + 2 * 4050 + 100) == 1);
+  SUBCASE("a schedule that leaves no room for a sample is refused") {
+    // line breaks sent raw, which the parser accepts, double when escaped
+    CHECK(read_pages(std::string(4050, '\n'), {longest_step}) == 0);
+    CHECK(read_pages(std::string(1000, '\x01'), {longest_step}) == 0);
+    // the longest name that fits still gets a sample, one more doesn't
+    const LongestTrace longest;
+    const std::vector<ScheduleStep> steps = {longest_step};
+    std::string name(4000, 'n');
+    size_t last = 0;
+    while (true) {
+      FiringRecordView record{UINT32_MAX, name, steps, UINT32_MAX, 1400, longest.page(0)};
+      if (!fit_firing_page(record))
+        break;
+      last = record.trace.samples.size;
+      name += 'n';
+    }
+    CHECK(last == 1);
+    CHECK(read_pages(name, steps) == 0);
+    name.pop_back();
+    CHECK(read_pages(name, steps) == 1);
   }
 }
 
