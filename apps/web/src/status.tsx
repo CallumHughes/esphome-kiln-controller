@@ -60,8 +60,8 @@ import {
 	ResumeFiringDialog,
 	StopFiringDialog,
 } from "./firing-dialogs";
+import { MarkedScheduleProfile } from "./marked-schedule-profile";
 import { touch } from "./schedule-dialogs";
-import { ScheduleProfile } from "./schedule-profile";
 
 function Temperature({
 	note,
@@ -177,7 +177,11 @@ function FiringPlan({
 	updatedAt: number;
 }) {
 	const { start_temperature, started_at, step } = state;
-	const plot = schedulePlot(steps, start_temperature);
+	// The same plan and markers across polls.
+	const plot = useMemo(
+		() => schedulePlot(steps, start_temperature),
+		[steps, start_temperature]
+	);
 	const duration = plot.durationSeconds;
 	const finished = step === steps.length;
 	const finish = new Date((started_at + duration) * 1000);
@@ -223,7 +227,7 @@ function FiringPlan({
 						</span>
 					) : null}
 					<ChartBoundary>
-						<ScheduleProfile
+						<MarkedScheduleProfile
 							{...plot}
 							latest={latest}
 							measured={measured.length ? measured : undefined}
@@ -526,7 +530,7 @@ function LastFiringChart({
 		recorded.coolingFrom ??
 		measured.find(({ seconds }) => seconds > end.seconds)?.seconds;
 	return (
-		<ScheduleProfile
+		<MarkedScheduleProfile
 			{...plot}
 			coolingFrom={coolingFrom}
 			latest={newest.measured === null ? undefined : newest}

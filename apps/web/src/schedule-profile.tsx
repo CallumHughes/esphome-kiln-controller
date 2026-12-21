@@ -57,6 +57,49 @@ function useWidth() {
 	return [ref, width] as const;
 }
 
+export interface FiringMarker {
+	kind: "cone" | "cristobalite" | "quartz";
+	label: string;
+	/** °C */
+	temperature: number;
+}
+
+// Dashes other than the selection line's "3 3". The label is at the end where
+// the plan usually isn't: above the cone, which can be close above quartz, and
+// above cristobalite, clear of the end of the cooling.
+const MARKER_STYLES = {
+	cone: { dashes: "10 3 2 3", position: "insideBottomLeft" },
+	cristobalite: { dashes: "8 5", position: "insideBottomRight" },
+	quartz: { dashes: "8 5", position: "insideTopRight" },
+} as const;
+
+const MARKER_HALO = {
+	stroke: "var(--card)",
+	strokeLinejoin: "round",
+	strokeWidth: 3,
+} as const;
+
+function markerLine({ kind, label, temperature }: FiringMarker) {
+	const { dashes, position } = MARKER_STYLES[kind];
+	return (
+		<ReferenceLine
+			ifOverflow="extendDomain"
+			key={kind}
+			label={{
+				fill: "var(--foreground)",
+				fontSize: 11,
+				halo: MARKER_HALO,
+				offset: 3,
+				position,
+				value: label,
+			}}
+			stroke="var(--muted-foreground)"
+			strokeDasharray={dashes}
+			y={temperature}
+		/>
+	);
+}
+
 interface Stop {
 	measured: boolean;
 	phase: string;
@@ -134,6 +177,7 @@ export function ScheduleProfile({
 	startedAt,
 	recorded,
 	coolingFrom,
+	markers,
 	measured,
 	latest,
 }: ReturnType<typeof schedulePlot> & {
@@ -148,6 +192,8 @@ export function ScheduleProfile({
 	 * it runs. With it, everything in `measured` is cooling.
 	 */
 	coolingFrom?: number;
+	/** Reference lines. Keep the array between renders, like `recorded`. */
+	markers?: readonly FiringMarker[];
 	/** Temperatures measured while viewing, after any recorded ones. */
 	measured?: readonly MeasuredPoint[];
 	/** The newest reading. */
@@ -265,6 +311,7 @@ export function ScheduleProfile({
 			cooling.length > 1 ? measuredLine(cooling, COOLING_COLOR) : null,
 		];
 	}, [recorded, coolingFrom]);
+	const markerLines = useMemo(() => markers?.map(markerLine), [markers]);
 	// Found in the whole line, so splitting it isolates nothing.
 	const isolated = useMemo(
 		() =>
@@ -331,6 +378,7 @@ export function ScheduleProfile({
 						tickLine={false}
 						width={axisWidth}
 					/>
+					{markerLines}
 					<Line
 						data={points as Endpoint[]}
 						dataKey="temperature"
