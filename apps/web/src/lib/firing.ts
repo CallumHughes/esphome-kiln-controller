@@ -96,6 +96,9 @@ export function resumeFiring(id: number) {
 
 export const firingMutationKey = ["kiln", "firing"] as const;
 
+/** The start of every key in firing-record.ts. */
+export const firingRecordKey = ["kiln", "firing-record"] as const;
+
 export type FiringAction = "start" | "stop" | "resume" | "discard";
 
 // networkMode "always": a browser that thinks it's offline must not queue a
@@ -110,6 +113,11 @@ function useFiringMutation<T>(
 	return useMutation({
 		mutationKey: firingMutationKey,
 		mutationFn: request,
+		// The kiln answers one request at a time, so a firing action mustn't
+		// queue behind the pages of a chart. Not awaited: nothing delays it.
+		onMutate: () => {
+			void client.cancelQueries({ queryKey: firingRecordKey });
+		},
 		onSettled: async (_, error) => {
 			if (kind === "start" && !error) {
 				// Status refetches on mount. Don't let it join a pre-start poll,

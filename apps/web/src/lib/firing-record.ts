@@ -1,6 +1,7 @@
 import type { FiringRecord } from "@esphome-kiln-controller/contract";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
+import { firingMutationKey, firingRecordKey } from "./firing";
 import { recordedLine } from "./measured-trace";
 
 // GET /kiln/firing: the temperatures the kiln recorded for a firing and the
@@ -12,6 +13,8 @@ import { recordedLine } from "./measured-trace";
 export const RECORD_LIMITS = {
 	firing: { samples: 1800, interval: 60 },
 	cooling: { samples: 720, interval: 120 },
+	// Firing and cooling together. The kiln can send fewer.
+	page: { samples: 480 },
 } as const;
 
 /** What identifies a firing in both `/kiln/state` and its record. */
@@ -27,10 +30,9 @@ function isWhole(value: unknown, min: number): value is number {
 	return Number.isSafeInteger(value) && (value as number) >= min;
 }
 
-function isSamples(value: unknown, max: number): value is Samples {
+function isSamples(value: unknown): value is Samples {
 	return (
 		Array.isArray(value) &&
-		value.length <= max &&
 		value.every((sample) => sample === null || Number.isFinite(sample))
 	);
 }
@@ -40,11 +42,11 @@ function isCooling(value: unknown) {
 		isObject(value) &&
 		isWhole(value.started_after_s, 0) &&
 		value.interval_s === RECORD_LIMITS.cooling.interval &&
-		isSamples(value.samples, RECORD_LIMITS.cooling.samples)
+		isSamples(value.samples)
 	);
 }
 
-// Only the fields the charts read. The plan comes from `/kiln/state`.
+// One page of a record. Only the fields the charts read: the plan comes from `/kiln/state`.
 export function isFiringRecord(value: unknown): value is FiringRecord {
 	return (
 		isObject(value) &&
@@ -54,8 +56,10 @@ export function isFiringRecord(value: unknown): value is FiringRecord {
 		Number.isInteger(
 			Math.log2(value.interval_s / RECORD_LIMITS.firing.interval)
 		) &&
-		isSamples(value.samples, RECORD_LIMITS.firing.samples) &&
-		(value.cooling === null || isCooling(value.cooling))
+		isSamples(value.samples) &&
+		(value.cooling === null || isCooling(value.cooling)) &&
+		typeof value.more === "boolean" &&
+		sampleCount(value as FiringRecord) <= RECORD_LIMITS.page.samples
 	);
 }
 
@@ -184,31 +188,108 @@ function merge(copy: FiringRecord, full: FiringRecord): FiringRecord {
 	};
 }
 
-/** Reads the firing's record, only asking for what `copy` doesn't have. */
+/** Whether a page carries on from the ones before it. */
+function follows(pages: FiringRecord, page: FiringRecord) {
+	return (
+		page.interval_s === pages.interval_s &&
+		// The firing can end between pages, but its end can't change.
+		(!pages.cooling ||
+			page.cooling?.started_after_s === pages.cooling.started_after_s)
+	);
+}
+
+function append(pages: FiringRecord, page: FiringRecord): FiringRecord {
+	return {
+		...page,
+		samples: [...pages.samples, ...page.samples],
+		cooling: page.cooling && {
+			...page.cooling,
+			samples: [...(pages.cooling?.samples ?? []), ...page.cooling.samples],
+		},
+	};
+}
+
+function sampleCount({ cooling, samples }: FiringRecord) {
+	return samples.length + (cooling?.samples.length ?? 0);
+}
+
+/**
+ * Every sample from `since` on, or null if the kiln's samples changed under
+ * the read. Asks for one page at a time: the kiln answers one request at a
+ * time, and other requests get their turn in between.
+ */
+async function readPages(
+	getPage: (since: number) => Promise<FiringRecord>,
+	since: number,
+	interval?: number
+) {
+	let pages = await getPage(since);
+	if (interval !== undefined && pages.interval_s !== interval) {
+		return null;
+	}
+	while (pages.more) {
+		// biome-ignore lint/performance/noAwaitInLoops: one page at a time, each from where the last ended
+		const page = await getPage(since + sampleCount(pages));
+		if (!follows(pages, page)) {
+			return null;
+		}
+		pages = append(pages, page);
+	}
+	return pages;
+}
+
+// The longest record is 6 full pages. The kiln shortens a page to fit a long
+// schedule in it, so allow for more. The limits are for a kiln that misbehaves.
+export const READ_LIMITS = { pages: 50, restarts: 3 } as const;
+
+/**
+ * Reads the firing's record, only asking for what `copy` doesn't have.
+ * Resolves once it has every page, so a partial record is never drawn.
+ */
 export async function readFiringRecord(
 	firing: FiringKey,
 	copy: FiringRecord | undefined,
 	signal: AbortSignal
 ) {
+	let requests = 0;
+	const getPage = async (since: number) => {
+		signal.throwIfAborted();
+		requests += 1;
+		if (requests > READ_LIMITS.pages) {
+			throw new NoRecordError("Too many pages");
+		}
+		const page = await request(firing, since, signal);
+		if (page.more && sampleCount(page) === 0) {
+			throw new NoRecordError("A page without samples");
+		}
+		return page;
+	};
 	// Without a start time the kiln estimates the length of a power cut, so its
 	// times can move relative to the copy's. Its own record replaces the copy.
 	const kept = firing.started_at > 0 ? copy : undefined;
-	if (kept?.samples.length) {
-		const tail = await request(firing, topUpFrom(kept), signal);
-		const topped = topUp(kept, tail);
+	const from = kept ? Math.max(0, topUpFrom(kept)) : 0;
+	if (kept && from > 0) {
+		const tail = await readPages(getPage, from, kept.interval_s);
+		const topped = tail && topUp(kept, tail);
 		if (topped) {
 			return topped;
 		}
 	}
-	const full = await request(firing, 0, signal);
-	return kept ? merge(kept, full) : full;
+	for (let restarts = 0; restarts <= READ_LIMITS.restarts; restarts += 1) {
+		// biome-ignore lint/performance/noAwaitInLoops: starts again only once the read before it failed
+		const full = await readPages(getPage, 0);
+		if (full) {
+			return kept ? merge(kept, full) : full;
+		}
+	}
+	throw new NoRecordError("The record kept changing");
 }
 
 /** A longer gap between readings can hide a sample, so the record is topped up. */
 export const TOP_UP_GAP = RECORD_LIMITS.firing.interval * 1000;
 
 const recordKey = ({ id, started_at }: FiringKey, ended: boolean) =>
-	["kiln", "firing-record", id, started_at, ended] as const;
+	[...firingRecordKey, id, started_at, ended] as const;
 
 /**
  * The line the kiln recorded for `firing`, or undefined without one. Pass the
@@ -216,7 +297,8 @@ const recordKey = ({ id, started_at }: FiringKey, ended: boolean) =>
  *
  * Never polls. It reads the record on mount, after a gap in the readings
  * longer than TOP_UP_GAP, and when the firing ends, and only while connected.
- * Any failure leaves the line as it was.
+ * A start, stop, resume or discard cancels an unfinished read, which starts
+ * again once the kiln has answered. Any failure leaves the line as it was.
  */
 export function useRecordedLine(
 	firing: FiringKey | undefined,
@@ -258,9 +340,15 @@ export function useRecordedLine(
 		retryDelay: 5000,
 	});
 
+	const acting = useIsMutating({ mutationKey: firingMutationKey }) > 0;
 	const lastReading = useRef<{ firing: string; at: number } | null>(null);
 	useEffect(() => {
 		if (!(connected && id)) {
+			return;
+		}
+		// Ask the client too: the action may have started since this render.
+		if (acting || client.isMutating({ mutationKey: firingMutationKey }) > 0) {
+			lastReading.current = null;
 			return;
 		}
 		const previous = lastReading.current;
@@ -269,7 +357,7 @@ export function useRecordedLine(
 		if (previous?.firing !== current || updatedAt - previous.at > TOP_UP_GAP) {
 			void refetch();
 		}
-	}, [connected, ended, id, refetch, started_at, updatedAt]);
+	}, [acting, client, connected, ended, id, refetch, started_at, updatedAt]);
 	// Unmounting cancels a read in flight, so a remount starts over.
 	useEffect(
 		() => () => {

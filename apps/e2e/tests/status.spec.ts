@@ -345,6 +345,40 @@ test.describe("the kiln's recorded firing", () => {
 		).toBeEnabled();
 	});
 
+	it("stops the firing while a page of its record is still on the way", async ({
+		page,
+	}) => {
+		const failed: string[] = [];
+		page.on("requestfailed", (request) => failed.push(request.url()));
+		await page.clock.install({ time: now });
+		await page.route("**/kiln/state", (route) =>
+			route.fulfill({ json: heating })
+		);
+		await page.route("**/kiln/firing?*", (route) => {
+			const first = route.request().url().endsWith("since=0");
+			// The second page never arrives.
+			return first
+				? route.fulfill({ json: { ...recordedRunning, more: true } })
+				: undefined;
+		});
+		await page.route("**/kiln/schedule/cancel", (route) =>
+			route.fulfill({ json: { status: "ok" } })
+		);
+		const second = page.waitForRequest("**/kiln/firing?since=6");
+		await page.goto("/#/status");
+		await second;
+		// Half a record isn't drawn: the live line is, with its warning.
+		await expect(page.getByText(CLEARS)).toBeVisible();
+		await page.getByRole("button", { name: "Stop firing" }).click();
+		const stopped = page.waitForResponse("**/kiln/schedule/cancel");
+		await page
+			.getByRole("alertdialog")
+			.getByRole("button", { name: "Stop firing" })
+			.click();
+		expect((await stopped).ok()).toBe(true);
+		expect(failed.some((url) => url.endsWith("since=6"))).toBe(true);
+	});
+
 	it("draws the last firing's cooling", async ({ page }) => {
 		const { id, schedule, started_at } = recordedCooling;
 		await page.route("**/kiln/state", (route) =>

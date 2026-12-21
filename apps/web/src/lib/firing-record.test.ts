@@ -10,11 +10,14 @@ import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import coolingFixture from "../../../../packages/contract/fixtures/firing/cooling.json";
 import tail from "../../../../packages/contract/fixtures/firing/cooling-since-8.json";
 import coolingTail from "../../../../packages/contract/fixtures/firing/cooling-since-12.json";
+import moreFixture from "../../../../packages/contract/fixtures/firing/more.json";
 import runningFixture from "../../../../packages/contract/fixtures/firing/running.json";
 import gapFixture from "../../../../packages/contract/fixtures/firing/running-gap.json";
 import firingNone from "../../../../packages/contract/fixtures/response/firing-none.json";
+import { useCancelFiring } from "./firing";
 import {
 	isFiringRecord,
+	READ_LIMITS,
 	RECORD_LIMITS,
 	readFiringRecord,
 	TOP_UP_GAP,
@@ -29,7 +32,7 @@ test("copies the contract's limits", () => {
 	expect(RECORD_LIMITS).toEqual(FIRING_RECORD_LIMITS);
 });
 
-test.each([cooling, tail, coolingTail, running, gap])(
+test.each([cooling, tail, coolingTail, running, gap, moreFixture])(
 	"accepts the contract's fixtures",
 	(record) => {
 		expect(isFiringRecord(record)).toBe(true);
@@ -52,35 +55,50 @@ test.each([
 	{ ...running, interval_s: 180 },
 	{ ...running, samples: null },
 	{ ...running, samples: [20, "21"] },
-	{ ...running, samples: new Array(1801).fill(20) },
+	{ ...running, samples: new Array(481).fill(20) },
 	{ ...running, cooling: undefined },
 	coolingWith({ started_after_s: -1 }),
 	coolingWith({ interval_s: 60 }),
 	coolingWith({ samples: [{}] }),
-	coolingWith({ samples: new Array(721).fill(20) }),
+	coolingWith({ samples: new Array(471).fill(20) }),
+	{ ...running, more: undefined },
+	{ ...running, more: 1 },
 ])("refuses a malformed record", (record) => {
 	expect(isFiringRecord(record)).toBe(false);
 });
 
-/** A kiln that answers `since` as the device does. */
-function serve(initial: FiringRecord) {
-	const kiln = { record: initial, requests: [] as string[] };
+/** A kiln that answers `since` as the device does, `size` samples a page. */
+function serve(
+	initial: FiringRecord,
+	size: number = RECORD_LIMITS.page.samples
+) {
+	const kiln = {
+		/** Runs before each answer, with the number of requests so far. */
+		before: (_request: number): void => undefined,
+		record: initial,
+		requests: [] as string[],
+	};
 	vi.stubGlobal("fetch", (input: string) => {
 		kiln.requests.push(input);
-		const since = Number(
+		kiln.before(kiln.requests.length);
+		const from = Number(
 			new URL(input, "http://kiln").searchParams.get("since")
 		);
-		const { record } = kiln;
+		const { cooling: cooled, samples } = kiln.record;
+		const end = from + size;
+		const total = samples.length + (cooled?.samples.length ?? 0);
 		return Promise.resolve(
 			Response.json({
-				...record,
-				samples: record.samples.slice(since),
-				cooling: record.cooling && {
-					...record.cooling,
-					samples: record.cooling.samples.slice(
-						Math.max(0, since - record.samples.length)
+				...kiln.record,
+				samples: samples.slice(from, end),
+				cooling: cooled && {
+					...cooled,
+					samples: cooled.samples.slice(
+						Math.max(0, from - samples.length),
+						Math.max(0, end - samples.length)
 					),
 				},
+				more: end < total,
 			})
 		);
 	});
@@ -181,6 +199,122 @@ describe("readFiringRecord", () => {
 	it("keeps a thinned copy when the kiln lost the whole record", async () => {
 		serve({ ...gap, interval_s: 60, samples: [] });
 		expect(await read(gap)).toEqual(gap);
+	});
+
+	const count = (length: number, first = 0) =>
+		Array.from({ length }, (_, index) => first + index);
+	// As long as a record gets: 6 pages.
+	const longest: FiringRecord = {
+		...cooling,
+		interval_s: 120,
+		samples: count(1800),
+		cooling: {
+			started_after_s: 215_999,
+			interval_s: 120,
+			samples: count(720, 5000),
+		},
+	};
+
+	it("reads the longest record page by page, one crossing into the cooling", async () => {
+		const kiln = serve(longest);
+		expect(await read({ ...longest, samples: [], cooling: null })).toEqual(
+			longest
+		);
+		expect(kiln.requests).toEqual([0, 480, 960, 1440, 1920, 2400].map(since));
+	});
+
+	it("follows pages shorter than the limit", async () => {
+		const kiln = serve(cooling, 3);
+		expect(await read()).toEqual(cooling);
+		expect(kiln.requests).toEqual([0, 3, 6, 9, 12, 15].map(since));
+	});
+
+	it("tops up over several pages, one crossing into the cooling", async () => {
+		const kiln = serve(cooling, 4);
+		expect(await read(early)).toEqual(cooling);
+		expect(kiln.requests).toEqual([3, 7, 11, 15].map(since));
+	});
+
+	it("carries on when the firing ends between pages", async () => {
+		const kiln = serve({ ...cooling, cooling: null }, 4);
+		kiln.before = (request) => {
+			if (request === 3) {
+				kiln.record = cooling;
+			}
+		};
+		expect(await read()).toEqual(cooling);
+		expect(kiln.requests).toEqual([0, 4, 8, 12].map(since));
+	});
+
+	it("starts again when the samples are thinned between pages", async () => {
+		const kiln = serve({ ...gap, interval_s: 60 }, 4);
+		kiln.before = (request) => {
+			if (request === 2) {
+				kiln.record = gap;
+			}
+		};
+		expect(await readFiringRecord(gap, undefined, signal)).toEqual(gap);
+		expect(kiln.requests).toEqual([0, 4, 0, 4, 8].map(since));
+	});
+
+	it("reads in full when the samples are thinned during a top-up", async () => {
+		const copy: FiringRecord = { ...gap, interval_s: 60, samples: [20.8, 21] };
+		const kiln = serve({ ...gap, interval_s: 60 }, 5);
+		kiln.before = (request) => {
+			if (request === 2) {
+				kiln.record = gap;
+			}
+		};
+		expect(await read(copy)).toEqual(gap);
+		expect(kiln.requests).toEqual([1, 6, 0, 5].map(since));
+	});
+
+	it("gives up on a record that keeps changing", async () => {
+		const kiln = serve(gap, 4);
+		kiln.before = (request) => {
+			kiln.record = { ...gap, interval_s: request % 2 ? 60 : 120 };
+		};
+		await expect(readFiringRecord(gap, undefined, signal)).rejects.toThrow();
+		expect(kiln.requests).toHaveLength(2 * (1 + READ_LIMITS.restarts));
+	});
+
+	it("gives up on more pages than any record has", async () => {
+		const kiln = serve(longest, 1);
+		await expect(read()).rejects.toThrow();
+		expect(kiln.requests).toHaveLength(READ_LIMITS.pages);
+	});
+
+	it("gives up on a page that says more but has no samples", async () => {
+		const kiln = serve(cooling, 0);
+		await expect(read()).rejects.toThrow();
+		await expect(read(early)).rejects.toThrow();
+		expect(kiln.requests).toHaveLength(2);
+	});
+
+	it.each([{ id: 5 }, { started_at: cooling.started_at + 1 }])(
+		"gives up when the firing changes between pages %j",
+		async (other) => {
+			const kiln = serve(cooling, 4);
+			kiln.before = (request) => {
+				if (request === 2) {
+					kiln.record = { ...cooling, ...other };
+				}
+			};
+			await expect(
+				readFiringRecord(cooling, undefined, signal)
+			).rejects.toThrow("No record of this firing");
+			expect(kiln.requests).toHaveLength(2);
+		}
+	);
+
+	it("stops asking once cancelled", async () => {
+		const kiln = serve(cooling, 4);
+		const controller = new AbortController();
+		kiln.before = () => controller.abort();
+		await expect(
+			readFiringRecord(cooling, undefined, controller.signal)
+		).rejects.toThrow();
+		expect(kiln.requests).toHaveLength(1);
 	});
 
 	it("replaces the copy when the start wasn't timed", async () => {
@@ -356,6 +490,56 @@ describe("useRecordedLine", () => {
 		rerender({ updatedAt: TOP_UP_GAP + 1 });
 		await settle();
 		expect(points()).toBe(16);
+	});
+
+	it("keeps its line until every page of a top-up is in", async () => {
+		const kiln = serve({ ...cooling, cooling: null }, 4);
+		const { points, rerender } = render();
+		await settle();
+		expect(points()).toBe(10);
+		kiln.record = { ...cooling, id: cooling.id + 1 };
+		rerender({ updatedAt: TOP_UP_GAP + 1 });
+		await settle();
+		expect(points()).toBe(10);
+	});
+
+	it("cancels an unfinished read for a stop, then reads again", async () => {
+		const pages: { signal: AbortSignal; url: string }[] = [];
+		const stop = Promise.withResolvers<Response>();
+		const kiln = serve(cooling, 4);
+		const answer = fetch;
+		vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+			if (url.endsWith("/cancel")) {
+				return stop.promise;
+			}
+			const page = init.signal as AbortSignal;
+			pages.push({ signal: page, url });
+			// The second request is never answered.
+			return pages.length === 2
+				? new Promise(() => undefined)
+				: answer(url, init);
+		});
+		const { client, points, rerender } = render();
+		const wrapper = ({ children }: { children: ReactNode }) =>
+			createElement(QueryClientProvider, { client }, children);
+		const cancel = renderHook(() => useCancelFiring(), { wrapper });
+		await settle();
+		expect(pages.map(({ url }) => url)).toEqual([since(0), since(4)]);
+		expect(pages[1]?.signal.aborted).toBe(false);
+
+		act(() => cancel.result.current.mutate(undefined));
+		await settle();
+		expect(pages[1]?.signal.aborted).toBe(true);
+		// Not even a gap in the readings starts a read while the stop is pending.
+		rerender({ updatedAt: TOP_UP_GAP + 1 });
+		await settle(60_000);
+		expect(pages).toHaveLength(2);
+		expect(points()).toBeUndefined();
+
+		stop.resolve(Response.json({ status: "ok" }));
+		await settle(10);
+		expect(points()).toBe(16);
+		expect(kiln.requests).toEqual([0, 0, 4, 8, 12].map(since));
 	});
 
 	it("doesn't ask firmware without firing ids", async () => {
