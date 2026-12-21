@@ -6,6 +6,7 @@
 //   goes out as 500. So the firmware's 405s arrive as 500. /kiln/state sends
 //   no ETag and never 304.
 // - web_server_base adds `Access-Control-Allow-Origin: *` to every response.
+import type { FiringRecord } from "@esphome-kiln-controller/contract";
 import {
 	ERROR_REASONS,
 	LIBRARY_ERRORS,
@@ -27,6 +28,23 @@ const WHOLE_NUMBER = /^[0-9]+$/u;
 const OK_RESPONSE = '{"status": "ok"}';
 const errorResponse = (reason: string) =>
 	`{"status": "error", "reason": "${reason}"}`;
+
+// Mirror fit_firing_page() in json_contract.cpp. Reserve the headers and
+// fixed fields, then allow eight bytes per sample even on the last page.
+function fitFiringPage(record: FiringRecord) {
+	const scheduleBytes = Buffer.byteLength(JSON.stringify(record.schedule));
+	const limit = Math.floor((5760 - 256 - 280 - scheduleBytes) / 8);
+	if (limit < 60) {
+		return false;
+	}
+	const { samples, cooling } = record;
+	if (samples.length + (cooling?.samples.length ?? 0) > limit) {
+		record.more = true;
+		samples.splice(limit);
+		cooling?.samples.splice(limit - samples.length);
+	}
+	return true;
+}
 
 function methodNotAllowed(c: Context) {
 	// 405 in kiln_api_http.cpp, which web_server_idf can't send
@@ -94,9 +112,12 @@ export function createApp(
 			return json(c, errorResponse(ERROR_REASONS.firingSince), 422);
 		}
 		const record = kiln.firingRecord(Number(since));
-		return record
+		if (!record) {
+			return json(c, errorResponse(ERROR_REASONS.firingNone), 404);
+		}
+		return fitFiringPage(record)
 			? json(c, JSON.stringify(record), 200)
-			: json(c, errorResponse(ERROR_REASONS.firingNone), 404);
+			: c.text("Schedule too long", 500);
 	});
 
 	// Same order as the firmware's library_request: busy, then storage, then

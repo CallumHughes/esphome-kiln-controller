@@ -117,6 +117,41 @@ describe("GET /kiln/firing", () => {
 		return { kiln, app, start, get, run, finish };
 	}
 
+	// Exponents let a small request expand when the kiln writes integer steps.
+	async function startLargeSchedule(count: number) {
+		const rig = setupFiring();
+		const steps = Array.from({ length: count }, () => "[1e3,1e3,1e4]");
+		const response = await rig.app.request("/kiln/schedule", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: `{"name":"x","schedule":[${steps.join(",")}]}`,
+		});
+		return { ...rig, startStatus: response.status };
+	}
+
+	it("refuses even a short record without room for 60 samples", async () => {
+		const { app, startStatus } = await startLargeSchedule(263);
+		expect(startStatus).toBe(200);
+		const response = await app.request("/kiln/firing");
+		expect(response.status).toBe(500);
+		expect(await response.text()).toBe("Schedule too long");
+	});
+
+	it("pages across firing and cooling at the 60-sample minimum", async () => {
+		const { run, kiln, get, startStatus } = await startLargeSchedule(262);
+		expect(startStatus).toBe(200);
+		run(59 * 60 - 1);
+		kiln.cancel();
+		run(125);
+		const first = await get();
+		expect(first.samples).toHaveLength(59);
+		expect(first.cooling?.samples).toHaveLength(1);
+		expect(first.more).toBe(true);
+		const last = await get("?since=60");
+		expect(last.cooling?.samples).toHaveLength(1);
+		expect(last.more).toBe(false);
+	});
+
 	it("is a 404 before any firing", async () => {
 		const { app } = setupFiring();
 		const res = await app.request("/kiln/firing");
