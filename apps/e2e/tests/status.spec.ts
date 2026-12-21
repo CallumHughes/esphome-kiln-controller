@@ -1,3 +1,11 @@
+import { ERROR_REASONS } from "@esphome-kiln-controller/contract";
+import type { Page } from "@playwright/test";
+import recordedCooling from "../../../packages/contract/fixtures/firing/cooling.json" with {
+	type: "json",
+};
+import recordedRunning from "../../../packages/contract/fixtures/firing/running.json" with {
+	type: "json",
+};
 import bisque from "../../../packages/contract/fixtures/schedule-request/bisque.json" with {
 	type: "json",
 };
@@ -158,7 +166,15 @@ test("runs on a device page with only the two external assets and preserves scro
 			() => document.documentElement.scrollWidth <= window.innerWidth
 		)
 	).toBe(true);
-	expect([...new Set(requests)]).toEqual(["GET /kiln/state"]);
+	// The record is read once, not polled. This kiln doesn't answer it, so the
+	// read is tried again at most twice.
+	expect([...new Set(requests)]).toEqual([
+		"GET /kiln/state",
+		"GET /kiln/firing",
+	]);
+	expect(
+		requests.filter((request) => request === "GET /kiln/firing").length
+	).toBeLessThanOrEqual(3);
 });
 
 const LAST_ENDPOINT = /Step 3 · Hold end .*700 °C/u;
@@ -273,4 +289,115 @@ test("shows the last firing while cooling and updates at the threshold", async (
 	await expect(
 		page.getByRole("heading", { name: "Ready to open" })
 	).toBeVisible();
+});
+
+const CLEARS = "Leaving or reloading this page clears the measured line.";
+const LAST_COOLING_SAMPLE = /^Measured · .* · 83\.2 °C$/u;
+
+const measured = (page: Page) => page.getByText("Measured", { exact: true });
+
+test.describe("the kiln's recorded firing", () => {
+	// 310 s in, so the clock is just past the record's last sample.
+	const now = (heating.started_at + 310) * 1000;
+
+	it("draws the same line after a reload, reading it once each time", async ({
+		page,
+	}) => {
+		const reads: string[] = [];
+		await page.clock.install({ time: now });
+		await page.route("**/kiln/state", (route) =>
+			// No reading, so only the record can draw the measured line.
+			route.fulfill({ json: { ...heating, temperature: null } })
+		);
+		await page.route("**/kiln/firing?*", (route) => {
+			reads.push(new URL(route.request().url()).search);
+			return route.fulfill({ json: recordedRunning });
+		});
+		await page.goto("/#/status");
+		await expect(measured(page)).toBeVisible();
+		await page.clock.runFor(30_000);
+		await page.reload();
+		await expect(measured(page)).toBeVisible();
+		await expect(page.getByText(CLEARS)).toHaveCount(0);
+		expect(reads).toEqual(["?since=0", "?since=0"]);
+	});
+
+	it("falls back to the live line when the kiln has no record", async ({
+		page,
+	}) => {
+		await page.clock.install({ time: now });
+		await page.route("**/kiln/state", (route) =>
+			route.fulfill({ json: heating })
+		);
+		await page.route("**/kiln/firing?*", (route) =>
+			route.fulfill({
+				status: 404,
+				json: { status: "error", reason: ERROR_REASONS.firingNone },
+			})
+		);
+		await page.goto("/#/status");
+		await expect(page.getByText(CLEARS)).toBeVisible();
+		await expect(measured(page)).toBeVisible();
+		await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+		await expect(page.getByRole("alert")).toHaveCount(0);
+		await expect(
+			page.getByRole("button", { name: "Stop firing" })
+		).toBeEnabled();
+	});
+
+	it("draws the last firing's cooling", async ({ page }) => {
+		const { id, schedule, started_at } = recordedCooling;
+		await page.route("**/kiln/state", (route) =>
+			route.fulfill({
+				json: {
+					...cooling,
+					// Without a reading the line ends at the last recorded sample.
+					temperature: null,
+					opening: { ...cooling.opening, phase: "unknown", valid_for_ms: 0 },
+					last_firing: { ...cooling.last_firing, id, schedule, started_at },
+				},
+			})
+		);
+		await page.route("**/kiln/firing?*", (route) =>
+			route.fulfill({ json: recordedCooling })
+		);
+		await page.goto("/#/status");
+		await expect(
+			page.getByRole("heading", { name: "Last firing" })
+		).toBeVisible();
+		const chart = page.getByRole("slider", { name: "Schedule endpoints" });
+		await chart.press("End");
+		await expect(chart).toHaveAttribute("aria-valuetext", LAST_COOLING_SAMPLE);
+	});
+});
+
+test.describe("a firing recorded by the simulator", () => {
+	it.beforeEach(resetKiln);
+	it.afterEach(resetKiln);
+
+	it("keeps its line across a reload and shows it once stopped", async ({
+		page,
+		polls,
+		request,
+	}) => {
+		const started = await request.post("/kiln/schedule", { data: bisque });
+		expect(started.ok()).toBe(true);
+		await page.goto("/#/status");
+		await expect(measured(page)).toBeVisible();
+		await page.reload();
+		await expect(measured(page)).toBeVisible();
+		await expect(page.getByText(CLEARS)).toHaveCount(0);
+
+		const cancelled = await request.post("/kiln/schedule/cancel");
+		expect(cancelled.ok()).toBe(true);
+		await polls.until((expectSoon) =>
+			expectSoon(
+				page.getByRole("heading", { name: "Last firing" })
+			).toBeVisible()
+		);
+		await expect(
+			page.getByRole("slider", { name: "Schedule endpoints" })
+		).toBeVisible();
+		await expect(measured(page)).toBeVisible();
+	});
 });

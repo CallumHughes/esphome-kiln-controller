@@ -15,6 +15,7 @@ import {
 	useCallback,
 	useEffect,
 	useId,
+	useMemo,
 	useRef,
 	useState,
 	useSyncExternalStore,
@@ -30,9 +31,15 @@ import {
 	CardTitle,
 } from "@/components/ui/card";
 import { useArrival } from "@/lib/arrival";
-import { firingIdentity, isPlannable, useKilnState } from "@/lib/kiln-state";
+import { RECORD_LIMITS, useRecordedLine } from "@/lib/firing-record";
+import {
+	firingIdentity,
+	hasPlan,
+	isPlannable,
+	useKilnState,
+} from "@/lib/kiln-state";
 import type { Sample } from "@/lib/measured-trace";
-import { useMeasuredTrace } from "@/lib/measured-trace";
+import { liveTail, useMeasuredTrace } from "@/lib/measured-trace";
 import { describeCheckpoint, describeResetReason } from "@/lib/recovery";
 import {
 	formatDuration,
@@ -144,10 +151,12 @@ function FinishEstimate({
 
 function FiringPlan({
 	confirmed,
+	connected,
 	state,
 	updatedAt,
 }: {
 	confirmed: boolean;
+	connected: boolean;
 	state: KilnState;
 	updatedAt: number;
 }) {
@@ -160,20 +169,26 @@ function FiringPlan({
 	// A successful poll updates elapsed time. Failed
 	// requests leave both the reading and its timestamp unchanged. A cached
 	// reading from an earlier visit is too old to time the firing by.
-	const live = confirmed && !finished;
+	const current = confirmed && !finished;
 	const elapsed = Math.max(0, (updatedAt - started_at * 1000) / 1000);
 	// The reading is placed at the time this browser received it. Elapsed time
 	// and the finish estimate already compare the two clocks the same way.
 	const latest: Sample | undefined =
-		timed && live && typeof state.temperature === "number"
+		timed && current && typeof state.temperature === "number"
 			? { seconds: elapsed, measured: state.temperature }
 			: undefined;
-	const measured = useMeasuredTrace(latest, duration);
+	const live = useMeasuredTrace(latest, duration);
+	const recorded = useRecordedLine(timed && duration > 0 ? state : undefined, {
+		connected,
+		ended: false,
+		updatedAt,
+	});
+	const measured = liveTail(recorded, live);
 	return (
 		<div className="grid min-w-0 gap-3">
 			<div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-sm tabular-nums">
 				<span>Estimated duration · {formatDuration(duration)}</span>
-				{live && duration > 0 ? (
+				{current && duration > 0 ? (
 					<FinishEstimate
 						planned={timed ? finish : null}
 						remaining={remainingSeconds(
@@ -188,7 +203,7 @@ function FiringPlan({
 			</div>
 			{duration > 0 ? (
 				<>
-					{timed && live ? (
+					{timed && current ? (
 						<span className="text-sm tabular-nums">
 							Elapsed · {formatDuration(elapsed)}
 						</span>
@@ -197,6 +212,7 @@ function FiringPlan({
 						{...plot}
 						latest={latest}
 						measured={measured.length ? measured : undefined}
+						recorded={recorded?.points}
 						startedAt={timed ? started_at : undefined}
 					/>
 				</>
@@ -433,7 +449,76 @@ function Opening({
 	);
 }
 
-function LastFiring({ last }: { last: NonNullable<KilnState["last_firing"]> }) {
+type LastFiringSummary = NonNullable<KilnState["last_firing"]>;
+
+const { cooling: COOLING } = RECORD_LIMITS;
+
+/**
+ * The last firing's plan with what the kiln recorded: the firing, then its
+ * cooling. Draws nothing without a record.
+ */
+function LastFiringChart({
+	connected,
+	last,
+	state,
+	updatedAt,
+}: {
+	connected: boolean;
+	last: LastFiringSummary;
+	state: KilnState;
+	updatedAt: number;
+}) {
+	const { schedule, start_temperature, started_at } = last;
+	const recorded = useRecordedLine(last, {
+		connected,
+		ended: true,
+		updatedAt,
+	});
+	// The record isn't polled, so live readings carry the line on while the
+	// kiln cools. They can only be placed on it if the start is known.
+	const reading: Sample | undefined =
+		connected &&
+		started_at > 0 &&
+		state.opening?.phase === "cooling" &&
+		typeof state.temperature === "number"
+			? {
+					seconds: Math.max(0, updatedAt / 1000 - started_at),
+					measured: state.temperature,
+				}
+			: undefined;
+	const live = useMeasuredTrace(reading, COOLING.samples * COOLING.interval);
+	const plot = useMemo(
+		() => schedulePlot(schedule.steps, start_temperature),
+		[schedule, start_temperature]
+	);
+	const end = recorded?.points.at(-1);
+	if (!(recorded && end)) {
+		return null;
+	}
+	const measured = liveTail(recorded, live);
+	const newest = measured.at(-1) ?? end;
+	return (
+		<ScheduleProfile
+			{...plot}
+			latest={newest.measured === null ? undefined : newest}
+			measured={measured.length ? measured : undefined}
+			recorded={recorded.points}
+			startedAt={started_at > 0 ? started_at : undefined}
+		/>
+	);
+}
+
+function LastFiring({
+	connected,
+	last,
+	state,
+	updatedAt,
+}: {
+	connected: boolean;
+	last: LastFiringSummary;
+	state: KilnState;
+	updatedAt: number;
+}) {
 	const outcomes = {
 		completed: "Completed",
 		cancelled: "Cancelled",
@@ -484,6 +569,15 @@ function LastFiring({ last }: { last: NonNullable<KilnState["last_firing"]> }) {
 						</div>
 					))}
 				</dl>
+				{hasPlan(last) ? (
+					<LastFiringChart
+						connected={connected}
+						key={`${last.id} ${last.started_at}`}
+						last={last}
+						state={state}
+						updatedAt={updatedAt}
+					/>
+				) : null}
 				<StepList steps={last.schedule.steps} />
 			</CardContent>
 		</Card>
@@ -507,8 +601,16 @@ function Firing({
 	const finished = state?.running && state.step >= count;
 	const note = UNCONFIRMED_STOP_NOTES[connection];
 	const noteId = useId();
+	const connected = connection === "connected";
 	if (state?.last_firing) {
-		return <LastFiring last={state.last_firing} />;
+		return (
+			<LastFiring
+				connected={connected}
+				last={state.last_firing}
+				state={state}
+				updatedAt={updatedAt}
+			/>
+		);
 	}
 	return (
 		<Card className="min-w-0">
@@ -565,6 +667,7 @@ function Firing({
 						{isPlannable(state) ? (
 							<FiringPlan
 								confirmed={confirmed}
+								connected={connected}
 								key={firingIdentity(state)}
 								state={state}
 								updatedAt={updatedAt}

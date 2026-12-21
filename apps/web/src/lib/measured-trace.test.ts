@@ -1,6 +1,14 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { isolatedSamples, useMeasuredTrace } from "./measured-trace";
+import cooling from "../../../../packages/contract/fixtures/firing/cooling.json";
+import running from "../../../../packages/contract/fixtures/firing/running.json";
+import gap from "../../../../packages/contract/fixtures/firing/running-gap.json";
+import {
+	isolatedSamples,
+	liveTail,
+	recordedLine,
+	useMeasuredTrace,
+} from "./measured-trace";
 
 afterEach(cleanup);
 
@@ -61,4 +69,54 @@ test("preserves real gaps through thinning", () => {
 	expect(result.current).toHaveLength(752);
 	expect(result.current[1]?.measured).toBeNull();
 	expect(result.current.at(-1)?.seconds).toBe(45_570);
+});
+
+test("places recorded samples by time, keeping nulls as gaps", () => {
+	const line = recordedLine(gap);
+	expect(line?.spacing).toBe(120);
+	expect(line?.points.slice(3, 8)).toEqual([
+		{ seconds: 360, measured: 27.3 },
+		{ seconds: 480, measured: null },
+		{ seconds: 600, measured: null },
+		{ seconds: 720, measured: null },
+		{ seconds: 840, measured: 28 },
+	]);
+});
+
+test("places the cooling from the firing's end", () => {
+	const line = recordedLine(cooling);
+	expect(line?.points.slice(9, 12)).toEqual([
+		{ seconds: 540, measured: 100 },
+		{ seconds: 545, measured: 100.1 },
+		{ seconds: 665, measured: 96.4 },
+	]);
+	expect(line?.points.at(-1)).toEqual({ seconds: 1145, measured: 83.2 });
+});
+
+test("ends the recorded line at a reading", () => {
+	const line = recordedLine({ ...running, samples: [20, null, 22, null] });
+	expect(line?.points.at(-1)).toEqual({ seconds: 120, measured: 22 });
+	expect(recordedLine({ ...running, samples: [] })).toBeUndefined();
+	expect(recordedLine({ ...running, samples: [null] })).toBeUndefined();
+});
+
+test("carries the recorded line on with later live readings", () => {
+	// Its last sample is at 300 s.
+	const recorded = recordedLine(running);
+	const last = { seconds: 300, measured: 26.9 };
+	const live = [
+		{ seconds: 200, measured: 24 },
+		{ seconds: 310, measured: 27 },
+		{ seconds: 340, measured: 28 },
+	];
+	expect(liveTail(recorded, live)).toEqual([last, ...live.slice(1)]);
+	expect(liveTail(recorded, live.slice(0, 1))).toEqual([]);
+	expect(liveTail(undefined, live)).toBe(live);
+	// After an outage the live line starts on its own.
+	const later = [
+		{ seconds: 250, measured: 24 },
+		{ seconds: 400, measured: null },
+		{ seconds: 600, measured: 30 },
+	];
+	expect(liveTail(recorded, later)).toEqual([later[2]]);
 });

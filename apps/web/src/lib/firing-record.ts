@@ -1,0 +1,283 @@
+import type { FiringRecord } from "@esphome-kiln-controller/contract";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef } from "react";
+import { recordedLine } from "./measured-trace";
+
+// GET /kiln/firing: the temperatures the kiln recorded for a firing and the
+// cooling after it (#105). Only the charts use it. The live readings, the
+// connection and the firing controls never wait for it or see it fail.
+
+// Copies of the contract's limits: importing them would bundle zod.
+// firing-record.test.ts checks they still match.
+export const RECORD_LIMITS = {
+	firing: { samples: 1800, interval: 60 },
+	cooling: { samples: 720, interval: 120 },
+} as const;
+
+/** What identifies a firing in both `/kiln/state` and its record. */
+export type FiringKey = Pick<FiringRecord, "id" | "started_at">;
+
+type Samples = FiringRecord["samples"];
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function isWhole(value: unknown, min: number): value is number {
+	return Number.isSafeInteger(value) && (value as number) >= min;
+}
+
+function isSamples(value: unknown, max: number): value is Samples {
+	return (
+		Array.isArray(value) &&
+		value.length <= max &&
+		value.every((sample) => sample === null || Number.isFinite(sample))
+	);
+}
+
+function isCooling(value: unknown) {
+	return (
+		isObject(value) &&
+		isWhole(value.started_after_s, 0) &&
+		value.interval_s === RECORD_LIMITS.cooling.interval &&
+		isSamples(value.samples, RECORD_LIMITS.cooling.samples)
+	);
+}
+
+// Only the fields the charts read. The plan comes from `/kiln/state`.
+export function isFiringRecord(value: unknown): value is FiringRecord {
+	return (
+		isObject(value) &&
+		isWhole(value.id, 1) &&
+		isWhole(value.started_at, 0) &&
+		isWhole(value.interval_s, RECORD_LIMITS.firing.interval) &&
+		Number.isInteger(
+			Math.log2(value.interval_s / RECORD_LIMITS.firing.interval)
+		) &&
+		isSamples(value.samples, RECORD_LIMITS.firing.samples) &&
+		(value.cooling === null || isCooling(value.cooling))
+	);
+}
+
+/** The kiln answered, but not with this firing's record. Asking again won't help. */
+class NoRecordError extends Error {}
+
+async function request(firing: FiringKey, since: number, signal: AbortSignal) {
+	const response = await fetch(
+		`${import.meta.env.VITE_KILN_URL}kiln/firing?since=${since}`,
+		{
+			cache: "no-store",
+			signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+		}
+	);
+	if (response.status >= 500) {
+		throw new Error(`Kiln returned HTTP ${response.status}`);
+	}
+	const record: unknown = response.ok
+		? await response.json().catch(() => null)
+		: null;
+	// The kiln serves whichever firing it holds now. That can be a newer one
+	// than the one this page asked about.
+	if (
+		!isFiringRecord(record) ||
+		record.id !== firing.id ||
+		record.started_at !== firing.started_at
+	) {
+		throw new NoRecordError("No record of this firing");
+	}
+	return record;
+}
+
+/**
+ * Where to carry on from. While the firing's end isn't known this asks for
+ * the copy's last sample again: getting it back proves the kiln holds as many
+ * firing samples as the copy, so any cooling samples start at the first one.
+ */
+function topUpFrom({ cooling, samples }: FiringRecord) {
+	return cooling ? samples.length + cooling.samples.length : samples.length - 1;
+}
+
+/** The copy with the samples after it, or null if they don't line up. */
+function topUp(copy: FiringRecord, tail: FiringRecord): FiringRecord | null {
+	if (tail.interval_s !== copy.interval_s) {
+		return null;
+	}
+	if (!copy.cooling) {
+		if (tail.samples.length === 0) {
+			// The kiln lost its newest samples in a power cut. The copy keeps them.
+			return tail.cooling ? null : copy;
+		}
+		return {
+			...copy,
+			samples: [
+				...copy.samples.slice(0, -1),
+				copy.samples.at(-1) ?? tail.samples[0] ?? null,
+				...tail.samples.slice(1),
+			],
+			cooling: tail.cooling,
+		};
+	}
+	if (tail.samples.length > 0) {
+		return null;
+	}
+	if (!tail.cooling) {
+		return copy;
+	}
+	if (tail.cooling.started_after_s !== copy.cooling.started_after_s) {
+		return null;
+	}
+	return {
+		...copy,
+		cooling: {
+			...copy.cooling,
+			samples: [...copy.cooling.samples, ...tail.cooling.samples],
+		},
+	};
+}
+
+function mergeCooling(
+	copy: FiringRecord["cooling"],
+	full: FiringRecord["cooling"]
+) {
+	if (!(copy && full)) {
+		return full ?? copy;
+	}
+	if (copy.started_after_s !== full.started_after_s) {
+		return full;
+	}
+	const length = Math.max(copy.samples.length, full.samples.length);
+	return {
+		...full,
+		samples: Array.from(
+			{ length },
+			(_, index) => full.samples[index] ?? copy.samples[index] ?? null
+		),
+	};
+}
+
+/** The kiln's whole record, with the samples it lost taken from the copy. */
+function merge(copy: FiringRecord, full: FiringRecord): FiringRecord {
+	const cooling = mergeCooling(copy.cooling, full.cooling);
+	const covered = copy.samples.length * copy.interval_s;
+	if (
+		full.interval_s < copy.interval_s &&
+		full.samples.length * full.interval_s <= covered
+	) {
+		// The kiln lost its thinned samples, or the whole record.
+		return { ...copy, cooling };
+	}
+	// Once the firing has ended, the kiln's record runs up to its end.
+	const length = full.cooling
+		? full.samples.length
+		: Math.max(full.samples.length, Math.ceil(covered / full.interval_s));
+	return {
+		...full,
+		cooling,
+		samples: Array.from(
+			{ length },
+			(_, index) =>
+				full.samples[index] ??
+				// undefined between the copy's samples
+				copy.samples[(index * full.interval_s) / copy.interval_s] ??
+				null
+		),
+	};
+}
+
+/** Reads the firing's record, only asking for what `copy` doesn't have. */
+export async function readFiringRecord(
+	firing: FiringKey,
+	copy: FiringRecord | undefined,
+	signal: AbortSignal
+) {
+	// Without a start time the kiln estimates the length of a power cut, so its
+	// times can move relative to the copy's. Its own record replaces the copy.
+	const kept = firing.started_at > 0 ? copy : undefined;
+	if (kept?.samples.length) {
+		const tail = await request(firing, topUpFrom(kept), signal);
+		const topped = topUp(kept, tail);
+		if (topped) {
+			return topped;
+		}
+	}
+	const full = await request(firing, 0, signal);
+	return kept ? merge(kept, full) : full;
+}
+
+/** A longer gap between readings can hide a sample, so the record is topped up. */
+export const TOP_UP_GAP = RECORD_LIMITS.firing.interval * 1000;
+
+const recordKey = ({ id, started_at }: FiringKey, ended: boolean) =>
+	["kiln", "firing-record", id, started_at, ended] as const;
+
+/**
+ * The line the kiln recorded for `firing`, or undefined without one. Pass the
+ * firing from the newest reading, or undefined if its record isn't needed.
+ *
+ * Never polls. It reads the record on mount, after a gap in the readings
+ * longer than TOP_UP_GAP, and when the firing ends, and only while connected.
+ * Any failure leaves the line as it was.
+ */
+export function useRecordedLine(
+	firing: FiringKey | undefined,
+	{
+		connected,
+		ended,
+		updatedAt,
+	}: { connected: boolean; ended: boolean; updatedAt: number }
+) {
+	const client = useQueryClient();
+	// Firmware from before firing ids sends 0. It has no record either.
+	const { id, started_at } =
+		firing && firing.id > 0 ? firing : { id: 0, started_at: 0 };
+	const { data, refetch } = useQuery({
+		queryKey: recordKey({ id, started_at }, ended),
+		queryFn: ({ queryKey, signal }) =>
+			readFiringRecord(
+				{ id, started_at },
+				client.getQueryData<FiringRecord>(queryKey),
+				signal
+			),
+		// The end has a key of its own, so its read never joins one sent before
+		// the firing ended. It carries on from the running firing's copy.
+		initialData: () =>
+			ended
+				? client.getQueryData<FiringRecord>(
+						recordKey({ id, started_at }, false)
+					)
+				: undefined,
+		// The effect below decides when to read.
+		enabled: false,
+		staleTime: Number.POSITIVE_INFINITY,
+		// The copy can hold samples the kiln lost, so it's kept while the app is
+		// open. Without a start time, a later firing could share its key.
+		gcTime: started_at > 0 ? Number.POSITIVE_INFINITY : 0,
+		networkMode: "always",
+		retry: (failures, error) =>
+			failures < 2 && !(error instanceof NoRecordError),
+		retryDelay: 5000,
+	});
+
+	const lastReading = useRef<{ firing: string; at: number } | null>(null);
+	useEffect(() => {
+		if (!(connected && id)) {
+			return;
+		}
+		const previous = lastReading.current;
+		const current = `${id} ${started_at} ${ended}`;
+		lastReading.current = { firing: current, at: updatedAt };
+		if (previous?.firing !== current || updatedAt - previous.at > TOP_UP_GAP) {
+			void refetch();
+		}
+	}, [connected, ended, id, refetch, started_at, updatedAt]);
+	// Unmounting cancels a read in flight, so a remount starts over.
+	useEffect(
+		() => () => {
+			lastReading.current = null;
+		},
+		[]
+	);
+
+	// Up to 2520 points, so only worked out again when a read changes them.
+	return useMemo(() => data && recordedLine(data), [data]);
+}

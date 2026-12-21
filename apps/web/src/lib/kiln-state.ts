@@ -170,23 +170,26 @@ function isKilnState(value: unknown): value is KilnState {
 	);
 }
 
-/** Whether the firing's fields are complete and in range, so its plan, duration and finish can be worked out. */
-export function isPlannable({
-	running,
+/** Whether a firing's plan can be drawn: its fields are complete and in range. */
+export function hasPlan({
 	schedule,
 	start_temperature,
 	started_at,
-	step,
-}: KilnState) {
+}: Pick<KilnState, "schedule" | "start_temperature" | "started_at">) {
 	return (
-		running &&
 		schedule.steps.length > 0 &&
-		step >= 0 &&
-		step <= schedule.steps.length &&
 		Number.isSafeInteger(started_at) &&
 		started_at >= 0 &&
 		Number.isSafeInteger(start_temperature) &&
 		schedule.steps.every(validStep)
+	);
+}
+
+/** Whether the running firing's plan, duration and finish can be worked out. */
+export function isPlannable(state: KilnState) {
+	const { running, schedule, step } = state;
+	return (
+		running && step >= 0 && step <= schedule.steps.length && hasPlan(state)
 	);
 }
 

@@ -8,6 +8,9 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
+import recordedCooling from "../../../packages/contract/fixtures/firing/cooling.json";
+import recordedRunning from "../../../packages/contract/fixtures/firing/running.json";
+import firingNone from "../../../packages/contract/fixtures/response/firing-none.json";
 import cooling from "../../../packages/contract/fixtures/state/cooling.json";
 import finished from "../../../packages/contract/fixtures/state/finished.json";
 import heating from "../../../packages/contract/fixtures/state/heating-ramp.json";
@@ -15,6 +18,7 @@ import unsynced from "../../../packages/contract/fixtures/state/heating-ramp-ntp
 import holding from "../../../packages/contract/fixtures/state/holding.json";
 import idle from "../../../packages/contract/fixtures/state/idle.json";
 import unavailable from "../../../packages/contract/fixtures/state/idle-sensor-not-ready.json";
+import lastCooling from "../../../packages/contract/fixtures/state/last-cooling.json";
 import ready from "../../../packages/contract/fixtures/state/last-ready.json";
 import fault from "../../../packages/contract/fixtures/state/last-unknown.json";
 import { LIVE_READING_LIMIT } from "./lib/kiln-state";
@@ -25,11 +29,20 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
+const noRecord = () => Response.json(firingNone, { status: 404 });
+
 function renderStatus(
 	fetchMock: typeof fetch,
-	client = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
+	client = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } }),
+	// Kilns without a record, unless the test is about it.
+	record: (url: string) => Promise<Response> = async () => noRecord()
 ) {
-	vi.stubGlobal("fetch", fetchMock);
+	vi.stubGlobal("fetch", ((input, init) => {
+		const url = String(input);
+		return url.startsWith("/kiln/firing")
+			? record(url)
+			: fetchMock(input, init);
+	}) satisfies typeof fetch);
 	render(
 		<QueryClientProvider client={client}>
 			<MemoryRouter>
@@ -588,4 +601,153 @@ test("opening guidance stays steady through normal polling", async () => {
 	expect(screen.getByText("Ready to open")).toBeDefined();
 	expect(screen.queryByText("Opening status unavailable")).toBeNull();
 	expect(read).toHaveBeenCalledTimes(6);
+});
+
+const CLEARS = "Leaving or reloading this page clears the measured line.";
+const LAST_SAMPLE = /^Measured · .* · 83\.2 °C$/u;
+
+// /kiln/state for the firing in the cooling record fixture, which ran 545 s.
+const recordedLast = {
+	...lastCooling,
+	last_firing: {
+		...lastCooling.last_firing,
+		id: recordedCooling.id,
+		schedule: recordedCooling.schedule,
+		started_at: recordedCooling.started_at,
+		ended_at: recordedCooling.started_at + 545,
+	},
+};
+
+test("draws the running firing's record and reads it once", async () => {
+	vi.useFakeTimers({ now: (heating.started_at + 310) * 1000 });
+	const record = vi.fn(async () => Response.json(recordedRunning));
+	renderStatus(async () => Response.json(heating), undefined, record);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Measured")).toBeDefined();
+	expect(screen.queryByText(CLEARS)).toBeNull();
+	const chart = screen.getByRole("slider");
+	chart.focus();
+	fireEvent.keyDown(chart, { key: "End" });
+	const selected = chart.getAttribute("aria-valuetext");
+	await act(() => vi.advanceTimersByTimeAsync(60_000));
+	expect(document.activeElement).toBe(chart);
+	expect(chart.getAttribute("aria-valuetext")).toBe(selected);
+	expect(record).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+	["has no record", async () => noRecord()],
+	["never answers", () => new Promise<Response>(() => undefined)],
+	["sends nonsense", async () => Response.json({})],
+	["can't be reached", () => Promise.reject(new TypeError("offline"))],
+	[
+		"sends another firing",
+		async () => Response.json({ ...recordedRunning, id: heating.id + 1 }),
+	],
+])("keeps live readings and Stop when the kiln %s", async (_, record) => {
+	vi.useFakeTimers({ now: (heating.started_at + 310) * 1000 });
+	renderStatus(async () => Response.json(heating), undefined, record);
+	await act(() => vi.advanceTimersByTimeAsync(30_000));
+	expect(screen.getByText("Connected")).toBeDefined();
+	expect(screen.getByText("312.5")).toBeDefined();
+	expect(screen.queryByRole("alert")).toBeNull();
+	expect(
+		screen.getByRole("button", { name: "Stop firing" }).matches(":disabled")
+	).toBe(false);
+	// Today's live line, with its warning.
+	expect(screen.getByText(CLEARS)).toBeDefined();
+});
+
+test("draws the last firing's plan, record and cooling, then live readings", async () => {
+	const { started_at } = recordedCooling;
+	vi.useFakeTimers({ now: (started_at + 1200) * 1000 });
+	let state = { ...recordedLast, temperature: 81.4 };
+	const record = vi.fn(async () => Response.json(recordedCooling));
+	renderStatus(async () => Response.json(state), undefined, record);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Local time")).toBeDefined();
+	expect(measuredReading()).toContain("81.4 °C");
+	state = { ...state, temperature: 81 };
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(measuredReading()).toContain("81 °C");
+	expect(record).toHaveBeenCalledTimes(1);
+	expect(screen.queryByText(CLEARS)).toBeNull();
+});
+
+test("times the last firing's chart from its start without a synced clock", async () => {
+	const untimed = {
+		...recordedLast,
+		last_firing: { ...recordedLast.last_firing, started_at: 0, ended_at: 0 },
+	};
+	renderStatus(
+		async () => Response.json(untimed),
+		undefined,
+		async () => Response.json({ ...recordedCooling, started_at: 0 })
+	);
+	expect(await screen.findByText("Elapsed time")).toBeDefined();
+	expect(measuredReading()).toMatch(LAST_SAMPLE);
+	expect(measuredReading()).toContain("19m");
+});
+
+test.each([
+	["no record", {}, async () => noRecord()],
+	[
+		"another firing's record",
+		{},
+		async () => Response.json({ ...recordedCooling, started_at: 1 }),
+	],
+	[
+		"a plan out of range",
+		{ schedule: { name: "Odd", steps: [[0, 100, 1]] } },
+		async () => Response.json(recordedCooling),
+	],
+])("leaves the last firing's card alone with %s", async (_, odd, record) => {
+	vi.useFakeTimers();
+	renderStatus(
+		async () =>
+			Response.json({
+				...recordedLast,
+				last_firing: { ...recordedLast.last_firing, ...odd },
+			}),
+		undefined,
+		record
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Last firing")).toBeDefined();
+	expect(screen.getByRole("list", { name: "Schedule steps" })).toBeDefined();
+	expect(screen.queryByRole("slider")).toBeNull();
+	expect(screen.queryByText("Measured")).toBeNull();
+});
+
+test("tops the record up when the firing ends", async () => {
+	const { id, schedule, started_at } = recordedCooling;
+	vi.useFakeTimers({ now: (started_at + 540) * 1000 });
+	const firing = {
+		...heating,
+		id,
+		schedule,
+		started_at,
+		start_temperature: 20,
+	};
+	const kiln: { record: object; state: object } = {
+		record: { ...recordedCooling, cooling: null },
+		state: firing,
+	};
+	const requests: string[] = [];
+	renderStatus(
+		async () => Response.json(kiln.state),
+		undefined,
+		(url) => {
+			requests.push(url);
+			return Promise.resolve(Response.json(kiln.record));
+		}
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	kiln.state = recordedLast;
+	kiln.record = { ...recordedCooling, samples: [100] };
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Last firing")).toBeDefined();
+	expect(screen.getByRole("slider")).toBeDefined();
+	expect(requests).toEqual(["/kiln/firing?since=0", "/kiln/firing?since=9"]);
 });
