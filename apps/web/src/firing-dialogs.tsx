@@ -132,13 +132,6 @@ function useFocusOnDone(target: RefObject<HTMLElement | null>) {
 	return { finalFocus, markDone };
 }
 
-function stepOf(state: KilnState) {
-	const count = state.schedule.steps.length;
-	return state.step >= count
-		? "finishing"
-		: `step ${state.step + 1} of ${count}`;
-}
-
 const stopping = Symbol("idle while stopping");
 
 // Bind the confirmation to its first reading. Failed polls don't establish
@@ -267,9 +260,9 @@ export function StartFiringDialog({
 				busy={busy}
 				description={
 					<>
-						{running} is firing ({stepOf(state)}). Stop it before starting{" "}
-						{name}. Stopping turns the heater off and can't be undone. Select
-						Start firing again when you're ready.
+						{running} is firing. Stop it before starting {name}. Stopping turns
+						the heater off and can't be undone. Select Start firing again when
+						you're ready.
 					</>
 				}
 				errors={errors}

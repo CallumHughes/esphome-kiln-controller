@@ -389,9 +389,11 @@ TEST_CASE("the schema check catches what it should") {
   CHECK(broken([](JsonDocument &d) { d["target_temperature"] = nullptr; }));
   CHECK(broken([](JsonDocument &d) { d["extra"] = 0; }));
   CHECK(broken([](JsonDocument &d) { d.remove("temperature"); }));
-  CHECK(broken([](JsonDocument &d) { d["schedule"]["steps"][0] = parse("[100, 600]", "step").as<JsonArrayConst>(); }));
-  CHECK(broken([](JsonDocument &d) { d["schedule"]["steps"][0] = parse("[100, 1401, 0]", "step").as<JsonArrayConst>(); }));
-  CHECK(broken([](JsonDocument &d) { d["schedule"]["steps"][0] = parse("[1, 1, 0, 0]", "step").as<JsonArrayConst>(); }));
+  CHECK(broken([](JsonDocument &d) { d["schedule"]["steps_hash"] = -1; }));
+  CHECK(broken([](JsonDocument &d) { d["schedule"]["steps_hash"] = 4294967296.0; }));
+  CHECK(broken([](JsonDocument &d) { d["schedule"]["steps_hash"] = 1.5; }));
+  CHECK(broken([](JsonDocument &d) { d["schedule"].remove("steps_hash"); }));
+  CHECK(broken([](JsonDocument &d) { d["schedule"]["steps"].to<JsonArray>(); }));
   CHECK(broken([](JsonDocument &d) { d["schedule"].remove("name"); }));
   CHECK(broken([](JsonDocument &d) { d["schedule"]["extra"] = 0; }));
   CHECK(broken([](JsonDocument &d) { d.remove("recovery"); }));
@@ -410,16 +412,23 @@ TEST_CASE("the schema check catches what it should") {
   CHECK(broken_recovery([](JsonVariant r) { r["checkpoint"] = 0; }));
   CHECK(broken_recovery([](JsonVariant r) { r["offline_seconds"] = -1; }));
   CHECK(broken_recovery([](JsonVariant r) { r["id"] = 0; }));
+  CHECK(broken_recovery([](JsonVariant r) { r["schedule"]["steps"][0].remove(2); }));
+  CHECK(broken_recovery([](JsonVariant r) { r["schedule"]["steps"][0][1] = 1401; }));
+  CHECK(broken_recovery([](JsonVariant r) { r["schedule"]["steps"][0].add(0); }));
   CHECK_FALSE(broken_recovery([](JsonVariant r) { r["checkpoint"] = nullptr; }));
 }
 
 TEST_CASE("write_state writes every state fixture back as it is") {
+  // Supply the actual schedules independently of the hashes in the state fixtures.
+  const auto bisque = load(CONTRACT_DIR / "fixtures" / "schedule-request" / "bisque.json");
+  const auto running_steps = steps_of(bisque["schedule"]);
+  const std::vector<ScheduleStep> idle_steps;
+  const std::vector<ScheduleStep> last_steps = {{200, 600, 5}};
   for (const fs::path &path : fixtures("state")) {
     CAPTURE(path.filename().string());
     JsonDocument fixture = load(path);
     JsonObjectConst f = fixture.as<JsonObjectConst>();
     std::string name = f["schedule"]["name"].as<std::string>();
-    std::vector<ScheduleStep> steps = steps_of(f["schedule"]["steps"]);
     std::optional<FixtureRecovery> recovery = recovery_of(f);
     std::optional<RecoveryView> recovery_view;
     if (recovery)
@@ -429,7 +438,7 @@ TEST_CASE("write_state writes every state fixture back as it is") {
     if (l) {
       last.emplace();
       last->snapshot = {l["id"].as<uint32_t>(), l["started_at"].as<uint32_t>(), l["start_temperature"].as<int>(),
-                        l["schedule"]["name"].as<std::string>(), steps_of(l["schedule"]["steps"])};
+                        l["schedule"]["name"].as<std::string>(), last_steps};
       auto outcome = l["outcome"] == "completed" ? FiringOutcome::COMPLETED :
                      l["outcome"] == "cancelled" ? FiringOutcome::CANCELLED : FiringOutcome::FAULT;
       last->end = {last->snapshot.id, outcome, l["ended_at"].as<uint32_t>(), l["peak_temperature"].as<float>()};
@@ -443,7 +452,7 @@ TEST_CASE("write_state writes every state fixture back as it is") {
         f["temperature"].isNull() ? NAN : f["temperature"].as<float>(),
         f["target_temperature"].as<float>(),
         name,
-        steps,
+        f["running"].as<bool>() ? running_steps : idle_steps,
         recovery_view ? &*recovery_view : nullptr,
         last ? &*last : nullptr,
         f["opening"]["ready_temperature"] | 50,
@@ -504,6 +513,18 @@ TEST_CASE("the first float above the opening threshold stays above it on the wir
   }
 }
 
+TEST_CASE("a 40-step state sends an unsigned hash and saves over 700 bytes") {
+  const std::string name = "long";
+  const std::vector<ScheduleStep> steps(40, {9999, 1400, 43199});
+  auto out = state_json({1, true, 0, 0, 20, 20, 20, name, steps, nullptr});
+  CHECK(out["schedule"]["steps_hash"].as<uint32_t>() == 3105752613u);
+  CHECK_FALSE(out["schedule"]["steps"].is<JsonArray>());
+  const size_t compact = measureJson(out);
+  out["schedule"].remove("steps_hash");
+  out["schedule"]["steps"] = steps;
+  CHECK(measureJson(out) > compact + 700);
+}
+
 TEST_CASE("every state of a firing matches the KilnState schema") {
   // KilnApi's state through a short firing, from idle with no sensor reading
   // to the tick between the last step and the reset
@@ -521,10 +542,10 @@ TEST_CASE("every state of a firing matches the KilnState schema") {
     JsonVariantConst state = out.as<JsonVariantConst>();
     std::vector<std::string> errors = schema_errors("KilnState", state);
     REQUIRE_MESSAGE(errors.empty(), to_json(state) << "\nKilnState.json:" << join(errors));
-    // the refinements the JSON Schema can't express
-    CHECK(state["running"].as<bool>() == (state["schedule"]["steps"].size() > 0));
+    CHECK(state["running"].as<bool>() == !view.steps.empty());
+    CHECK(state["schedule"]["steps_hash"].as<uint32_t>() == (view.running ? 1995044391u : 0u));
     CHECK(state["running"].as<bool>() == (state["id"].as<uint32_t>() > 0));
-    CHECK(state["step"].as<size_t>() <= state["schedule"]["steps"].size());
+    CHECK(state["step"].as<size_t>() <= view.steps.size());
   };
 
   kiln.current_temperature = NAN;

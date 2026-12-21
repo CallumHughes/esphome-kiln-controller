@@ -8,6 +8,7 @@ import type {
 	KilnState,
 	ResetReason,
 } from "@esphome-kiln-controller/contract";
+import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import type { TraceFlash } from "./firing-recorder";
 import { FiringRecorder } from "./firing-recorder";
 import type { RecoveryLimits } from "./firing-recovery";
@@ -176,58 +177,61 @@ export class SimulatedKiln {
 		return this.store.interrupted !== null;
 	}
 
-	#lastFiring(): KilnState["last_firing"] {
+	#recentSummary() {
 		const { summary } = this.store;
-		if (!summary || summary.end.outcome === "discarded") {
+		if (!summary) {
 			return null;
 		}
-		const { snapshot, end } = summary;
-		if (this.#stoppedAt === null && !end.endedAt) {
+		const { endedAt, peakTemperature, outcome } = summary.end;
+		if (outcome === "discarded" || (this.#stoppedAt === null && !endedAt)) {
 			return null;
 		}
 		const age =
 			this.#stoppedAt === null
-				? this.now() - end.endedAt
+				? this.now() - endedAt
 				: this.#clockOffset - this.#stoppedAt;
-		if (age < 0 || age >= 86_400) {
+		return age < 0 || age >= 86_400
+			? null
+			: { snapshot: summary.snapshot, endedAt, peakTemperature, outcome };
+	}
+
+	#lastFiring(): KilnState["last_firing"] {
+		const summary = this.#recentSummary();
+		if (!summary) {
 			return null;
 		}
+		const { snapshot, endedAt, peakTemperature, outcome } = summary;
 		return {
 			id: snapshot.id,
 			schedule: {
 				name: snapshot.name,
-				steps: snapshot.steps.map(([ramp, target, hold]) => [
-					ramp,
-					target,
-					hold,
-				]),
+				steps_hash: stepsHash(snapshot.steps),
 			},
 			started_at: snapshot.startedAt,
 			start_temperature: snapshot.startTemperature,
-			ended_at: end.endedAt,
-			peak_temperature: float32ForJson(end.peakTemperature),
-			outcome: summary.end.outcome,
+			ended_at: endedAt,
+			peak_temperature: float32ForJson(peakTemperature),
+			outcome,
 		};
 	}
 
 	// The firing GET /kiln/firing serves: the running one, else the interrupted
 	// one, else the last while /kiln/state reports it.
-	#recordedFiring(): Pick<
-		FiringRecord,
-		"id" | "schedule" | "started_at" | "start_temperature"
-	> | null {
+	#recordedFiring(): FiringSnapshot | null {
 		if (this.runner.running) {
 			return {
 				id: this.#firingId,
-				schedule: {
-					name: this.scheduleName,
-					steps: this.runner.steps.map((s) => [s[0], s[1], s[2]]),
-				},
-				started_at: this.startedAt,
-				start_temperature: this.runner.startTemperature,
+				name: this.scheduleName,
+				steps: [...this.runner.steps],
+				startedAt: this.startedAt,
+				startTemperature: this.runner.startTemperature,
 			};
 		}
-		return this.#recovery() ?? this.#lastFiring();
+		return (
+			this.store.interrupted?.snapshot ??
+			this.#recentSummary()?.snapshot ??
+			null
+		);
 	}
 
 	// GET /kiln/firing, or null when no firing is recorded
@@ -236,21 +240,18 @@ export class SimulatedKiln {
 		if (!firing) {
 			return null;
 		}
-		const { id, schedule, started_at, start_temperature } = firing;
 		const { interval, samples, cooling, more } = this.#recorder.trace(
-			traced({
-				id,
-				startedAt: started_at,
-				startTemperature: start_temperature,
-				...schedule,
-			}),
+			traced(firing),
 			since
 		);
 		return {
-			id,
-			schedule,
-			started_at,
-			start_temperature,
+			id: firing.id,
+			schedule: {
+				name: firing.name,
+				steps: firing.steps.map((s) => [s[0], s[1], s[2]]),
+			},
+			started_at: firing.startedAt,
+			start_temperature: firing.startTemperature,
 			interval_s: interval,
 			samples,
 			cooling: cooling && {
@@ -290,7 +291,7 @@ export class SimulatedKiln {
 			target_temperature: float32ForJson(this.targetTemperature),
 			schedule: {
 				name: this.scheduleName,
-				steps: this.runner.steps.map((s) => [s[0], s[1], s[2]]),
+				steps_hash: stepsHash(this.runner.steps),
 			},
 			last_firing: last,
 			opening: idle

@@ -8,7 +8,7 @@
 	"target_temperature": 845,
 	"schedule": {
 		"name": "bisque",
-		"steps": [[80, 600, 0], [150, 1000, 15], [150, 700, 30]]
+		"steps_hash": 1642742282
 	},
 	"recovery": null,
 	"last_firing": null,

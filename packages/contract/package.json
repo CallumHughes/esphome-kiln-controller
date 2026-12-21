@@ -6,6 +6,7 @@
 	"type": "module",
 	"exports": {
 		".": "./src/index.ts",
+		"./steps-hash": "./src/steps-hash.ts",
 		"./fixtures/*": "./fixtures/*",
 		"./json-schema/*": "./json-schema/*"
 	},

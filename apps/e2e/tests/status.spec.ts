@@ -1,4 +1,5 @@
 import { ERROR_REASONS } from "@esphome-kiln-controller/contract";
+import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import type { Page } from "@playwright/test";
 import recordedCooling from "../../../packages/contract/fixtures/firing/cooling.json" with {
 	type: "json",
@@ -90,6 +91,9 @@ test("highlights the active step in both system colour schemes", async ({
 	await page.route("**/kiln/state", (route) =>
 		route.fulfill({ json: heating })
 	);
+	await page.route("**/kiln/firing?*", (route) =>
+		route.fulfill({ json: recordedRunning })
+	);
 	await page.emulateMedia({ colorScheme: "light" });
 	await page.goto("/#/status");
 	const steps = page
@@ -120,6 +124,8 @@ test("runs on a device page with only the two external assets and preserves scro
 			route.fulfill({ path: `../web/dist/${file}` })
 		);
 	}
+	const steps = Array.from({ length: 30 }, () => [80, 600, 0]);
+	const { name } = heating.schedule;
 	let { temperature } = heating;
 	const requests: string[] = [];
 	await page.route(`${device}/**`, (route) => {
@@ -139,10 +145,15 @@ test("runs on a device page with only the two external assets and preserves scro
 					...heating,
 					temperature,
 					schedule: {
-						...heating.schedule,
-						steps: new Array(30).fill(heating.schedule.steps[0]),
+						name,
+						steps_hash: stepsHash(steps),
 					},
 				},
+			});
+		}
+		if (path === "/kiln/firing") {
+			return route.fulfill({
+				json: { ...recordedRunning, schedule: { name, steps } },
 			});
 		}
 		return route.abort();
@@ -157,6 +168,9 @@ test("runs on a device page with only the two external assets and preserves scro
 		"font-weight",
 		"600"
 	);
+	await expect(
+		page.getByRole("list", { name: "Schedule steps" }).getByRole("listitem")
+	).toHaveCount(steps.length);
 	await page.evaluate(() => window.scrollTo(0, 250));
 	const scroll = await page.evaluate(() => window.scrollY);
 	expect(scroll).toBeGreaterThan(0);
@@ -169,15 +183,14 @@ test("runs on a device page with only the two external assets and preserves scro
 			() => document.documentElement.scrollWidth <= window.innerWidth
 		)
 	).toBe(true);
-	// The record is read once, not polled. This kiln doesn't answer it, so the
-	// read is tried again at most twice.
+	// Only compact state is polled. The 30 steps came from one record.
 	expect([...new Set(requests)]).toEqual([
 		"GET /kiln/state",
 		"GET /kiln/firing",
 	]);
 	expect(
-		requests.filter((request) => request === "GET /kiln/firing").length
-	).toBeLessThanOrEqual(3);
+		requests.filter((request) => request === "GET /kiln/firing")
+	).toHaveLength(1);
 });
 
 const LAST_ENDPOINT = /Step 3 · Hold end .*700 °C/u;
@@ -185,6 +198,36 @@ const LAST_ENDPOINT = /Step 3 · Hold end .*700 °C/u;
 test.describe("active simulator firing", () => {
 	it.beforeEach(resetKiln);
 	it.afterEach(resetKiln);
+
+	it("can stop before the schedule arrives from the first firing page", async ({
+		page,
+		request,
+		statusPage,
+	}) => {
+		expect((await request.post("/kiln/schedule", { data: bisque })).ok()).toBe(
+			true
+		);
+		await page.route("**/kiln/firing?*", () => undefined);
+		const pending = page.waitForRequest("**/kiln/firing?since=0");
+		await statusPage.goto();
+		await pending;
+		await expect(
+			page.getByRole("heading", { name: bisque.name })
+		).toBeVisible();
+		await expect(
+			page.getByRole("list", { name: "Schedule steps" })
+		).toHaveCount(0);
+		await page.getByRole("button", { name: "Stop firing" }).click();
+		const stopped = page.waitForResponse("**/kiln/schedule/cancel");
+		await page
+			.getByRole("alertdialog")
+			.getByRole("button", { name: "Stop firing" })
+			.click();
+		expect((await stopped).ok()).toBe(true);
+		expect(await (await request.get("/kiln/state")).json()).toMatchObject({
+			running: false,
+		});
+	});
 
 	it("inspects the planned curve across live updates", async ({
 		request,
@@ -196,7 +239,17 @@ test.describe("active simulator firing", () => {
 			data: bisque,
 		});
 		expect(response.ok()).toBe(true);
+		const poll = page.waitForResponse("**/kiln/state");
+		const record = page.waitForResponse("**/kiln/firing?since=0");
 		await statusPage.goto();
+		expect((await (await poll).json()).schedule).toEqual({
+			name: bisque.name,
+			steps_hash: stepsHash(bisque.schedule),
+		});
+		expect((await (await record).json()).schedule).toEqual({
+			name: bisque.name,
+			steps: bisque.schedule,
+		});
 		await expect(
 			page.getByRole("heading", { name: bisque.name })
 		).toBeVisible();
@@ -246,6 +299,11 @@ test("labels overnight firings with local dates and times", async ({
 	await page.route("**/kiln/state", (route) =>
 		route.fulfill({ json: { ...heating, started_at: startedAt } })
 	);
+	await page.route("**/kiln/firing?*", (route) =>
+		route.fulfill({
+			json: { ...recordedRunning, started_at: startedAt, samples: [] },
+		})
+	);
 	await page.goto("/#/status");
 	await expect(page.getByText("Local time")).toBeVisible();
 	const chart = page.getByRole("slider", { name: "Schedule endpoints" });
@@ -274,6 +332,21 @@ test("shows the last firing while cooling and updates at the threshold", async (
 	polls,
 }) => {
 	let reading = cooling;
+	await page.route("**/kiln/firing?*", (route) =>
+		route.fulfill({
+			json: {
+				...recordedRunning,
+				id: cooling.last_firing.id,
+				started_at: cooling.last_firing.started_at,
+				start_temperature: cooling.last_firing.start_temperature,
+				schedule: {
+					name: cooling.last_firing.schedule.name,
+					steps: [[200, 600, 5]],
+				},
+				samples: [],
+			},
+		})
+	);
 	await page.route("**/kiln/state", (route) =>
 		route.fulfill({ json: reading })
 	);
@@ -360,7 +433,7 @@ test.describe("the kiln's recorded firing", () => {
 		await expect.poll(() => measuredStretches(page)).toEqual([[4, 2]]);
 	});
 
-	it("falls back to the live line when the kiln has no record", async ({
+	it("keeps live readings and Stop available when the kiln has no record", async ({
 		page,
 	}) => {
 		await page.clock.install({ time: now });
@@ -373,9 +446,13 @@ test.describe("the kiln's recorded firing", () => {
 				json: { status: "error", reason: ERROR_REASONS.firingNone },
 			})
 		);
+		const missing = page.waitForResponse("**/kiln/firing?*");
 		await page.goto("/#/status");
-		await expect(page.getByText(CLEARS)).toBeVisible();
-		await expect(measured(page)).toBeVisible();
+		expect((await missing).status()).toBe(404);
+		await expect(page.getByText("312.5", { exact: true })).toBeVisible();
+		await expect(
+			page.getByRole("list", { name: "Schedule steps" })
+		).toHaveCount(0);
 		await expect(page.getByText("Connected", { exact: true })).toBeVisible();
 		await expect(page.getByRole("alert")).toHaveCount(0);
 		await expect(
@@ -405,8 +482,8 @@ test.describe("the kiln's recorded firing", () => {
 		const second = page.waitForRequest("**/kiln/firing?since=6");
 		await page.goto("/#/status");
 		await second;
-		// Half a record isn't drawn: the live line is, with its warning.
-		await expect(page.getByText(CLEARS)).toBeVisible();
+		// Live readings and Stop remain available while the record is incomplete.
+		await expect(page.getByText("312.5", { exact: true })).toBeVisible();
 		await page.getByRole("button", { name: "Stop firing" }).click();
 		const stopped = page.waitForResponse("**/kiln/schedule/cancel");
 		await page
@@ -426,7 +503,15 @@ test.describe("the kiln's recorded firing", () => {
 					// Without a reading the line ends at the last recorded sample.
 					temperature: null,
 					opening: { ...cooling.opening, phase: "unknown", valid_for_ms: 0 },
-					last_firing: { ...cooling.last_firing, id, schedule, started_at },
+					last_firing: {
+						...cooling.last_firing,
+						id,
+						schedule: {
+							name: schedule.name,
+							steps_hash: stepsHash(schedule.steps),
+						},
+						started_at,
+					},
 				},
 			})
 		);

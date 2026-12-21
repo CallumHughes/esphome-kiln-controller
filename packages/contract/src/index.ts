@@ -133,6 +133,17 @@ export type ResetReason = (typeof RESET_REASONS)[number];
 
 const unixSeconds = z.int().min(0).max(4_294_967_295);
 
+const firingSchedule = z.strictObject({
+	name: z.string(),
+	steps: z.array(ScheduleStep).min(1),
+});
+
+// State polls carry a fingerprint of the steps available from /kiln/firing.
+const scheduleSummary = z.strictObject({
+	name: z.string(),
+	steps_hash: z.int().min(0).max(4_294_967_295),
+});
+
 // A firing a reset or power cut interrupted, awaiting the operator's review.
 // The heater stays off until it's resumed (POST /kiln/recovery/resume) or
 // discarded (POST /kiln/schedule/cancel).
@@ -141,10 +152,7 @@ export const Recovery = z
 		// the firing's id, sent back to resume it
 		id: z.int().min(1).max(4_294_967_295),
 		// copied when the firing started; library edits don't change it
-		schedule: z.strictObject({
-			name: z.string(),
-			steps: z.array(ScheduleStep).min(1),
-		}),
+		schedule: firingSchedule,
 		// as in KilnState: 0 when NTP wasn't synced
 		started_at: unixSeconds,
 		start_temperature: z.int(),
@@ -203,14 +211,11 @@ export const ResumeRequest = z.object(
 );
 export type ResumeRequest = z.infer<typeof ResumeRequest>;
 
-// Snapshot and end record of a firing stopped less than 24 hours ago.
+// Summary and end record of a firing stopped less than 24 hours ago.
 // A zero timestamp means the clock had not synced.
 export const LastFiring = z.strictObject({
 	id: z.int().min(1).max(4_294_967_295),
-	schedule: z.strictObject({
-		name: z.string(),
-		steps: z.array(ScheduleStep).min(1),
-	}),
+	schedule: scheduleSummary,
 	started_at: z.int().nonnegative(),
 	start_temperature: z.int(),
 	ended_at: z.int().nonnegative(),
@@ -251,12 +256,10 @@ const recordedSamples = z
 // samples were thinned: start again from 0.
 export const FiringRecord = z
 	.strictObject({
-		...LastFiring.pick({
-			id: true,
-			schedule: true,
-			started_at: true,
-			start_temperature: true,
-		}).shape,
+		id: LastFiring.shape.id,
+		schedule: firingSchedule,
+		started_at: LastFiring.shape.started_at,
+		start_temperature: LastFiring.shape.start_temperature,
 		// 60 × 2^n seconds
 		interval_s: z
 			.int()
@@ -308,8 +311,8 @@ export const KilnState = z
 		id: z.int().min(0).max(4_294_967_295),
 		// true while a schedule is loaded
 		running: z.boolean(),
-		// index into schedule.steps; equals steps.length for the one tick between
-		// finishing the last step and the reset
+		// Index into the firing record's steps. Equals the step count for one
+		// tick between finishing the last step and the reset.
 		step: z.number().int().nonnegative(),
 		// unix seconds when the schedule started; 0 when idle or NTP not synced
 		started_at: z.number().int().nonnegative(),
@@ -323,12 +326,8 @@ export const KilnState = z
 		// restores a saved value through a call that drops NaN, or uses
 		// default_target_temperature (see packages/contract/AGENTS.md).
 		target_temperature: z.number(),
-		schedule: z.strictObject({
-			// "" when idle
-			name: z.string(),
-			// [] when idle
-			steps: z.array(ScheduleStep),
-		}),
+		// Empty name and zero hash when idle.
+		schedule: scheduleSummary,
 		// an interrupted firing awaiting review, or null
 		recovery: Recovery.nullable(),
 		last_firing: LastFiring.nullable(),
@@ -369,11 +368,8 @@ export const KilnState = z
 	.refine((s) => s.recovery === null || !s.running, {
 		error: "recovery must be null while a schedule runs",
 	})
-	.refine((s) => s.running === s.schedule.steps.length > 0, {
-		error: "running must be true exactly when schedule.steps is not empty",
-	})
-	.refine((s) => s.step <= s.schedule.steps.length, {
-		error: "step must not be past the end of schedule.steps",
+	.refine((s) => s.running || (s.schedule.steps_hash === 0 && s.step === 0), {
+		error: "steps_hash and step must be zero when idle",
 	});
 export type KilnState = z.infer<typeof KilnState>;
 

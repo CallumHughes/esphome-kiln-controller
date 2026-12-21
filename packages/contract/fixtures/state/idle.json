@@ -8,7 +8,7 @@
 	"target_temperature": 0,
 	"schedule": {
 		"name": "",
-		"steps": []
+		"steps_hash": 0
 	},
 	"recovery": null,
 	"last_firing": null,

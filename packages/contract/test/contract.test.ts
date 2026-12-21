@@ -1,8 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import { Ajv } from "ajv";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import operations from "../fixtures/library/operations.json" with {
+	type: "json",
+};
+import bisque from "../fixtures/schedule-request/bisque.json" with {
 	type: "json",
 };
 import { jsonSchemas } from "../scripts/json-schema.ts";
@@ -52,6 +56,14 @@ function validateFixture(schema: z.ZodType, name: string, value: unknown) {
 	}
 }
 
+describe("stepsHash", () => {
+	it("mixes whole integers in order and returns an unsigned result", () => {
+		expect(stepsHash([])).toBe(0);
+		expect(stepsHash([[9999, 100, 1]] as const)).toBe(3_481_937_853);
+		expect(stepsHash(bisque.schedule)).toBe(1_642_742_282);
+	});
+});
+
 describe("state fixtures", () => {
 	const all = fixtures("state");
 	it("covers idle, heating, holding, cooling and recovery", () => {
@@ -73,7 +85,19 @@ describe("state fixtures", () => {
 	});
 	it.each(all)("%s is a KilnState", (_, value) => {
 		validateFixture(KilnState, "KilnState", value);
+		const state = KilnState.parse(value);
+		expect(state.schedule.steps_hash).toBe(
+			stepsHash(state.running ? bisque.schedule : [])
+		);
 	});
+	it.each(all.filter(([name]) => name.startsWith("last-")))(
+		"%s identifies the last firing's steps",
+		(_, value) => {
+			expect(KilnState.parse(value).last_firing?.schedule.steps_hash).toBe(
+				stepsHash([[200, 600, 5]])
+			);
+		}
+	);
 });
 
 describe("schedule request fixtures", () => {
@@ -157,8 +181,49 @@ describe("KilnState", () => {
 			KilnState.safeParse({ ...idle, temperature: Number.NaN }).success
 		).toBe(false);
 	});
-	it("rejects running with no steps", () => {
-		expect(KilnState.safeParse({ ...idle, running: true }).success).toBe(false);
+	it("requires zero step and hash when idle", () => {
+		expect(KilnState.safeParse({ ...idle, step: 1 }).success).toBe(false);
+		expect(
+			KilnState.safeParse({
+				...idle,
+				schedule: { name: "", steps_hash: 1 },
+			}).success
+		).toBe(false);
+	});
+	it("allows the full unsigned range while running", () => {
+		const holding = KilnState.parse(
+			fixtures("state").find(([name]) => name === "holding.json")?.[1]
+		);
+		for (const hash of [0, 4_294_967_295]) {
+			const state = {
+				...holding,
+				schedule: { ...holding.schedule, steps_hash: hash },
+			};
+			expect(KilnState.safeParse(state).success).toBe(true);
+			expect(jsonSchema.KilnState?.(state)).toBe(true);
+		}
+	});
+	it("requires only a name and uint32 hash in both summaries", () => {
+		const ready = KilnState.parse(
+			fixtures("state").find(([name]) => name === "last-ready.json")?.[1]
+		);
+		for (const schedule of [
+			{ steps_hash: 0 },
+			{ name: "" },
+			{ name: "", steps: bisque.schedule },
+			{ name: "", steps_hash: 0, steps: bisque.schedule },
+			{ name: "", steps_hash: -1 },
+			{ name: "", steps_hash: 1.5 },
+			{ name: "", steps_hash: 4_294_967_296 },
+		]) {
+			for (const state of [
+				{ ...ready, schedule },
+				{ ...ready, last_firing: { ...ready.last_firing, schedule } },
+			]) {
+				expect(KilnState.safeParse(state).success).toBe(false);
+				expect(jsonSchema.KilnState?.(state)).toBe(false);
+			}
+		}
 	});
 	it("rejects unknown fields", () => {
 		expect(KilnState.safeParse({ ...idle, extra: 1 }).success).toBe(false);
@@ -192,7 +257,10 @@ describe("Recovery", () => {
 			([f]) => f === "resumed-hold.json"
 		) as [[string, KilnState]];
 		expect(resumed.id).toBe(recovery.id);
-		expect(resumed.schedule).toEqual(recovery.schedule);
+		expect(resumed.schedule).toEqual({
+			name: recovery.schedule.name,
+			steps_hash: stepsHash(recovery.schedule.steps),
+		});
 		expect(resumed.started_at).toBe(recovery.started_at);
 	});
 	it("is only reported while no schedule runs", () => {
