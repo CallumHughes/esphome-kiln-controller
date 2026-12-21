@@ -1,4 +1,6 @@
 #include "record_nvs.h"
+#include <esp_err.h>
+#include <esp_timer.h>
 #include <nvs.h>
 #include <string>
 #include "esphome/core/log.h"
@@ -12,6 +14,21 @@ constexpr size_t RESERVED_ENTRIES = 16384 / 32;
 constexpr size_t HEADER_ENTRIES = 4;
 size_t entries(size_t bytes) { return (bytes + 31) / 32; }
 }  // namespace
+
+bool RecordNvs::may_warn_() {
+  constexpr int64_t INTERVAL_US = 60 * 1000 * 1000;
+  const int64_t now = esp_timer_get_time();
+  if (warned_ && now - warned_at_us_ < INTERVAL_US) {
+    ++left_out_;
+    return false;
+  }
+  if (left_out_)
+    ESP_LOGW(TAG, "%u more %s failures weren't logged", left_out_, namespace_);
+  warned_ = true;
+  warned_at_us_ = now;
+  left_out_ = 0;
+  return true;
+}
 
 RecordStorage::Read RecordNvs::read(size_t key, RecordBytes &bytes) {
   nvs_handle_t handle;
@@ -38,8 +55,12 @@ RecordStorage::Read RecordNvs::read(size_t key, RecordBytes &bytes) {
 
 bool RecordNvs::write(size_t key, const RecordBytes &bytes) {
   nvs_handle_t handle;
-  if (nvs_open(namespace_, NVS_READWRITE, &handle) != ESP_OK)
+  auto status = nvs_open(namespace_, NVS_READWRITE, &handle);
+  if (status != ESP_OK) {
+    if (may_warn_())
+      ESP_LOGW(TAG, "Opening %s to write failed: %s", namespace_, esp_err_to_name(status));
     return false;
+  }
   const std::string name = std::to_string(key);
   if (reserve_) {
     // An overwrite only grows by the difference, and a small deletion marker
@@ -54,26 +75,32 @@ bool RecordNvs::write(size_t key, const RecordBytes &bytes) {
     if (growth && bytes.size() > small_bytes_ &&
         (nvs_get_stats(nullptr, &stats) != ESP_OK || stats.available_entries < RESERVED_ENTRIES + growth)) {
       nvs_close(handle);
-      ESP_LOGW(TAG, "Not writing %s/%s: needs %u entries plus %u reserved, %u available", namespace_, name.c_str(),
-               (unsigned) growth, (unsigned) RESERVED_ENTRIES, (unsigned) stats.available_entries);
+      if (may_warn_())
+        ESP_LOGW(TAG, "Not writing %s/%s: needs %u entries plus %u reserved, %u available", namespace_, name.c_str(),
+                 (unsigned) growth, (unsigned) RESERVED_ENTRIES, (unsigned) stats.available_entries);
       return false;
     }
   }
-  bool ok = nvs_set_blob(handle, name.c_str(), bytes.data(), bytes.size()) == ESP_OK &&
-            nvs_commit(handle) == ESP_OK;
+  status = nvs_set_blob(handle, name.c_str(), bytes.data(), bytes.size());
+  if (status == ESP_OK)
+    status = nvs_commit(handle);
   nvs_close(handle);
-  if (!ok)
-    ESP_LOGW(TAG, "Writing %s/%s failed", namespace_, name.c_str());
-  return ok;
+  if (status != ESP_OK && may_warn_())
+    ESP_LOGW(TAG, "Writing %s/%s failed: %s", namespace_, name.c_str(), esp_err_to_name(status));
+  return status == ESP_OK;
 }
 
 bool RecordNvs::erase(size_t key) {
   nvs_handle_t handle;
-  if (nvs_open(namespace_, NVS_READWRITE, &handle) != ESP_OK)
-    return false;
-  auto status = nvs_erase_key(handle, std::to_string(key).c_str());
-  bool ok = (status == ESP_OK || status == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(handle) == ESP_OK;
-  nvs_close(handle);
-  return ok;
+  auto status = nvs_open(namespace_, NVS_READWRITE, &handle);
+  if (status == ESP_OK) {
+    status = nvs_erase_key(handle, std::to_string(key).c_str());
+    if (status == ESP_OK || status == ESP_ERR_NVS_NOT_FOUND)
+      status = nvs_commit(handle);
+    nvs_close(handle);
+  }
+  if (status != ESP_OK && may_warn_())
+    ESP_LOGW(TAG, "Erasing %s/%u failed: %s", namespace_, (unsigned) key, esp_err_to_name(status));
+  return status == ESP_OK;
 }
 }  // namespace esphome::kiln_api

@@ -4,7 +4,8 @@
 
 namespace esphome::kiln_api {
 
-// Records in one NVS namespace, keyed by their number as a string.
+// Records in one NVS namespace, keyed by their number as a string. Not locked:
+// each one belongs to a single owner that serializes its calls.
 class RecordNvs : public RecordStorage {
  public:
   // `reserve` keeps a write that grows the namespace from leaving less than
@@ -17,6 +18,13 @@ class RecordNvs : public RecordStorage {
   bool erase(size_t key) override;
 
  protected:
+  // Whether to log a failure now. At most once a minute, so flash that fails
+  // every time can't flood the log; it says how many were left out.
+  bool may_warn_();
+  bool warned_ = false;
+  int64_t warned_at_us_ = 0;
+  unsigned left_out_ = 0;
+
   const char *namespace_;
   bool reserve_;
   size_t small_bytes_;
