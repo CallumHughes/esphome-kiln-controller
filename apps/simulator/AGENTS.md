@@ -8,6 +8,7 @@ A Hono (Node) app that plays the kiln: the `/kiln/*` API, driven by a TS port of
 | `src/thermal-model.ts`   | Port of `ThermalModel` in `firmware/test/support/harness.h`                                                                       |
 | `src/firing-store.ts`    | `FiringStore` (`firing_store.*`) without the byte format: in memory, survives power cuts                                          |
 | `src/firing-recovery.ts` | Port of `check_recovery()` in `firing_recovery.cpp`                                                                               |
+| `src/firing-recorder.ts` | Port of `FiringRecorder` (`firing_recorder.*`) without the byte format: the measured trace behind `GET /kiln/firing`              |
 | `src/kiln.ts`            | `SimulatedKiln`: what `KilnApi` does around the runner (pending-mode countdown, reset, logs, checkpoints, resume, power cuts)     |
 | `src/app.ts`             | `createApp(kiln)`: the HTTP API and what ESPHome's `web_server_idf` does around it                                                |
 | `src/clock.ts`           | Runs the 1 s update loop at `SIM_SPEED` times real time                                                                           |
@@ -20,10 +21,12 @@ A Hono (Node) app that plays the kiln: the `/kiln/*` API, driven by a TS port of
 - The firmware does its maths in 32-bit floats. The ports put every float result through `Math.fround` so they round the same way. Keep that when touching them.
 - `test/schedule-runner.test.ts` and `test/firing-simulation.test.ts` port `firmware/test/unit` and `firmware/test/simulation` case for case, with the same names. `test/parity.test.ts` fails if a C++ `TEST_CASE` or `SUBCASE` has no TS test of the same name. A change to `schedule_runner.cpp` needs the same change in `src/schedule-runner.ts` and both test suites.
 - `test/firing-recovery.test.ts` ports `firmware/test/unit/firing_recovery_test.cpp` the same way, and `parity.test.ts` checks it too. The simulation port drives `SimulatedKiln` where the C++ uses `test/support/controller.h`.
+- `test/firing-recorder.test.ts` tests the recorder on its own: `begin`, `resume`, `end`, `service` and `load` with a `Map` as the flash, no `SimulatedKiln`. Keep it that way so the cases map onto a C++ unit test of the same names.
+- **The recorder only watches.** `update()` runs the control work first, then `service()`, whatever the control work returned. Nothing it does may change a target, an event or when a firing ends. Hooks for start, resume, end and discard change RAM only; `service()` does at most one flash write or erase a tick.
 
 ## Power cuts
 
-`POST /sim/power-cut` with `{"outage_seconds": 300, "reset_reason": "power_on"}` (both optional) simulates a reset: RAM is lost, the kiln cools with the heater off, the clock moves on, and the kiln boots with any interrupted firing awaiting review. It isn't part of the device's API, so it lives outside `/kiln/`. The firing records are in memory only, so restarting the simulator forgets them. Try it with `SIM_SPEED=3600 pnpm dev`.
+`POST /sim/power-cut` with `{"outage_seconds": 300, "reset_reason": "power_on"}` (both optional) simulates a reset: RAM is lost, the kiln cools with the heater off, the clock moves on, and the kiln boots with any interrupted firing awaiting review. It isn't part of the device's API, so it lives outside `/kiln/`. The trace keeps its written chunks (15 firing samples or 6 cooling samples each) and loses the rest. The firing records and the trace are in memory only, so restarting the simulator forgets them. Try it with `SIM_SPEED=3600 pnpm dev`, then `curl 'localhost:3000/kiln/firing?since=0'`.
 
 ## Env
 

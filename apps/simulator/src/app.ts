@@ -21,6 +21,7 @@ import { ScheduleLibrary } from "./library";
 
 // largest schedule request body accepted, in bytes (exclusive)
 const MAX_BODY_SIZE = 4096;
+const WHOLE_NUMBER = /^[0-9]+$/u;
 
 // The firmware writes these bodies as literal strings (json_contract.cpp).
 const OK_RESPONSE = '{"status": "ok"}';
@@ -71,6 +72,22 @@ export function createApp(
 			return methodNotAllowed(c);
 		}
 		return json(c, JSON.stringify(kiln.state()), 200);
+	});
+
+	app.all("/kiln/firing", (c) => {
+		if (c.req.method !== "GET") {
+			return methodNotAllowed(c);
+		}
+		c.header("Cache-Control", "no-store");
+		// plain decimal digits only: "", "-1", "1.0" and "1e3" are refused
+		const since = c.req.query("since") ?? "0";
+		if (!WHOLE_NUMBER.test(since)) {
+			return json(c, errorResponse(ERROR_REASONS.firingSince), 422);
+		}
+		const record = kiln.firingRecord(Number(since));
+		return record
+			? json(c, JSON.stringify(record), 200)
+			: json(c, errorResponse(ERROR_REASONS.firingNone), 404);
 	});
 
 	// Same order as the firmware's library_request: busy, then storage, then
@@ -238,7 +255,7 @@ export function createApp(
 
 	app.get("/", (c) =>
 		c.text(
-			"Kiln simulator. The API is under /kiln/ (state, schedules, schedule, schedule/cancel, recovery/resume). POST /sim/power-cut {outage_seconds, reset_reason} simulates a power cut."
+			"Kiln simulator. The API is under /kiln/ (state, firing, schedules, schedule, schedule/cancel, recovery/resume). POST /sim/power-cut {outage_seconds, reset_reason} simulates a power cut."
 		)
 	);
 

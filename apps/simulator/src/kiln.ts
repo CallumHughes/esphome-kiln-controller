@@ -4,12 +4,15 @@
 // kiln_api_http.cpp.
 import type {
 	ERROR_REASONS,
+	FiringRecord,
 	KilnState,
 	ResetReason,
 } from "@esphome-kiln-controller/contract";
+import type { TraceFlash } from "./firing-recorder";
+import { FiringRecorder } from "./firing-recorder";
 import type { RecoveryLimits } from "./firing-recovery";
 import { checkRecovery, DEFAULT_RECOVERY_LIMITS } from "./firing-recovery";
-import type { FiringOutcome } from "./firing-store";
+import type { FiringOutcome, FiringSnapshot } from "./firing-store";
 import { FiringStore, firingPeak } from "./firing-store";
 import type { Step } from "./schedule-runner";
 import { Event, ScheduleRunner } from "./schedule-runner";
@@ -66,6 +69,9 @@ export class SimulatedKiln {
 
 	// the firing checkpoint, which survives powerCut() like flash
 	readonly store = new FiringStore();
+	// the measured trace's chunks, which survive powerCut() too
+	readonly #traceFlash: TraceFlash = new Map();
+	#recorder: FiringRecorder;
 	readonly limits: RecoveryLimits;
 	resetReason: ResetReason = "power_on";
 	// the running firing's id in the store
@@ -98,6 +104,15 @@ export class SimulatedKiln {
 		this.#now = now ?? (() => epoch);
 		this.limits = limits;
 		this.store.load();
+		this.#recorder = this.#newRecorder();
+	}
+
+	#newRecorder(): FiringRecorder {
+		return new FiringRecorder(
+			this.#traceFlash,
+			this.#readyTemperature,
+			(message) => this.log("W", message)
+		);
 	}
 
 	// unix seconds, or 0 while the clock isn't synced (now() returns 0)
@@ -195,6 +210,49 @@ export class SimulatedKiln {
 		};
 	}
 
+	// The firing GET /kiln/firing serves: the running one, else the interrupted
+	// one, else the last while /kiln/state reports it.
+	#recordedFiring(): Pick<
+		FiringRecord,
+		"id" | "schedule" | "started_at" | "start_temperature"
+	> | null {
+		if (this.runner.running) {
+			return {
+				id: this.#firingId,
+				schedule: {
+					name: this.scheduleName,
+					steps: this.runner.steps.map((s) => [s[0], s[1], s[2]]),
+				},
+				started_at: this.startedAt,
+				start_temperature: this.runner.startTemperature,
+			};
+		}
+		return this.#recovery() ?? this.#lastFiring();
+	}
+
+	// GET /kiln/firing, or null when no firing is recorded
+	firingRecord(since: number): FiringRecord | null {
+		const firing = this.#recordedFiring();
+		if (!firing) {
+			return null;
+		}
+		const { id, schedule, started_at, start_temperature } = firing;
+		const { interval, samples, cooling } = this.#recorder.trace(id, since);
+		return {
+			id,
+			schedule,
+			started_at,
+			start_temperature,
+			interval_s: interval,
+			samples,
+			cooling: cooling && {
+				started_after_s: cooling.startedAfter,
+				interval_s: cooling.interval,
+				samples: cooling.samples,
+			},
+		};
+	}
+
 	#openingPhase(recent: boolean) {
 		if (this.mode !== "OFF" || !Number.isFinite(this.currentTemperature)) {
 			return "unknown";
@@ -270,6 +328,7 @@ export class SimulatedKiln {
 	#endFiring(id: number, outcome: FiringOutcome): void {
 		if (id) {
 			this.#stoppedAt = this.#clockOffset;
+			this.#recorder.end(this.#clockOffset, this.currentTemperature);
 			this.#peak = firingPeak(this.#peak, this.currentTemperature);
 			this.store.end(id, outcome, this.now(), this.#peak);
 		}
@@ -303,6 +362,12 @@ export class SimulatedKiln {
 			startTemperature: this.runner.startTemperature,
 			steps: this.runner.steps.map((s) => [s[0], s[1], s[2]] as const),
 		});
+		this.#recorder.begin(
+			this.#firingId,
+			this.#clockOffset,
+			this.currentTemperature,
+			{ persist: this.store.recorded(this.#firingId) }
+		);
 		this.#checkpoint();
 		this.#pendingMode = "HEAT";
 		this.#pendingModeCountdown = 2;
@@ -327,6 +392,7 @@ export class SimulatedKiln {
 				this.now(),
 				firing.progress?.peakTemperature ?? 0
 			);
+			this.#recorder.discard();
 		}
 	}
 
@@ -385,6 +451,12 @@ export class SimulatedKiln {
 		this.#firingId = id;
 		this.#resumes = progress.resumes + 1;
 		this.#peak = firingPeak(progress.peakTemperature, current);
+		this.#recorder.resume(
+			this.#clockOffset,
+			now,
+			snapshot.startedAt,
+			progress.savedAt
+		);
 		this.log(
 			"I",
 			`Resuming schedule ${snapshot.name} at step ${progress.step}, heating kiln`
@@ -398,7 +470,8 @@ export class SimulatedKiln {
 
 	// The power is off for `seconds`: RAM is lost, the kiln cools with the
 	// heater off and the clock runs on, then the controller boots again
-	// (KilnApi::setup()). The firing records survive, as flash does.
+	// (KilnApi::setup()). The firing records and the trace chunks survive, as
+	// flash does.
 	powerCut(seconds: number, resetReason: ResetReason = "power_on"): void {
 		this.log("W", `Power cut for ${seconds} s`);
 		if (!Number.isNaN(this.currentTemperature)) {
@@ -418,6 +491,7 @@ export class SimulatedKiln {
 		this.resetReason = resetReason;
 		this.store.load();
 		const firing = this.store.interrupted;
+		this.#loadTrace(firing?.snapshot);
 		if (firing) {
 			this.log(
 				"W",
@@ -426,8 +500,36 @@ export class SimulatedKiln {
 		}
 	}
 
-	// KilnApi::update(), the 1 s control loop
+	// The recorder at boot: the interrupted firing's trace, else the last one's.
+	#loadTrace(interrupted: FiringSnapshot | undefined): void {
+		this.#recorder = this.#newRecorder();
+		const { summary } = this.store;
+		if (interrupted) {
+			this.#recorder.load(interrupted);
+		} else if (summary && summary.end.outcome !== "discarded") {
+			this.#recorder.load({
+				id: summary.snapshot.id,
+				startedAt: summary.snapshot.startedAt,
+				endedAt: summary.end.endedAt,
+			});
+		}
+	}
+
+	// KilnApi::update(): the 1 s control loop, then the recorder, which runs
+	// whatever the loop did and can't change it. Uptime is only compared with
+	// itself, so the simulator's clock offset does. The model publishes a
+	// reading every tick, so it's always fresh unless NaN.
 	update(): Event {
+		const event = this.#control();
+		this.#recorder.service(
+			this.#clockOffset,
+			this.now(),
+			this.currentTemperature
+		);
+		return event;
+	}
+
+	#control(): Event {
 		// the heater stays off while an interrupted firing awaits review
 		if (this.recoveryPending) {
 			if (this.mode !== "OFF") {
