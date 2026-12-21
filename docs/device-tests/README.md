@@ -71,9 +71,10 @@ covers it, and list that log below.
 
 ## Logs
 
-| Date       | Test                                                                     | Verifies                                                                 | Result                                    |
-| ---------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------ | ----------------------------------------- |
-| 2026-12-20 | [Schedule library on the device](2026-12-20-library-acceptance.md)       | [#37](https://github.com/CallumHughes/esphome-kiln-controller/issues/37) | Pass                                      |
-| 2026-12-20 | [NVS storage and save time](2026-12-20-nvs-storage.md)                   | [#37](https://github.com/CallumHughes/esphome-kiln-controller/issues/37) | Measured; space doesn't limit the library |
-| 2026-12-20 | [Power cuts during library saves](2026-12-20-library-power-cuts.md)      | [#37](https://github.com/CallumHughes/esphome-kiln-controller/issues/37) | Pass, 3 of 3                              |
-| 2026-12-20 | [`target_temperature` after boot](2026-12-20-boot-target-temperature.md) | [#17](https://github.com/CallumHughes/esphome-kiln-controller/issues/17) | Pass: `0`, not `null`                     |
+| Date       | Test                                                                               | Verifies                                                                   | Result                                                             |
+| ---------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| 2026-12-20 | [Schedule library on the device](2026-12-20-library-acceptance.md)                 | [#37](https://github.com/CallumHughes/esphome-kiln-controller/issues/37)   | Pass                                                               |
+| 2026-12-20 | [NVS storage and save time](2026-12-20-nvs-storage.md)                             | [#37](https://github.com/CallumHughes/esphome-kiln-controller/issues/37)   | Measured; space doesn't limit the library                          |
+| 2026-12-20 | [Power cuts during library saves](2026-12-20-library-power-cuts.md)                | [#37](https://github.com/CallumHughes/esphome-kiln-controller/issues/37)   | Pass, 3 of 3                                                       |
+| 2026-12-20 | [`target_temperature` after boot](2026-12-20-boot-target-temperature.md)           | [#17](https://github.com/CallumHughes/esphome-kiln-controller/issues/17)   | Pass: `0`, not `null`                                              |
+| 2026-12-20 | [`/kiln/state` heap and latency during a firing](2026-12-20-state-heap-latency.md) | [#104](https://github.com/CallumHughes/esphome-kiln-controller/issues/104) | Measured: about 4 ms and under 1 KB a poll, about 250 KB heap free |
