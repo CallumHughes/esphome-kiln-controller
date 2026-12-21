@@ -291,10 +291,45 @@ describe("readFiringRecord", () => {
 		expect(kiln.requests).toHaveLength(2 * (1 + READ_LIMITS.restarts));
 	});
 
-	it("gives up on more pages than any record has", async () => {
-		const kiln = serve(longest, 1);
-		await expect(read()).rejects.toThrow();
-		expect(kiln.requests).toHaveLength(READ_LIMITS.pages);
+	// The fewest samples the kiln sends while more remain.
+	const SHORTEST = 60;
+	const everyPage = Array.from({ length: 42 }, (_, page) =>
+		since(page * SHORTEST)
+	);
+
+	it("reads the longest record in the shortest pages", async () => {
+		const kiln = serve(longest, SHORTEST);
+		expect(await read()).toEqual(longest);
+		expect(kiln.requests).toEqual(everyPage);
+	});
+
+	it("allows every page again after a restart", async () => {
+		const kiln = serve({ ...longest, interval_s: 60 }, SHORTEST);
+		kiln.before = (request) => {
+			// Thinned just before the last page.
+			if (request === 42) {
+				kiln.record = longest;
+			}
+		};
+		expect(await read()).toEqual(longest);
+		expect(kiln.requests).toEqual([...everyPage, ...everyPage]);
+	});
+
+	it("gives up on a record that never ends", async () => {
+		const requests: string[] = [];
+		vi.stubGlobal("fetch", (url: string) => {
+			requests.push(url);
+			return Promise.resolve(
+				Response.json({
+					...cooling,
+					samples: count(SHORTEST),
+					cooling: null,
+					more: true,
+				})
+			);
+		});
+		await expect(read()).rejects.toThrow("Too many pages");
+		expect(requests).toEqual(everyPage);
 	});
 
 	it("gives up on a page that says more but has no samples", async () => {
@@ -597,6 +632,44 @@ describe("useRecordedLine", () => {
 		render({ firing: { ...cooling, id: 0 } });
 		await settle();
 		expect(kiln.requests).toEqual([]);
+	});
+
+	it("reads again after a stop that failed while disconnected", async () => {
+		const pages: { signal: AbortSignal; url: string }[] = [];
+		serve(cooling, 4);
+		const answer = fetch;
+		vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+			if (url.endsWith("/cancel")) {
+				return Promise.resolve(new Response(null, { status: 503 }));
+			}
+			pages.push({ signal: init.signal as AbortSignal, url });
+			// The second request is never answered.
+			return pages.length === 2
+				? new Promise(() => undefined)
+				: answer(url, init);
+		});
+		const { client, points, rerender } = render();
+		const wrapper = ({ children }: { children: ReactNode }) =>
+			createElement(QueryClientProvider, { client }, children);
+		const cancel = renderHook(() => useCancelFiring(), { wrapper });
+		await settle();
+		expect(pages).toHaveLength(2);
+
+		rerender({ connected: false });
+		act(() => cancel.result.current.mutate(undefined));
+		await settle(10);
+		expect(cancel.result.current.isError).toBe(true);
+		expect(pages[1]?.signal.aborted).toBe(true);
+		// Not while disconnected.
+		expect(pages).toHaveLength(2);
+
+		// The same firing, and too short a gap to read again on its own.
+		rerender({ updatedAt: 15_000 });
+		await settle();
+		expect(points()).toBe(16);
+		expect(pages.slice(2).map(({ url }) => url)).toEqual(
+			[0, 4, 8, 12].map(since)
+		);
 	});
 
 	it("forgets an untimed firing's record when unmounted", async () => {

@@ -260,6 +260,11 @@ function sampleCount({ cooling, samples }: FiringRecord) {
 	return samples.length + (cooling?.samples.length ?? 0);
 }
 
+// For a kiln that misbehaves. The kiln shortens a page to fit a long schedule
+// in it, but sends at least 60 samples while more remain, so the longest record
+// (1800 + 720) takes at most 42 pages. Each pass over the record gets that many.
+export const READ_LIMITS = { pages: 42, restarts: 3 } as const;
+
 /**
  * Every sample from `since` on, or null if the kiln's samples changed under
  * the read. Asks for one page at a time: the kiln answers one request at a
@@ -274,7 +279,10 @@ async function readPages(
 	if (interval !== undefined && pages.interval_s !== interval) {
 		return null;
 	}
-	while (pages.more) {
+	for (let count = 1; pages.more; count += 1) {
+		if (count >= READ_LIMITS.pages) {
+			throw new NoRecordError("Too many pages");
+		}
 		// biome-ignore lint/performance/noAwaitInLoops: one page at a time, each from where the last ended
 		const page = await getPage(since + sampleCount(pages));
 		if (!follows(pages, page)) {
@@ -285,22 +293,13 @@ async function readPages(
 	return pages;
 }
 
-// The longest record is 6 full pages. The kiln shortens a page to fit a long
-// schedule in it, so allow for more. The limits are for a kiln that misbehaves.
-export const READ_LIMITS = { pages: 50, restarts: 3 } as const;
-
 async function readRecord(
 	firing: RecordedFiring,
 	copy: FiringRecord | undefined,
 	signal: AbortSignal
 ) {
-	let requests = 0;
 	const getPage = async (since: number) => {
 		signal.throwIfAborted();
-		requests += 1;
-		if (requests > READ_LIMITS.pages) {
-			throw new NoRecordError("Too many pages");
-		}
 		const page = await request(firing, since, signal);
 		if (page.more && sampleCount(page) === 0) {
 			throw new NoRecordError("A page without samples");
@@ -357,7 +356,7 @@ const recordKey = (identity: string | undefined, ended: boolean) =>
  * Never polls. It reads the record on mount, after a gap in the readings
  * longer than TOP_UP_GAP, and when the firing ends, and only while connected.
  * A start, stop, resume or discard cancels an unfinished read, which starts
- * again once the kiln has answered. Any failure leaves the line as it was.
+ * again once the action has settled and the kiln is connected. Any failure leaves the line as it was.
  */
 export function useRecordedLine(
 	firing: RecordedFiring | undefined,
@@ -407,7 +406,6 @@ export function useRecordedLine(
 		}
 		// Ask the client too: the action may have started since this render.
 		if (acting || client.isMutating({ mutationKey: firingMutationKey }) > 0) {
-			lastReading.current = null;
 			return;
 		}
 		const previous = lastReading.current;
@@ -417,6 +415,21 @@ export function useRecordedLine(
 			void refetch();
 		}
 	}, [acting, client, connected, ended, identity, refetch, updatedAt]);
+	// Every firing action cancels a read in flight, so read again after it. Its
+	// start is what counts: one sent while disconnected can fail before a render
+	// ever sees it pending.
+	useEffect(
+		() =>
+			client.getMutationCache().subscribe(({ mutation, type }) => {
+				if (
+					type === "added" &&
+					mutation.options.mutationKey === firingMutationKey
+				) {
+					lastReading.current = null;
+				}
+			}),
+		[client]
+	);
 	// Unmounting cancels a read in flight, so a remount starts over.
 	useEffect(
 		() => () => {
