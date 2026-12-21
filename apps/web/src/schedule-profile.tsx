@@ -71,21 +71,47 @@ function Swatch({ color }: { color: string }) {
 	);
 }
 
+function measuredLine(points: readonly MeasuredPoint[]) {
+	return (
+		<Line
+			connectNulls={false}
+			data={points as MeasuredPoint[]}
+			dataKey="measured"
+			dot={false}
+			isAnimationActive={false}
+			stroke="var(--color-measured)"
+			strokeWidth={2.5}
+			type="linear"
+		/>
+	);
+}
+
 export function ScheduleProfile({
 	points,
 	durationSeconds,
 	startedAt,
+	recorded,
 	measured,
 	latest,
 }: ReturnType<typeof schedulePlot> & {
 	startedAt?: number;
-	/** Measured temperatures on the plan's time axis, with nulls at gaps. */
+	/**
+	 * Temperatures the kiln recorded, on the plan's time axis, with nulls at
+	 * gaps. Keep the array between renders: it can be long.
+	 */
+	recorded?: readonly MeasuredPoint[];
+	/** Temperatures measured while viewing, after any recorded ones. */
 	measured?: readonly MeasuredPoint[];
-	/** The newest reading, while it is current. */
+	/** The newest reading. */
 	latest?: Sample;
 }) {
-	// An overdue firing runs past the plan, so the axis follows the readings.
-	const end = Math.max(durationSeconds, measured?.at(-1)?.seconds ?? 0);
+	// An overdue firing and its cooling run past the plan, so the axis follows
+	// the readings.
+	const end = Math.max(
+		durationSeconds,
+		recorded?.at(-1)?.seconds ?? 0,
+		measured?.at(-1)?.seconds ?? 0
+	);
 	const localTime = useMemo(
 		() =>
 			startedAt === undefined ? undefined : localTimeFormatter(startedAt, end),
@@ -177,6 +203,15 @@ export function ScheduleProfile({
 		},
 		[index, stops.length, setIndex]
 	);
+	// The same element each render, so a poll doesn't draw the record again.
+	const recordedLine = useMemo(
+		() => (recorded ? measuredLine(recorded) : null),
+		[recorded]
+	);
+	const isolated = useMemo(
+		() => (recorded ? isolatedSamples(recorded) : []),
+		[recorded]
+	);
 	const point = stops[index];
 	if (!point) {
 		return null;
@@ -235,19 +270,13 @@ export function ScheduleProfile({
 						strokeWidth={2}
 						type="linear"
 					/>
-					{measured ? (
-						<Line
-							connectNulls={false}
-							data={measured as MeasuredPoint[]}
-							dataKey="measured"
-							dot={false}
-							isAnimationActive={false}
-							stroke="var(--color-measured)"
-							strokeWidth={2.5}
-							type="linear"
-						/>
-					) : null}
-					{isolatedSamples(measured ?? []).map((sample) =>
+					{recordedLine}
+					{measured ? measuredLine(measured) : null}
+					{[
+						// The live line carries on from the last recorded sample.
+						...isolated.filter((sample) => sample !== measured?.[0]),
+						...isolatedSamples(measured ?? []),
+					].map((sample) =>
 						sample.seconds === latest?.seconds ? null : (
 							<ReferenceDot
 								fill="var(--color-measured)"
@@ -288,7 +317,7 @@ export function ScheduleProfile({
 			<p className="bg-muted rounded-md px-3 py-2 text-center text-sm tabular-nums">
 				{reading}
 			</p>
-			{measured ? (
+			{recorded || measured ? (
 				<div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-xs">
 					<span className="flex items-center gap-1.5">
 						<Swatch color="var(--primary)" />
@@ -298,9 +327,11 @@ export function ScheduleProfile({
 						<Swatch color="var(--chart-measured)" />
 						Measured
 					</span>
-					<span className="basis-full">
-						Leaving or reloading this page clears the measured line.
-					</span>
+					{recorded ? null : (
+						<span className="basis-full">
+							Leaving or reloading this page clears the measured line.
+						</span>
+					)}
 				</div>
 			) : null}
 		</div>

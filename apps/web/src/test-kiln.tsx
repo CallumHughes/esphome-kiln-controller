@@ -216,6 +216,10 @@ export function fakeKiln(
 			if (url === "/kiln/recovery/resume") {
 				return Promise.resolve(resumeRequest(kiln, init));
 			}
+			// No record, as before the kiln kept one.
+			if (url.startsWith("/kiln/firing")) {
+				return Promise.resolve(error(404, ERROR_REASONS.firingNone));
+			}
 			const { id, remove } = LIBRARY_PATH.exec(url)?.groups ?? {};
 			if (method === "GET") {
 				return Promise.resolve(read(id));

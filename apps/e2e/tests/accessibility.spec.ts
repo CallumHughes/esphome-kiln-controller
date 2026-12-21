@@ -244,6 +244,10 @@ for (const colorScheme of ["light", "dark"] as const) {
 					page.getByRole("heading", { name: "Ready to open" })
 				).toBeVisible()
 			);
+			// The last firing's chart, drawn from the kiln's record.
+			await expect(
+				page.getByRole("slider", { name: "Schedule endpoints" })
+			).toBeVisible();
 			await expectAccessible(page, isMobile);
 		});
 
