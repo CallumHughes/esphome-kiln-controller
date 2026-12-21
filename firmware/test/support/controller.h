@@ -1,7 +1,7 @@
 #pragma once
 
-// A stand-in for what KilnApi does around the FiringStore: checkpoints,
-// firing ends, the review after a reset and resuming. Keep it in step with
+// A stand-in for what KilnApi does around the FiringStore and FiringRecorder:
+// checkpoints, firing ends, the review after a reset, resuming and the trace. Keep it in step with
 // kiln_api.cpp and kiln_api_http.cpp. apps/simulator/src/kiln.ts does the same.
 
 #include <cmath>
@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "firing_recorder.h"
 #include "firing_recovery.h"
 #include "firing_store.h"
 #include "support/harness.h"
@@ -25,6 +26,9 @@ struct Controller {
 
   MemoryStorage storage;
   std::unique_ptr<FiringStore> store;
+  // the trace's own flash, so its faults don't touch the firing records
+  MemoryStorage trace_storage;
+  std::unique_ptr<FiringRecorder> recorder;
   Kiln kiln;
   RecoveryLimits limits;
   // unix seconds; 0 while the clock isn't synced
@@ -57,6 +61,13 @@ struct Controller {
     store = std::make_unique<FiringStore>(storage);
     uptime = 0;
     REQUIRE(store->load(&summary));
+    std::optional<StoredFiring> stored;
+    if (auto firing = store->interrupted())
+      stored = StoredFiring{firing->snapshot.id, firing->snapshot.started_at, std::nullopt};
+    else if (summary)
+      stored = StoredFiring{summary->snapshot.id, summary->snapshot.started_at, summary->end.ended_at};
+    recorder = std::make_unique<FiringRecorder>(trace_storage);
+    recorder->load(stored);
   }
 
   // POST /kiln/schedule once the request is valid; false for a 409
@@ -70,6 +81,7 @@ struct Controller {
     peak = kiln.current_temperature;
     resumes = 0;
     firing_id = store->begin({0, clock(), kiln.runner.start_temperature(), name, kiln.runner.steps()});
+    recorder->begin(firing_id, uptime, kiln.current_temperature, store->recorded(firing_id));
     if (store->recorded(firing_id))
       checkpoint();
     heat_delay = 3;  // two countdown ticks and the mode change
@@ -111,12 +123,22 @@ struct Controller {
   void end(FiringOutcome outcome) {
     const uint32_t id = firing_id;
     finish_progress(outcome);
-    if (id)
+    if (id) {
+      recorder->end(uptime, kiln.current_temperature);
       store->end(id, outcome, clock(), peak);
+    }
   }
 
-  // KilnApi::update()
+  // KilnApi::update(). The model publishes a reading every tick, so it's
+  // always fresh unless NaN.
   Event update() {
+    const Event event = control();
+    recorder->service(uptime, clock(), kiln.current_temperature);
+    return event;
+  }
+
+  // KilnApi::control_()
+  Event control() {
     if (store->has_pending_end() || store->has_interrupted()) {
       heating = false;
       return Event::NONE;
@@ -143,7 +165,12 @@ struct Controller {
   bool cancel() {
     const uint32_t id = firing_id;
     finish_progress(FiringOutcome::CANCELLED);
-    return store->cancel(id, clock(), peak);
+    if (id)
+      recorder->end(uptime, kiln.current_temperature);
+    const bool stopped = store->cancel(id, clock(), peak);
+    if (stopped)
+      recorder->discard();
+    return stopped;
   }
 
   // KilnApi::fault_shutdown()
@@ -175,6 +202,7 @@ struct Controller {
     firing_id = id;
     resumes = progress.resumes + 1;
     peak = firing_peak(progress.peak_temperature, kiln.current_temperature);
+    recorder->resume(uptime, clock(), firing->snapshot.started_at, progress.saved_at);
     countdown = CHECKPOINT_INTERVAL;
     heat_delay = 3;
     return nullptr;
