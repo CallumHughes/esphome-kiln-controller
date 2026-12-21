@@ -417,7 +417,7 @@ describe("useRecordedLine", () => {
 
 	interface Props {
 		connected?: boolean;
-		ended?: boolean;
+		endedAt?: number;
 		firing?: RecordedFiring;
 		updatedAt?: number;
 	}
@@ -432,12 +432,8 @@ describe("useRecordedLine", () => {
 			return strict ? createElement(StrictMode, null, app) : app;
 		};
 		const hook = renderHook(
-			({
-				connected = true,
-				ended = false,
-				firing = cooling,
-				updatedAt = 0,
-			}: Props) => useRecordedLine(firing, { connected, ended, updatedAt }),
+			({ connected = true, endedAt, firing = cooling, updatedAt = 0 }: Props) =>
+				useRecordedLine(firing, { connected, endedAt, updatedAt }),
 			{ initialProps, wrapper }
 		);
 		const points = () => hook.result.current?.points.length;
@@ -472,11 +468,37 @@ describe("useRecordedLine", () => {
 		const { points, rerender } = render();
 		await settle();
 		kiln.record = cooling;
-		rerender({ ended: true });
+		rerender({ endedAt: cooling.started_at + 545 });
 		expect(points()).toBe(10);
 		await settle();
 		expect(points()).toBe(16);
 		expect(kiln.requests).toEqual([since(0), since(9)]);
+	});
+
+	it("replaces cooling after a resume even at the same end time", async () => {
+		const kiln = serve(coolingWith({ samples: [99] }));
+		const { result, rerender } = render({ endedAt: cooling.started_at + 545 });
+		await settle();
+		expect(result.current?.points.at(-1)?.measured).toBe(99);
+		kiln.record = { ...cooling, cooling: null };
+		rerender({});
+		await settle();
+		kiln.record = coolingWith({ samples: [88] });
+		rerender({ endedAt: cooling.started_at + 545 });
+		await settle();
+		expect(result.current?.points.at(-1)?.measured).toBe(88);
+	});
+
+	it("separates two ends when the resume was missed", async () => {
+		const kiln = serve(cooling);
+		const { points, rerender } = render({ endedAt: cooling.started_at + 545 });
+		await settle();
+		expect(points()).toBe(16);
+		kiln.record = coolingWith({ samples: [88] });
+		rerender({ endedAt: cooling.started_at + 550 });
+		await settle();
+		expect(points()).toBe(11);
+		expect(kiln.requests).toEqual([since(0), since(0)]);
 	});
 
 	it("shows its copy on a remount and tops it up", async () => {
@@ -675,13 +697,13 @@ describe("useRecordedLine", () => {
 	it("forgets an untimed firing's record when unmounted", async () => {
 		const untimed = { ...cooling, started_at: 0 };
 		serve(untimed);
-		const first = render({ ended: true, firing: untimed });
+		const first = render({ endedAt: 0, firing: untimed });
 		await settle();
 		expect(first.points()).toBe(16);
 		first.unmount();
 		await settle(1);
 		const second = render(
-			{ connected: false, ended: true, firing: untimed },
+			{ connected: false, endedAt: 0, firing: untimed },
 			first.client
 		);
 		expect(second.points()).toBeUndefined();

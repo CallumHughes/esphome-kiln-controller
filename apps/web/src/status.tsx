@@ -180,7 +180,6 @@ function FiringPlan({
 	const live = useMeasuredTrace(latest, duration);
 	const recorded = useRecordedLine(timed && duration > 0 ? state : undefined, {
 		connected,
-		ended: false,
 		updatedAt,
 	});
 	const measured = liveTail(recorded, live);
@@ -473,7 +472,7 @@ function LastFiringChart({
 	const { schedule, start_temperature, started_at } = last;
 	const recorded = useRecordedLine(last, {
 		connected,
-		ended: true,
+		endedAt: last.ended_at,
 		updatedAt,
 	});
 	// The record isn't polled, so live readings carry the line on while the
@@ -586,7 +585,7 @@ function LastFiring({
 					))}
 				</dl>
 				{hasPlan(last) ? (
-					<ChartBoundary key={chartIdentity(last)}>
+					<ChartBoundary key={`${chartIdentity(last)} ${last.ended_at}`}>
 						<LastFiringChart
 							connected={connected}
 							last={last}

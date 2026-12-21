@@ -346,8 +346,10 @@ export async function readFiringRecord(
 /** A longer gap between readings can hide a sample, so the record is topped up. */
 export const TOP_UP_GAP = RECORD_LIMITS.firing.interval * 1000;
 
-const recordKey = (identity: string | undefined, ended: boolean) =>
-	[...firingRecordKey, identity, ended] as const;
+const runningKey = (identity: string | undefined) =>
+	[...firingRecordKey, identity, "running"] as const;
+const endedKey = (identity: string | undefined) =>
+	[...firingRecordKey, identity, "ended"] as const;
 
 /**
  * The line the kiln recorded for `firing`, or undefined without one. Pass the
@@ -362,16 +364,19 @@ export function useRecordedLine(
 	firing: RecordedFiring | undefined,
 	{
 		connected,
-		ended,
+		endedAt,
 		updatedAt,
-	}: { connected: boolean; ended: boolean; updatedAt: number }
+	}: { connected: boolean; endedAt?: number; updatedAt: number }
 ) {
 	const client = useQueryClient();
 	// Firmware from before firing ids sends 0. It has no record either.
 	const known = firing && firing.id > 0 ? firing : undefined;
 	const identity = known && chartIdentity(known);
 	const { data, refetch } = useQuery({
-		queryKey: recordKey(identity, ended),
+		queryKey:
+			endedAt === undefined
+				? runningKey(identity)
+				: [...endedKey(identity), endedAt],
 		queryFn: ({ queryKey, signal }) =>
 			known
 				? readFiringRecord(
@@ -383,9 +388,9 @@ export function useRecordedLine(
 		// The end has a key of its own, so its read never joins one sent before
 		// the firing ended. It carries on from the running firing's copy.
 		initialData: () =>
-			ended
-				? client.getQueryData<FiringRecord>(recordKey(identity, false))
-				: undefined,
+			endedAt === undefined
+				? undefined
+				: client.getQueryData<FiringRecord>(runningKey(identity)),
 		// The effect below decides when to read.
 		enabled: false,
 		staleTime: Number.POSITIVE_INFINITY,
@@ -398,6 +403,14 @@ export function useRecordedLine(
 		retryDelay: 5000,
 	});
 
+	// If saving Stop failed, the same firing can resume and end again.
+	// Its first cooling no longer applies, even if the clock repeats the end.
+	useEffect(() => {
+		if (connected && identity && endedAt === undefined) {
+			client.removeQueries({ queryKey: endedKey(identity) });
+		}
+	}, [client, connected, endedAt, identity]);
+
 	const acting = useIsMutating({ mutationKey: firingMutationKey }) > 0;
 	const lastReading = useRef<{ firing: string; at: number } | null>(null);
 	useEffect(() => {
@@ -409,12 +422,12 @@ export function useRecordedLine(
 			return;
 		}
 		const previous = lastReading.current;
-		const current = `${identity} ${ended}`;
+		const current = `${identity} ${endedAt}`;
 		lastReading.current = { firing: current, at: updatedAt };
 		if (previous?.firing !== current || updatedAt - previous.at > TOP_UP_GAP) {
 			void refetch();
 		}
-	}, [acting, client, connected, ended, identity, refetch, updatedAt]);
+	}, [acting, client, connected, endedAt, identity, refetch, updatedAt]);
 	// Every firing action cancels a read in flight, so read again after it. Its
 	// start is what counts: one sent while disconnected can fail before a render
 	// ever sees it pending.
