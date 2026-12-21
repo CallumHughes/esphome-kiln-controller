@@ -53,6 +53,15 @@ inline Values join(std::initializer_list<Values> parts) {
   return out;
 }
 
+// a whole trace, every page of it joined
+struct WholeTrace {
+  uint32_t interval;
+  Values samples;
+  std::optional<uint32_t> cooling_started_after;
+  uint32_t cooling_interval;
+  Values cooling;
+};
+
 struct RecorderRig {
   MemoryStorage flash;
   std::vector<std::string> warnings;
@@ -61,6 +70,7 @@ struct RecorderRig {
   bool loaded = false;
   int64_t uptime = 1000;
   uint32_t now = NOW;
+  uint32_t started_at = 0;
   bool synced = true;
   // the reading at `uptime`
   std::function<float(int64_t)> read = [](int64_t) { return 500.0f; };
@@ -70,12 +80,17 @@ struct RecorderRig {
   void boot(const std::optional<StoredFiring> &firing) {
     recorder = std::make_unique<FiringRecorder>(flash, [this](const char *message) { warnings.push_back(message); });
     recorder->set_ready_temperature(READY);
+    if (firing)
+      started_at = firing->started_at;
     loaded = recorder->load(firing);
   }
 
   size_t operations() const { return flash.writes + flash.erased.size(); }
   float reading() const { return read(uptime); }
-  void begin(uint32_t id = 1, bool persist = true) { recorder->begin(id, uptime, reading(), persist); }
+  void begin(uint32_t id = 1, bool persist = true) {
+    started_at = synced ? now : 0;
+    recorder->begin(id, started_at, uptime, reading(), persist);
+  }
   void end() { recorder->end(uptime, reading()); }
   void run(int seconds) {
     for (int i = 0; i < seconds; ++i) {
@@ -104,9 +119,21 @@ struct RecorderRig {
     boot(firing);
   }
 
-  FiringTrace trace(uint32_t id = 1) const { return recorder->trace(id); }
-  Values samples(uint32_t id = 1) const { return values(trace(id).samples); }
-  Values cooling(uint32_t id = 1) const { return values(trace(id).cooling); }
+  // every page, joined as a client would
+  WholeTrace trace(uint32_t id = 1) const {
+    FiringTrace page = recorder->trace(id, started_at);
+    WholeTrace whole{page.interval, values(page.samples), page.cooling_started_after, page.cooling_interval,
+                     values(page.cooling)};
+    while (page.more) {
+      page = recorder->trace(id, started_at, whole.samples.size() + whole.cooling.size());
+      REQUIRE(page.samples.size + page.cooling.size > 0);
+      whole.samples = join({whole.samples, values(page.samples)});
+      whole.cooling = join({whole.cooling, values(page.cooling)});
+    }
+    return whole;
+  }
+  Values samples(uint32_t id = 1) const { return trace(id).samples; }
+  Values cooling(uint32_t id = 1) const { return trace(id).cooling; }
 
   std::vector<TraceChunk> chunks() const {
     std::vector<TraceChunk> out;

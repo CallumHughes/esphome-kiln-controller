@@ -214,11 +214,15 @@ one, else `last_firing` for the 24 hours `/kiln/state` reports it:
 | `interval_s` | Seconds between `samples`: 60, doubled each time the trace fills |
 | `samples` | °C to 0.1, up to 1,800. `samples[i]` was taken `i × interval_s` after the start. `null` means no fresh reading, or the power was off. |
 | `cooling` | `null` until the firing ends, then `{started_after_s, interval_s, samples}`: seconds from start to end, 120, and up to 720 samples |
+| `more` | Whether samples remain after this page |
 
 `since` leaves out that many samples, counted through `samples` and then
-`cooling.samples`, so a client can fetch only what's new. If `interval_s`
-differs from the client's copy, the trace was thinned: read it again without
-`since`. Responses are sent with `Cache-Control: no-store`.
+`cooling.samples`, so a client can fetch only what's new. A reply is one page of
+at most 480 samples, counted across both. While `more` is `true`, ask again with
+`since` plus the number of samples received. Use that number, not 480, as a page
+can be shorter. If `interval_s` differs from the client's copy or the previous
+page's, the trace was thinned: start again from 0. Responses are sent with
+`Cache-Control: no-store`.
 
 | Status | When |
 | --- | --- |
@@ -226,8 +230,19 @@ differs from the client's copy, the trace was thinned: read it again without
 | 422 `since must be a whole number` | `since` isn't plain decimal digits |
 | 500, plain text | Not enough free heap for the body. The firing is unaffected. |
 
-The body needs up to about 20 KB, plus the schedule, for a full trace. It's one
-allocation, refused if it would leave under 32 KB of heap free.
+**Why pages.** The HTTP server runs every request on one task. A reply bigger
+than the socket's 5,760-byte send buffer holds that task while a client has
+stalled, and a stop sent from any client waits behind it. So a page's body is
+kept to 5,504 bytes (`FIRING_BODY_BUDGET`), leaving 256 for the headers, which
+take 151. Any library schedule fits with 480 samples. A longer schedule posted
+straight to `/kiln/schedule` gets fewer samples a page, but always at least one.
+
+A schedule that passes the budget on its own could still fill the buffer. It
+would take a request near its 4 KB limit whose text grows when written back,
+such as steps sent as `1e3` or a name of control characters. `/kiln/state`
+also repeats the whole schedule, so it has the same limit.
+
+The body is one allocation, refused if it would leave under 32 KB of heap free.
 
 ### Sampling
 
@@ -256,13 +271,18 @@ Like the library, the trace never takes the last 16 KiB of NVS, so it can't
 crowd out the firing records.
 
 A full trace holds 360 chunks of about four NVS entries, or 10% of the
-example's partition. A 24 h firing and its cooling write about 200 chunks, a
-fifth of what the firing's checkpoints write.
+example's partition. A 24 h firing and 24 h of cooling write about 216 chunks,
+against at least 1,440 checkpoints: about a seventh as many writes.
 
 After a reboot the trace is rebuilt from flash. Up to 14 firing samples and 5
 cooling samples that weren't written yet are lost. A resumed firing carries on
 where the clock says it is, with `null` for the time the power was off. Cooling
 carries on once the clock syncs, if the firing's end was timed.
+
+If a firing's end couldn't be saved, it can be resumed and end again, with
+cooling from the first end still in flash. Every chunk written after an end
+holds its time, and the latest one wins: cooling from an earlier end is ignored
+and its slots are reused.
 
 | Failure | Effect |
 | --- | --- |

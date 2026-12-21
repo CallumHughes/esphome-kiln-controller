@@ -76,11 +76,17 @@ logged firing records its firmware commit, so this is still owed:
     for the outage, and carries on cooling once the clock syncs.
   - Press Stop during a firing, including while the trace is being fetched.
     Check that the heater turns off as quickly as before.
+  - With a stalled client: once the trace is over 8 hours long, so a page is
+    full, load it page after page from one client and drop that client's Wi-Fi
+    mid-request. At once, send Stop from another client. It should be
+    acknowledged and the heater turned off as promptly as with no stalled
+    client, not seconds later. Repeat a few times, as the drop has to land
+    during a reply, and record each time.
   - Repeat the procedure of the
     [`/kiln/state` log](2026-12-20-state-heap-latency.md) (40-step schedule,
     1 then 3 clients) and compare the `State:` lines with it.
   - Record the `Firing:` lines (build, send, body size, free heap, largest
-    block) for a trace as long as possible, the `Trace:` flash operation times
+    block) for full pages, the `Trace:` flash operation times
     and any "took a long time" warnings.
   - Record the `Trace: loaded in` time printed when a log client connects,
     after a boot with a stored trace.

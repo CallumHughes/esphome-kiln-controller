@@ -26,6 +26,8 @@ constexpr size_t TRACE_FIRING_SAMPLES = 1800;
 constexpr uint32_t TRACE_FIRING_INTERVAL = 60;  // doubles each time it fills
 constexpr size_t TRACE_COOLING_SAMPLES = 720;   // 24 h
 constexpr uint32_t TRACE_COOLING_INTERVAL = 120;
+// most samples in one page, firing and cooling together
+constexpr size_t TRACE_PAGE_SAMPLES = 480;
 
 // Storage keys: 240 for the firing (about 5 days), then 120 for the cooling.
 constexpr size_t TRACE_FIRING_SLOTS = 240;
@@ -73,7 +75,7 @@ struct TraceSamples {
   size_t size = 0;
 };
 
-// What GET /kiln/firing serves. It points into the recorder, so it's only
+// A page of what GET /kiln/firing serves. It points into the recorder, so it's only
 // valid until the recorder is next called.
 struct FiringTrace {
   uint32_t interval = TRACE_FIRING_INTERVAL;
@@ -82,9 +84,14 @@ struct FiringTrace {
   std::optional<uint32_t> cooling_started_after;
   uint32_t cooling_interval = TRACE_COOLING_INTERVAL;
   TraceSamples cooling;
+  // whether samples remain after these
+  bool more = false;
 
-  // Leave out the first `count` samples, through the firing and then the cooling.
+  // Both count through the firing's samples and then the cooling's.
+  // Leave out the first `count`.
   void drop(size_t count);
+  // Keep only the first `count`, and set `more` if that leaves any out.
+  void limit(size_t count);
 };
 
 // Not locked: KilnApi calls it with control_mutex_ held.
@@ -110,12 +117,15 @@ class FiringRecorder {
 
   // A firing starts. `persist` is whether its record was saved: an unsaved
   // firing's id can be used again after a reset, so its trace stays in RAM.
-  void begin(uint32_t id, int64_t uptime, float reading, bool persist);
+  // `started_at` is unix seconds, 0 when the clock wasn't synced.
+  void begin(uint32_t id, uint32_t started_at, int64_t uptime, float reading, bool persist);
   // The interrupted firing carries on. Every sample due while the power was
   // off is null. `saved_at` is its last checkpoint's time; all but `uptime`
   // are unix seconds.
   void resume(int64_t uptime, uint32_t now, uint32_t started_at, uint32_t saved_at);
   // The firing completed, was cancelled or hit a fault: record the cooling.
+  // The firing is left with floor(elapsed / interval) + 1 samples: one due
+  // right now takes this reading, and any missed before it are null.
   void end(int64_t uptime, float reading);
   // The interrupted firing was discarded. Its chunks stay until the next
   // firing sweeps them.
@@ -125,9 +135,9 @@ class FiringRecorder {
   // clock isn't synced. Returns whether it wrote or erased a record.
   bool service(int64_t uptime, uint32_t now, float reading);
 
-  // The trace of firing `id`, less the first `since` samples. Empty for a
+  // A page of a firing's trace, less the first `since` samples. Empty for a
   // firing it doesn't hold.
-  FiringTrace trace(uint32_t id, size_t since = 0) const;
+  FiringTrace trace(uint32_t id, uint32_t started_at, size_t since = 0) const;
 
  protected:
   struct Section {
@@ -163,7 +173,7 @@ class FiringRecorder {
     FINISHED,
   };
 
-  void reset_(uint32_t id, Phase phase, bool persist);
+  void reset_(uint32_t id, uint32_t started_at, Phase phase, bool persist);
   void load_chunk_(size_t slot, const TraceChunk &chunk);
   Section &section_(TraceSection name) { return name == TraceSection::FIRING ? firing_ : cooling_; }
   bool cooled_(int16_t tenths) const { return tenths != NO_READING && tenths <= ready_tenths_; }
@@ -186,6 +196,9 @@ class FiringRecorder {
   Section cooling_;
 
   uint32_t id_ = 0;
+  // With the id, says which firing this is: ids can repeat if the firing
+  // records fail.
+  uint32_t started_at_ = 0;
   Phase phase_ = Phase::EMPTY;
   std::optional<uint32_t> cooling_offset_;
   // uptime at which the section being sampled began. Negative when that was

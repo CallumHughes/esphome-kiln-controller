@@ -125,18 +125,22 @@ void write_state(JsonObject root, const KilnStateView &state) {
 namespace {
 
 // JSON text into a fixed buffer. Written by hand rather than with ArduinoJson:
-// a document of up to 2,520 samples would allocate several times the body.
+// a document of 480 samples would allocate several times the body.
 class JsonText {
  public:
   JsonText(char *out, size_t capacity) : out_(out), left_(capacity) {}
+  // only measures
+  JsonText() : JsonText(nullptr, SIZE_MAX) {}
 
   void raw(std::string_view text) {
     if (text.size() > left_)
       full_ = true;
     if (full_)
       return;
-    std::memcpy(out_, text.data(), text.size());
-    out_ += text.size();
+    if (out_) {
+      std::memcpy(out_, text.data(), text.size());
+      out_ += text.size();
+    }
     left_ -= text.size();
     size_ += text.size();
   }
@@ -148,10 +152,13 @@ class JsonText {
   }
 
   void string(std::string_view text) {
+    // the short escapes ArduinoJson and JSON.stringify() use
+    static constexpr std::string_view PLAIN = "\"\\\b\f\n\r\t", SHORT = "\"\\bfnrt";
     raw("\"");
     for (const char c : text) {
-      if (c == '"' || c == '\\') {
-        const char escaped[] = {'\\', c};
+      const size_t at = PLAIN.find(c);
+      if (at != std::string_view::npos) {
+        const char escaped[] = {'\\', SHORT[at]};
         raw({escaped, 2});
       } else if (static_cast<uint8_t>(c) < 0x20) {
         static constexpr char HEX[] = "0123456789abcdef";
@@ -197,22 +204,8 @@ class JsonText {
   bool full_ = false;
 };
 
-}  // namespace
-
-size_t firing_record_bound(const FiringRecordView &record) {
-  // Keys, punctuation and the six numbers outside the arrays (at most 20
-  // characters each) come to under 320. The rest, at their longest:
-  // "\u0000" for a character of the name, "[9999,1400,43200]," for a step and
-  // "-3276.7," for a sample.
-  return 320 + 6 * record.schedule_name.size() + 18 * record.steps.size() +
-         8 * (record.trace.samples.size + record.trace.cooling.size);
-}
-
-size_t write_firing_record(const FiringRecordView &record, char *out, size_t capacity) {
-  JsonText json(out, capacity);
-  json.raw("{\"id\":");
-  json.number(record.id);
-  json.raw(",\"schedule\":{\"name\":");
+void write_schedule(JsonText &json, const FiringRecordView &record) {
+  json.raw("{\"name\":");
   json.string(record.schedule_name);
   json.raw(",\"steps\":[");
   bool first = true;
@@ -226,7 +219,36 @@ size_t write_firing_record(const FiringRecordView &record, char *out, size_t cap
     json.number(step[2]);
     json.raw("]");
   }
-  json.raw("]},\"started_at\":");
+  json.raw("]}");
+}
+
+// "-3276.7,"
+constexpr size_t LONGEST_SAMPLE = 8;
+
+}  // namespace
+
+size_t firing_record_bound(const FiringRecordView &record) {
+  JsonText schedule;
+  write_schedule(schedule, record);
+  // The other keys and punctuation, and six numbers of at most 20 characters,
+  // come to under 280.
+  return 280 + schedule.size() + LONGEST_SAMPLE * (record.trace.samples.size + record.trace.cooling.size);
+}
+
+void fit_firing_page(FiringRecordView &record) {
+  const size_t samples = record.trace.samples.size + record.trace.cooling.size;
+  const size_t rest = firing_record_bound(record) - LONGEST_SAMPLE * samples;
+  const size_t room = rest < FIRING_BODY_BUDGET ? (FIRING_BODY_BUDGET - rest) / LONGEST_SAMPLE : 0;
+  record.trace.limit(room ? room : 1);
+}
+
+size_t write_firing_record(const FiringRecordView &record, char *out, size_t capacity) {
+  JsonText json(out, capacity);
+  json.raw("{\"id\":");
+  json.number(record.id);
+  json.raw(",\"schedule\":");
+  write_schedule(json, record);
+  json.raw(",\"started_at\":");
   json.number(record.started_at);
   json.raw(",\"start_temperature\":");
   json.number(record.start_temperature);
@@ -246,7 +268,7 @@ size_t write_firing_record(const FiringRecordView &record, char *out, size_t cap
   } else {
     json.raw("null");
   }
-  json.raw("}");
+  json.raw(record.trace.more ? ",\"more\":true}" : ",\"more\":false}");
   return json.size();
 }
 

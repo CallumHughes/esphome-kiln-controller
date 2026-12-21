@@ -446,6 +446,24 @@ describe("cooling", () => {
 	});
 });
 
+describe("a late tick at the end of the cooling", () => {
+	it("still takes the last sample, and no more", () => {
+		const rig = new Rig();
+		rig.begin();
+		rig.end();
+		rig.run(HOUR);
+		rig.read = () => 90;
+		rig.uptime += 2 * DAY;
+		rig.run(HOUR);
+		const { samples: max } = FIRING_RECORD_LIMITS.cooling;
+		expect(rig.cooling()?.samples).toEqual([
+			...count(30, 500, 0),
+			...nulls(max - 31),
+			90,
+		]);
+	});
+});
+
 describe("a new start", () => {
 	it("clears the old trace and stops its cooling", () => {
 		const rig = new Rig();
@@ -761,6 +779,31 @@ describe("a power cut while cooling", () => {
 		expect(rig.cooling()?.samples).toHaveLength(6);
 	});
 
+	it("never goes back over the cooling's samples when the clock was set back", () => {
+		const { rig, ended } = cooled();
+		// the last written sample is at 10 min, and the clock says 1 min
+		rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: ended });
+		rig.now = ended + MINUTE;
+		rig.run(2 * MINUTE);
+		expect(rig.cooling()?.samples).toEqual(count(6, 500, 0));
+		rig.run(1);
+		expect(rig.cooling()?.samples).toEqual(count(7, 500, 0));
+	});
+
+	it("leaves a full 24 hours as it was", () => {
+		const rig = new Rig();
+		rig.begin();
+		rig.end();
+		const ended = rig.now;
+		rig.run(DAY - 30);
+		const full = count(FIRING_RECORD_LIMITS.cooling.samples, 500, 0);
+		rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: ended });
+		expect(rig.cooling()?.samples).toEqual(full);
+		rig.read = () => 80;
+		rig.run(HOUR);
+		expect(rig.cooling()?.samples).toEqual(full);
+	});
+
 	it("works out when the firing ended if no chunk says", () => {
 		const rig = new Rig();
 		rig.begin();
@@ -832,7 +875,48 @@ describe("cooling left from an earlier end of the same firing", () => {
 		expect(rig.cooling()?.samples).toEqual(count(13, 700, 0));
 	});
 
-	it("gives way to the first cooling chunk over a firing chunk's end", () => {
+	it("is ignored when the power goes before the new cooling's first chunk", () => {
+		const { rig, left } = endedTwice();
+		// long enough to write the part firing chunk, which knows the new end
+		const ended = endAgain(rig, 3);
+		// the sweep's erases failed
+		for (const [slot, chunk] of left) {
+			rig.flash.set(slot, chunk);
+		}
+		rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: ended });
+		expect(rig.cooling()).toEqual({
+			startedAfter: 40 * MINUTE,
+			interval: 120,
+			samples: [],
+		});
+		expect(rig.samples()).toHaveLength(41);
+		// the new cooling carries on, and uses its slot
+		rig.run(12 * MINUTE);
+		expect(rig.cooling()?.samples).toEqual([null, ...count(6, 700, 0)]);
+		expect(rig.flash.get(240)).toMatchObject({
+			coolingOffset: 40 * MINUTE,
+		});
+	});
+
+	it("gives way to new cooling in a later slot", () => {
+		const { rig, left } = endedTwice();
+		const ended = endAgain(rig, 23 * MINUTE);
+		// the new cooling's first write failed, as did the sweep's erases
+		for (const [slot, chunk] of left) {
+			rig.flash.set(slot, chunk);
+		}
+		// and no firing chunk knows the new end
+		const slots = [...rig.flash.keys()].filter((slot) => slot < 240);
+		rig.flash.delete(Math.max(...slots));
+		rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: ended });
+		expect(rig.cooling()).toEqual({
+			startedAfter: 40 * MINUTE,
+			interval: 120,
+			samples: [...nulls(6), ...count(6, 700, 0)],
+		});
+	});
+
+	it("gives way to a later end that only a cooling chunk knows", () => {
 		const { rig } = endedTwice();
 		const ended = endAgain(rig, 11 * MINUTE);
 		// the second end's part chunk was lost, leaving the first end's

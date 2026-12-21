@@ -199,15 +199,18 @@ export class FiringRecorder {
 	// Slots are in the order written, so intervals only get coarser.
 	#loadChunk(slot: number, chunk: TraceChunk): void {
 		const section = this.#section(chunk.section);
-		if (chunk.section === "cooling") {
-			// The first cooling chunk says when the firing ended. Others can be left
-			// from an earlier end of this firing, which couldn't be saved: it was
-			// offered again after a reset, and resumed.
-			if (section.nextSlot === 0) {
-				this.#coolingOffset = chunk.coolingOffset;
-			} else if (chunk.coolingOffset !== this.#coolingOffset) {
-				return;
-			}
+		// A firing whose end couldn't be saved is offered again after a reset, and
+		// resumed. Cooling left from that end can still be in flash. The firing's
+		// real end is the latest, so the largest offset in any chunk is right and
+		// cooling with a smaller one is stale.
+		const ended = this.#coolingOffset ?? -1;
+		const offset = chunk.coolingOffset ?? -1;
+		if (chunk.section === "cooling" && offset < ended) {
+			return;
+		}
+		if (offset > ended) {
+			this.#coolingOffset = offset;
+			Object.assign(this.#cooling, newSection("cooling"));
 		}
 		while (section.interval < chunk.interval) {
 			thin(section);
@@ -219,7 +222,6 @@ export class FiringRecorder {
 			section.samples[chunk.offset + i] = sample;
 		}
 		section.nextSlot = slot - LAYOUT[chunk.section].firstSlot + 1;
-		this.#coolingOffset = chunk.coolingOffset ?? this.#coolingOffset;
 	}
 
 	// A firing starts. `persist` is whether its record was saved: an unsaved

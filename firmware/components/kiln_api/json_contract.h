@@ -87,8 +87,25 @@ struct FiringRecordView {
   FiringTrace trace;
 };
 
+// ESP-IDF's HTTP server runs every request on one task, and a reply bigger
+// than the socket's send buffer blocks it while a client has stalled. That
+// would delay POST /kiln/schedule/cancel, so a page is kept to what the buffer
+// holds, headers included.
+constexpr size_t SOCKET_SEND_BUFFER = 5760;  // CONFIG_LWIP_TCP_SND_BUF_DEFAULT
+// Status line 17, Content-Type 32, Content-Length 22, Accept-Ranges 21,
+// Access-Control-Allow-Origin 32, Cache-Control 25 and the blank line 2 are
+// 151 bytes, line ends included. The rest is for a header ESPHome might add.
+constexpr size_t RESPONSE_HEADER_ALLOWANCE = 256;
+constexpr size_t FIRING_BODY_BUDGET = SOCKET_SEND_BUFFER - RESPONSE_HEADER_ALLOWANCE;
+
+// Drop samples off the end of the page until firing_record_bound() is within
+// FIRING_BODY_BUDGET, setting `more`. Always leaves one if there are any, so a
+// client moves on even when the schedule alone passes the budget.
+void fit_firing_page(FiringRecordView &record);
+
 // The most bytes write_firing_record() can write, so the body can be
-// allocated once.
+// allocated once. The schedule is measured, as its longest form is far from
+// its usual one; the rest is counted at its longest.
 size_t firing_record_bound(const FiringRecordView &record);
 // Write the body to `out` and return its length, or 0 if it didn't fit in
 // `capacity`. Doesn't allocate, and isn't null-terminated.

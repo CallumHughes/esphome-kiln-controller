@@ -91,6 +91,12 @@ TEST_CASE("a chunk that doesn't make sense is refused") {
   CHECK_FALSE(decode_trace_chunk(changed(good, 6, 180), out));    // not 60 × 2^n
   CHECK_FALSE(decode_trace_chunk(changed(good, 11, 0xff), out));  // past the last sample
   CHECK_FALSE(decode_trace_chunk(encoded(chunk_of(1, 0)), out));  // no samples
+  TraceChunk cooling = chunk_of(1, 6);
+  cooling.section = TraceSection::COOLING;
+  cooling.interval = 120;
+  CHECK_FALSE(decode_trace_chunk(encoded(cooling), out));  // cooling before the end
+  cooling.cooling_offset = 60;
+  CHECK(decode_trace_chunk(encoded(cooling), out));
 }
 
 TEST_CASE("a write cut off partway reads as null") {
@@ -126,7 +132,7 @@ TEST_CASE("a cooling chunk cut off partway leaves the rest") {
   rig.run(5 * MINUTE);
   rig.flash.fault = Fault::NONE;
   rig.power_cut(0, ended(1, NOW, ended_at));
-  CHECK(rig.samples() == count(5, 500, 0));
+  CHECK(rig.samples() == count(6, 500, 0));
   CHECK(rig.cooling() == count(6, 500, 0));
   rig.run(2 * MINUTE);
   CHECK(rig.cooling() == join({count(6, 500, 0), nulls(7), {500}}));
@@ -167,7 +173,7 @@ TEST_CASE("full storage keeps the trace in RAM and the earlier one goes") {
   CHECK(rig.run_counting(2 * HOUR) == 1);
   rig.end();
   CHECK(rig.run_counting(2 * HOUR) == 1);
-  CHECK(rig.samples(2).size() == 120);
+  CHECK(rig.samples(2).size() == 121);
   CHECK(rig.cooling(2).size() == 60);
   // Erasing needs no space, so the sweep still runs. It skips the slots
   // firing 2 tried to use: their old chunks are ignored by id.
@@ -247,13 +253,49 @@ TEST_CASE("flash is left alone when a slot can't be read or is from newer firmwa
   CHECK(rig.flash.records == records);
 }
 
+TEST_CASE("a chunk where this firmware wouldn't write it is ignored") {
+  RecorderRig rig;
+  rig.begin();
+  rig.run(31 * HOUR);
+  const Values before = rig.samples();
+  REQUIRE(rig.trace().interval == 120);
+  size_t last = rig.flash.records.rbegin()->first;
+  TraceChunk chunk = chunk_of(1);
+  SUBCASE("a finer interval after a coarser one") {
+    chunk.interval = 60;
+    chunk.offset = 0;
+    rig.flash.records[last + 1] = encoded(chunk);
+  }
+  SUBCASE("a firing chunk in a cooling slot") {
+    chunk.interval = 120;
+    chunk.offset = 0;
+    rig.flash.records[250] = encoded(chunk);
+  }
+  SUBCASE("a cooling chunk in a firing slot") {
+    chunk = chunk_of(1, 6);
+    chunk.section = TraceSection::COOLING;
+    chunk.interval = 120;
+    chunk.offset = 0;
+    chunk.cooling_offset = 5;
+    rig.flash.records[last + 1] = encoded(chunk);
+    // as an ended firing, or cooling chunks are ignored anyway
+    rig.power_cut(0, ended(1, NOW, 0));
+    CHECK_FALSE(rig.trace().cooling_started_after);
+    CHECK(rig.cooling().empty());
+  }
+  rig.power_cut(0, interrupted(1, NOW));
+  const Values after = rig.samples();
+  REQUIRE(after.size() >= 900);
+  CHECK(after == Values(before.begin(), before.begin() + after.size()));
+}
+
 TEST_CASE("nothing is written before the slots have been read") {
   MemoryStorage storage;
   FiringRecorder recorder(storage);
-  recorder.begin(1, 0, 500, true);
+  recorder.begin(1, NOW, 0, 500, true);
   for (int64_t uptime = 0; uptime < HOUR; ++uptime)
     recorder.service(uptime, NOW, 500);
-  CHECK(recorder.trace(1).samples.size == 60);
+  CHECK(recorder.trace(1, NOW).samples.size == 60);
   CHECK(storage.writes == 0);
 }
 
@@ -378,14 +420,14 @@ TEST_CASE("start, resume, stop and fault don't touch the trace's flash") {
   // the tick after writes what was left
   REQUIRE(c.summary);
   const uint32_t id = c.summary->snapshot.id;
-  CHECK(c.recorder->trace(id).cooling_started_after == 1260u);
+  CHECK(c.trace(id).cooling_started_after == 1260u);
   for (int t = 0; t < 600; ++t)
     c.tick(model);
-  CHECK(c.recorder->trace(id).cooling.size == 5);
+  CHECK(c.trace(id).cooling.size == 5);
   // and a reboot serves the same firing, its cooling carried on
   c.power_cut(60, model);
-  CHECK(c.recorder->trace(id).cooling_started_after == 1260u);
-  CHECK(c.recorder->trace(id).samples.size == 21);
+  CHECK(c.trace(id).cooling_started_after == 1260u);
+  CHECK(c.trace(id).samples.size == 22);
 }
 
 TEST_CASE("the trace is only discarded once the firing is") {
@@ -396,22 +438,22 @@ TEST_CASE("the trace is only discarded once the firing is") {
     c.tick(model);
   c.power_cut(60, model);
   const uint32_t id = c.interrupted_id();
-  REQUIRE(c.recorder->trace(id).samples.size == 15);
+  REQUIRE(c.trace(id).samples.size == 15);
   // the end can't be written, nor the progress erased
   c.storage.fail_write_key = FIRING_END_KEY;
   c.storage.fail_erase_key = FIRING_PROGRESS_KEY;
   CHECK_FALSE(c.cancel());
   CHECK(c.interrupted_id() == id);
-  CHECK(c.recorder->trace(id).samples.size == 15);
+  CHECK(c.trace(id).samples.size == 15);
   // so it can still be resumed with its trace
   c.storage.fail_write_key = c.storage.fail_erase_key = SIZE_MAX;
   SUBCASE("then resumed") {
     REQUIRE(c.resume(id) == nullptr);
-    CHECK(c.recorder->trace(id).samples.size == 21);
+    CHECK(c.trace(id).samples.size == 21);
   }
   SUBCASE("then discarded") {
     CHECK(c.cancel());
-    CHECK(c.recorder->trace(id).samples.size == 0);
+    CHECK(c.trace(id).samples.size == 0);
   }
 }
 
@@ -423,11 +465,11 @@ TEST_CASE("a firing whose record couldn't be saved is traced in RAM only") {
   const uint32_t id = c.firing_id;
   for (int t = 0; t < HOUR; ++t)
     c.tick(model);
-  CHECK(c.recorder->trace(id).samples.size == 60);
+  CHECK(c.trace(id).samples.size == 60);
   CHECK(c.trace_storage.writes == 0);
   c.cancel();
   for (int t = 0; t < HOUR; ++t)
     c.tick(model);
-  CHECK(c.recorder->trace(id).cooling.size == 30);
+  CHECK(c.trace(id).cooling.size == 30);
   CHECK(c.trace_storage.writes == 0);
 }

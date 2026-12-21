@@ -81,7 +81,7 @@ struct Controller {
     peak = kiln.current_temperature;
     resumes = 0;
     firing_id = store->begin({0, clock(), kiln.runner.start_temperature(), name, kiln.runner.steps()});
-    recorder->begin(firing_id, uptime, kiln.current_temperature, store->recorded(firing_id));
+    recorder->begin(firing_id, started_at, uptime, kiln.current_temperature, store->recorded(firing_id));
     if (store->recorded(firing_id))
       checkpoint();
     heat_delay = 3;  // two countdown ticks and the mode change
@@ -207,6 +207,9 @@ struct Controller {
     heat_delay = 3;
     return nullptr;
   }
+
+  // the first page of the trace of firing `id`, the last one started or loaded
+  FiringTrace trace(uint32_t id) const { return recorder->trace(id, started_at); }
 
   // /kiln/state's id: the firing's while running, else 0
   uint32_t state_id() const { return kiln.runner.running() ? firing_id : 0; }

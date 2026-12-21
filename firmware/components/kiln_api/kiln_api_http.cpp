@@ -266,7 +266,8 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
                                                   this->runner_.steps()});
     // Latched here: recorded() is false again once the firing ends.
     const bool recorded = this->firing_store_.recorded(this->firing_id_);
-    recorder_.begin(this->firing_id_, uptime_(), fresh_reading_(), recorded);
+    recorder_.begin(this->firing_id_, static_cast<uint32_t>(this->started_at_), uptime_(), fresh_reading_(),
+                    recorded);
     if (recorded)
       this->checkpoint_();
     else

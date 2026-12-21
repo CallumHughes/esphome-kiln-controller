@@ -9,6 +9,7 @@
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <esp_timer.h>
+#include <sdkconfig.h>
 #include <algorithm>
 #include <cmath>
 
@@ -228,9 +229,13 @@ KilnApi::FiringBody KilnApi::build_firing_body_(uint32_t since, Body &body, size
   // Refuse rather than leave other tasks short: a failed `new` anywhere
   // restarts the device, which would stop a firing.
   static constexpr size_t HEAP_TO_LEAVE = 32 * 1024;
-  auto build = [&](uint32_t id, const std::string &name, const std::vector<ScheduleStep> &steps, int64_t started_at,
+  static_assert(SOCKET_SEND_BUFFER <= CONFIG_LWIP_TCP_SND_BUF_DEFAULT,
+                "a /kiln/firing page no longer fits the socket's send buffer: lower SOCKET_SEND_BUFFER");
+  auto build = [&](uint32_t id, const std::string &name, const std::vector<ScheduleStep> &steps, uint32_t started_at,
                    int start_temperature) {
-    const FiringRecordView record{id, name, steps, started_at, start_temperature, recorder_.trace(id, since)};
+    FiringRecordView record{id,    name, steps, started_at, start_temperature,
+                            recorder_.trace(id, started_at, since)};
+    fit_firing_page(record);
     const size_t bound = firing_record_bound(record);
     if (heap_caps_get_free_size(MALLOC_CAP_8BIT) < bound + HEAP_TO_LEAVE)
       return FiringBody::OUT_OF_MEMORY;
@@ -242,7 +247,8 @@ KilnApi::FiringBody KilnApi::build_firing_body_(uint32_t since, Body &body, size
     return size ? FiringBody::OK : FiringBody::OUT_OF_MEMORY;
   };
   if (runner_.running())
-    return build(firing_id_, schedule_name, runner_.steps(), started_at_, runner_.start_temperature());
+    return build(firing_id_, schedule_name, runner_.steps(), static_cast<uint32_t>(started_at_),
+                 runner_.start_temperature());
   // read in place, as get_state() does
   return firing_store_.read_interrupted([&](const InterruptedFiring *firing) {
     if (!firing && !(summary_ && summary_->recent(now_(), uptime_seconds())))

@@ -727,6 +727,7 @@ struct FixtureTrace {
   FiringRecordView view() const {
     FiringTrace trace;
     trace.interval = doc["interval_s"].as<uint32_t>();
+    trace.more = doc["more"].as<bool>();
     trace.samples = {samples.data(), samples.size()};
     if (!doc["cooling"].isNull()) {
       trace.cooling_started_after = doc["cooling"]["started_after_s"].as<uint32_t>();
@@ -774,6 +775,112 @@ TEST_CASE("since leaves out what the firing fixtures' tails do") {
   }
 }
 
+TEST_CASE("a full page ends where the firing fixture's does") {
+  FixtureTrace fixture(CONTRACT_DIR / "fixtures" / "firing" / "more.json");
+  const std::string expected = to_json(fixture.doc.as<JsonVariantConst>());
+  REQUIRE(fixture.samples.size() == TRACE_PAGE_SAMPLES);
+  // the rest of that firing, and its cooling
+  for (int i = 0; i < 20; ++i)
+    fixture.samples.push_back(to_tenths(500));
+  fixture.cooling = {5000, 4900};
+  FiringRecordView view = fixture.view();
+  view.trace.more = false;
+  view.trace.limit(TRACE_PAGE_SAMPLES);
+  fit_firing_page(view);
+  CHECK(firing_body(view) == expected);
+}
+
+namespace {
+
+// a full record of the longest samples there are
+struct LongestTrace {
+  const std::vector<int16_t> samples = std::vector<int16_t>(TRACE_FIRING_SAMPLES, -32767);
+  const std::vector<int16_t> cooling = std::vector<int16_t>(TRACE_COOLING_SAMPLES, -32767);
+
+  FiringTrace page(size_t since) const {
+    FiringTrace trace;
+    trace.interval = 60u << 25;
+    trace.samples = {samples.data(), samples.size()};
+    trace.cooling_started_after = UINT32_MAX;
+    trace.cooling = {cooling.data(), cooling.size()};
+    trace.drop(since);
+    trace.limit(TRACE_PAGE_SAMPLES);
+    return trace;
+  }
+};
+
+// Read every page as a client would, checking `more` and each body's size.
+// Returns the samples in the first page.
+size_t read_pages(const std::string &name, const std::vector<ScheduleStep> &steps, size_t max_body) {
+  const LongestTrace longest;
+  const size_t total = longest.samples.size() + longest.cooling.size();
+  size_t since = 0, first = 0;
+  bool more = true;
+  while (more) {
+    FiringRecordView record{UINT32_MAX, name, steps, UINT32_MAX, 1400, longest.page(since)};
+    fit_firing_page(record);
+    const size_t samples = record.trace.samples.size + record.trace.cooling.size;
+    REQUIRE(samples > 0);
+    REQUIRE(samples <= TRACE_PAGE_SAMPLES);
+    REQUIRE(firing_record_bound(record) <= max_body);
+    const std::string body = firing_body(record);
+    if (!since) {
+      first = samples;
+      JsonDocument sent = parse(body, "page");
+      CHECK(schema_errors("FiringRecord", sent.as<JsonVariantConst>()).empty());
+      CHECK(sent["samples"][0].as<double>() == doctest::Approx(-3276.7));
+    }
+    since += samples;
+    more = record.trace.more;
+    REQUIRE(more == (since < total));
+    REQUIRE((body.substr(body.size() - 12) == "\"more\":true}") == more);
+  }
+  CHECK(since == total);
+  // and past the end there's nothing, and no more
+  FiringRecordView end{1, name, steps, 0, 20, longest.page(total)};
+  fit_firing_page(end);
+  CHECK(end.trace.samples.size + end.trace.cooling.size == 0);
+  CHECK_FALSE(end.trace.more);
+  return first;
+}
+
+}  // namespace
+
+TEST_CASE("a page fits the budget, and every page leads to the next") {
+  const ScheduleStep longest_step = {MAX_RAMP, MAX_TARGET, MAX_HOLD};
+  SUBCASE("a library schedule gets a full page") {
+    const std::vector<ScheduleStep> steps(LIBRARY_STEPS, longest_step);
+    CHECK(read_pages(std::string(64, 'n'), steps, FIRING_BODY_BUDGET) == TRACE_PAGE_SAMPLES);
+    // even with every character of the name escaped
+    CHECK(read_pages(std::string(64, '\x01'), steps, FIRING_BODY_BUDGET) == TRACE_PAGE_SAMPLES);
+  }
+  SUBCASE("a long name leaves room for fewer") {
+    // the most a request body under 4096 bytes can carry with one step
+    const size_t first = read_pages(std::string(4050, 'n'), {longest_step}, FIRING_BODY_BUDGET);
+    CHECK(first > 100);
+    CHECK(first < TRACE_PAGE_SAMPLES);
+  }
+  SUBCASE("many steps leave room for fewer") {
+    // 4095 / 18 of the longest, or 4095 / 8 of the shortest
+    CHECK(read_pages("", std::vector<ScheduleStep>(226, longest_step), FIRING_BODY_BUDGET) > 100);
+    CHECK(read_pages("", std::vector<ScheduleStep>(508, {1, 1, 0}), FIRING_BODY_BUDGET) > 100);
+  }
+  SUBCASE("a schedule past the budget alone still gets one sample a page") {
+    const std::string name(4050, '\n');
+    CHECK(read_pages(name, {longest_step}, 280 + 2 * 4050 + 100) == 1);
+  }
+}
+
+TEST_CASE("negative samples keep their sign") {
+  const std::string name = "cold";
+  const std::vector<ScheduleStep> steps = {{100, 600, 0}};
+  const std::vector<int16_t> samples = {-1, -10, -105, 0, 5, NO_READING};
+  FiringTrace trace;
+  trace.samples = {samples.data(), samples.size()};
+  CHECK(firing_body({1, name, steps, 0, -10, trace}).find("\"samples\":[-0.1,-1,-10.5,0,0.5,null]") !=
+        std::string::npos);
+}
+
 TEST_CASE("the firing record's bound holds at every value's longest") {
   const std::string name(4096, '\x01');
   const std::vector<ScheduleStep> steps(600, {MAX_RAMP, MAX_TARGET, MAX_HOLD});
@@ -807,7 +914,7 @@ TEST_CASE("a firing's name is escaped in its record") {
   const std::string name = std::string("a\"b\\c\n\x1f/") + '\0' + "caf\xc3\xa9";
   const std::vector<ScheduleStep> steps = {{100, 600, 0}};
   const std::string body = firing_body({1, name, steps, 0, 20, {}});
-  CHECK(body.find("a\\\"b\\\\c\\u000a\\u001f/\\u0000caf\xc3\xa9") != std::string::npos);
+  CHECK(body.find("a\\\"b\\\\c\\n\\u001f/\\u0000caf\xc3\xa9") != std::string::npos);
   CHECK(parse(body, "escaped name")["schedule"]["name"].as<std::string>() == name);
 }
 
@@ -820,7 +927,7 @@ TEST_CASE("the record of a whole firing matches the FiringRecord schema") {
     const auto &snapshot = c.summary ? c.summary->snapshot : FiringSnapshot{c.firing_id, c.started_at, 20, c.name,
                                                                              c.kiln.runner.steps()};
     JsonDocument sent = parse(firing_body({snapshot.id, snapshot.name, snapshot.steps, snapshot.started_at,
-                                           snapshot.start_temperature, c.recorder->trace(snapshot.id)}),
+                                           snapshot.start_temperature, c.trace(snapshot.id)}),
                               when);
     std::vector<std::string> errors = schema_errors("FiringRecord", sent.as<JsonVariantConst>());
     CHECK_MESSAGE(errors.empty(), "FiringRecord.json:" << join(errors));
@@ -838,7 +945,7 @@ TEST_CASE("the record of a whole firing matches the FiringRecord schema") {
   for (int t = 0; t < 4 * 3600; t++)
     c.tick(model);
   check("cooled");
-  CHECK(c.recorder->trace(c.summary->snapshot.id).cooling.size > 10);
+  CHECK(c.trace(c.summary->snapshot.id).cooling.size > 10);
 }
 
 TEST_CASE("since is read as decimal digits only") {

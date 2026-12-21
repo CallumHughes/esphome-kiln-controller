@@ -92,7 +92,7 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   float fresh_reading_() const;
 
   // The firing GET /kiln/firing serves, less its first `since` samples, as
-  // JSON in one malloc()ed block. OUT_OF_MEMORY leaves `body` null.
+  // a page of JSON in one malloc()ed block. OUT_OF_MEMORY leaves `body` null.
   enum class FiringBody { OK, NONE, OUT_OF_MEMORY };
   struct Free {
     void operator()(void *block) const { std::free(block); }
