@@ -11,8 +11,8 @@ using record::number;
 // A CRC-valid record with any other format byte was written by newer
 // firmware: load() then leaves flash alone.
 constexpr uint8_t FORMAT = 1;
-// format, id, snapshot, section, interval, offset, cooling offset
-constexpr size_t HEADER_BYTES = 20;
+// format, id, snapshot, resumes, section, interval, offset, cooling offset
+constexpr size_t HEADER_BYTES = 21;
 constexpr size_t CRC_BYTES = 4;
 constexpr size_t MAX_CHUNK_BYTES = HEADER_BYTES + 2 * TRACE_FIRING_CHUNK + CRC_BYTES;
 // the cooling offset of a chunk written before the firing ended. Not 0: a
@@ -44,6 +44,7 @@ void encode_trace_chunk(const TraceChunk &chunk, RecordBytes &bytes) {
   bytes.push_back(FORMAT);
   append(bytes, chunk.id, 4);
   append(bytes, chunk.snapshot, 4);
+  bytes.push_back(chunk.resumes);
   bytes.push_back(static_cast<uint8_t>(chunk.section));
   append(bytes, chunk.interval, 4);
   append(bytes, chunk.offset, 2);
@@ -54,16 +55,17 @@ void encode_trace_chunk(const TraceChunk &chunk, RecordBytes &bytes) {
 }
 
 bool decode_trace_chunk(const RecordBytes &bytes, TraceChunk &chunk) {
-  if (bytes.size() < HEADER_BYTES + 2 + CRC_BYTES || bytes.size() > MAX_CHUNK_BYTES || bytes.size() % 2 ||
-      !record::framed(bytes) || bytes[0] != FORMAT || bytes[9] > uint8_t(TraceSection::COOLING))
+  if (bytes.size() < HEADER_BYTES + 2 + CRC_BYTES || bytes.size() > MAX_CHUNK_BYTES || (bytes.size() - HEADER_BYTES) % 2 ||
+      !record::framed(bytes) || bytes[0] != FORMAT || bytes[10] > uint8_t(TraceSection::COOLING))
     return false;
   TraceChunk decoded;
   decoded.id = number(bytes, 1, 4);
   decoded.snapshot = number(bytes, 5, 4);
-  decoded.section = static_cast<TraceSection>(bytes[9]);
-  decoded.interval = number(bytes, 10, 4);
-  decoded.offset = static_cast<uint16_t>(number(bytes, 14, 2));
-  const uint32_t ended = number(bytes, 16, 4);
+  decoded.resumes = bytes[9];
+  decoded.section = static_cast<TraceSection>(bytes[10]);
+  decoded.interval = number(bytes, 11, 4);
+  decoded.offset = static_cast<uint16_t>(number(bytes, 15, 2));
+  const uint32_t ended = number(bytes, 17, 4);
   if (ended != NOT_ENDED)
     decoded.cooling_offset = ended;
   decoded.count = static_cast<uint8_t>((bytes.size() - HEADER_BYTES - CRC_BYTES) / 2);
@@ -129,7 +131,8 @@ FiringRecorder::FiringRecorder(RecordStorage &storage, Warn warn)
 }
 
 void FiringRecorder::reset_(const TracedFiring &firing, Phase phase, bool persist) {
-  firing_id_ = firing;
+  traced_ = firing;
+  resumes_ = 0;
   phase_ = phase;
   firing_.clear();
   cooling_.clear();
@@ -166,25 +169,35 @@ bool FiringRecorder::load(const std::optional<StoredFiring> &firing) {
       continue;
     }
     TraceChunk chunk;
-    if (firing && decode_trace_chunk(bytes_, chunk) && chunk.id == firing->id && chunk.snapshot == firing->snapshot &&
-        (ended || chunk.section == TraceSection::FIRING))
-      load_chunk_(slot, chunk);
+    if (!firing || !decode_trace_chunk(bytes_, chunk) || chunk.id != firing->id || chunk.snapshot != firing->snapshot)
+      continue;
+    // A firing whose end couldn't be saved can be resumed and end again. Only
+    // the run that really ended it knows when that was, and what came after.
+    // Firing samples are good whichever run took them.
+    const bool last_run = ended && chunk.resumes == firing->resumes;
+    if (chunk.section == TraceSection::COOLING && !last_run)
+      continue;
+    if (!last_run)
+      chunk.cooling_offset.reset();
+    load_chunk_(slot, chunk);
   }
   storage_ready_ = !failed;
   if (!firing)
     return storage_ready_;
 
-  persist_ = storage_ready_;
+  // without the count, nothing written now could be trusted later either
+  persist_ = storage_ready_ && (!ended || firing->resumes);
   sweep_ = persist_ ? TRACE_SLOTS : 0;
+  resumes_ = firing->resumes.value_or(0);
   firing_.written = firing_.size;
   cooling_.written = cooling_.size;
-  if (!ended) {
-    cooling_offset_.reset();
+  if (!ended)
     return storage_ready_;
-  }
   const uint32_t ended_at = *firing->ended_at;
+  // The clock may have been set back, but the firing can't have ended before
+  // its last sample.
   if (!cooling_offset_ && firing->started_at && ended_at >= firing->started_at)
-    cooling_offset_ = ended_at - firing->started_at;
+    cooling_offset_ = std::max<uint32_t>(ended_at - firing->started_at, firing_.last_sample_at());
   if (!cooling_offset_)
     return storage_ready_;
   // As many samples as end() left, whatever was lost off the end, so the
@@ -206,16 +219,9 @@ void FiringRecorder::load_chunk_(size_t slot, const TraceChunk &chunk) {
   // not where this firmware writes it, so it can't be trusted either
   if (slot < section.first_slot || slot >= section.first_slot + section.slots || chunk.interval < section.interval)
     return;
-  // A firing whose end couldn't be saved is offered again after a reset, and
-  // resumed. Cooling left from that end can still be in flash. The firing's
-  // real end is the latest, so the largest offset in any chunk is right and
-  // cooling with a smaller one is stale. nullopt is less than any offset.
-  if (chunk.section == TraceSection::COOLING && chunk.cooling_offset < cooling_offset_)
-    return;
-  if (chunk.cooling_offset > cooling_offset_) {
+  // one run ends once, so every chunk that has this agrees
+  if (chunk.cooling_offset)
     cooling_offset_ = chunk.cooling_offset;
-    cooling_.clear();
-  }
   while (section.interval < chunk.interval)
     section.thin();
   while (section.size < chunk.offset)
@@ -231,13 +237,24 @@ void FiringRecorder::begin(const TracedFiring &firing, int64_t uptime, float rea
   push_(firing_, to_tenths(reading));
 }
 
-void FiringRecorder::resume(int64_t uptime, uint32_t now, uint32_t started_at, uint32_t saved_at) {
-  if (phase_ != Phase::INTERRUPTED)
+void FiringRecorder::offer(const TracedFiring &firing) {
+  if (phase_ == Phase::INTERRUPTED && traced_ == firing)
     return;
+  // its chunks, if any, are left alone until it's resumed
+  reset_(firing, Phase::INTERRUPTED, false);
+}
+
+void FiringRecorder::resume(const ResumedFiring &firing, int64_t uptime, uint32_t now) {
+  offer(firing);
+  if (!persist_ && storage_ready_) {
+    persist_ = true;
+    sweep_ = TRACE_SLOTS;
+  }
+  resumes_ = firing.resumes;
   // signed: the clock may have been set back
   const int64_t last = firing_.last_sample_at();
   const int64_t elapsed =
-      std::max(last, started_at ? int64_t(now) - started_at : last + int64_t(now) - saved_at);
+      std::max(last, firing.started_at ? int64_t(now) - firing.started_at : last + int64_t(now) - firing.saved_at);
   pad_gap_(firing_, elapsed);
   section_start_ = uptime - elapsed;
   phase_ = Phase::FIRING;
@@ -256,8 +273,8 @@ void FiringRecorder::end(int64_t uptime, float reading) {
   push_(cooling_, to_tenths(reading));
 }
 
-void FiringRecorder::discard() {
-  if (phase_ == Phase::INTERRUPTED)
+void FiringRecorder::discard(const TracedFiring &firing) {
+  if (phase_ == Phase::INTERRUPTED && traced_ == firing)
     reset_({}, Phase::EMPTY, false);
 }
 
@@ -272,9 +289,9 @@ bool FiringRecorder::service(int64_t uptime, uint32_t now, float reading) {
   return use_flash_();
 }
 
-FiringTrace FiringRecorder::trace(uint32_t id, uint32_t started_at, size_t since) const {
+FiringTrace FiringRecorder::trace(const TracedFiring &firing, size_t since) const {
   FiringTrace trace;
-  if (!id || id != firing_id_.id || started_at != firing_id_.started_at)
+  if (!firing.id || !(firing == traced_))
     return trace;
   trace.interval = firing_.interval;
   trace.samples = {firing_.samples, firing_.size};
@@ -365,8 +382,9 @@ bool FiringRecorder::write_chunk_(Section &section, bool done) {
       continue;
     }
     TraceChunk chunk;
-    chunk.id = firing_id_.id;
-    chunk.snapshot = firing_id_.snapshot;
+    chunk.id = traced_.id;
+    chunk.snapshot = traced_.snapshot;
+    chunk.resumes = resumes_;
     chunk.section = section.name;
     chunk.interval = section.interval;
     chunk.offset = static_cast<uint16_t>(offset);

@@ -100,7 +100,8 @@ constexpr size_t FIRING_BODY_BUDGET = SOCKET_SEND_BUFFER - RESPONSE_HEADER_ALLOW
 
 // Drop samples off the end of the page until firing_record_bound() is within
 // FIRING_BODY_BUDGET, setting `more`. False when the schedule leaves no room
-// for even one of them: the page must then be refused, not sent.
+// for TRACE_PAGE_MIN_SAMPLES, however many remain: the page must then be
+// refused, not sent. So a whole record takes at most 2,520 / 60 = 42 pages.
 bool fit_firing_page(FiringRecordView &record);
 
 // The most bytes write_firing_record() can write, so the body can be

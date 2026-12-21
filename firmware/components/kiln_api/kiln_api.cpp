@@ -74,11 +74,9 @@ void KilnApi::setup() {
   // The heater is already off, so a slow read here only delays booting.
   std::optional<StoredFiring> stored;
   if (auto firing = this->firing_store_.interrupted()) {
-    const auto &snapshot = firing->snapshot;
-    stored = StoredFiring{{snapshot.id, snapshot.started_at, snapshot.checksum}, std::nullopt};
+    stored = StoredFiring{traced(firing->snapshot), std::nullopt, std::nullopt};
   } else if (summary_) {
-    const auto &snapshot = summary_->snapshot;
-    stored = StoredFiring{{snapshot.id, snapshot.started_at, snapshot.checksum}, summary_->end.ended_at};
+    stored = StoredFiring{traced(summary_->snapshot), summary_->end.ended_at, summary_->resumes};
   }
 #ifdef KILN_API_MEASURE_STATE
   const int64_t load_started = esp_timer_get_time();
@@ -107,6 +105,7 @@ void KilnApi::set_kiln_mode(climate::ClimateMode mode) {
 
 void KilnApi::reset_progress() {
   this->firing_id_ = 0;
+  this->firing_checksum_ = 0;
   this->resumes_ = 0;
   this->runner_.reset();
   this->schedule_name = "";
@@ -123,7 +122,7 @@ FiringEnd KilnApi::finish_progress_(FiringOutcome outcome) {
     end.peak_temperature = firing_peak(end.peak_temperature, current);
     summary_ = FiringSummary{
         {end.id, static_cast<uint32_t>(started_at_), runner_.start_temperature(), std::move(schedule_name),
-         runner_.take_steps()},
+         runner_.take_steps(), firing_checksum_},
         end, uptime_seconds()};
   }
   reset_progress();
@@ -146,6 +145,12 @@ void KilnApi::fault_shutdown(const char *reason) {
     this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
   }
   this->end_firing_(ended);
+}
+
+std::optional<TracedFiring> KilnApi::interrupted_trace_() const {
+  return firing_store_.read_interrupted([](const InterruptedFiring *firing) {
+    return firing ? std::optional<TracedFiring>(traced(firing->snapshot)) : std::nullopt;
+  });
 }
 
 int64_t KilnApi::uptime_() { return esp_timer_get_time() / 1000000; }
@@ -233,10 +238,10 @@ KilnApi::FiringBody KilnApi::build_firing_body_(uint32_t since, Body &body, size
   static constexpr size_t HEAP_TO_LEAVE = 32 * 1024;
   static_assert(SOCKET_SEND_BUFFER <= CONFIG_LWIP_TCP_SND_BUF_DEFAULT,
                 "a /kiln/firing page no longer fits the socket's send buffer: lower SOCKET_SEND_BUFFER");
-  auto build = [&](uint32_t id, const std::string &name, const std::vector<ScheduleStep> &steps, uint32_t started_at,
+  auto build = [&](const TracedFiring &firing, const std::string &name, const std::vector<ScheduleStep> &steps,
                    int start_temperature) {
-    FiringRecordView record{id,    name, steps, started_at, start_temperature,
-                            recorder_.trace(id, started_at, since)};
+    FiringRecordView record{firing.id,         name, steps, firing.started_at, start_temperature,
+                            recorder_.trace(firing, since)};
     if (!fit_firing_page(record))
       return FiringBody::TOO_BIG;
     const size_t bound = firing_record_bound(record);
@@ -250,14 +255,14 @@ KilnApi::FiringBody KilnApi::build_firing_body_(uint32_t since, Body &body, size
     return size ? FiringBody::OK : FiringBody::OUT_OF_MEMORY;
   };
   if (runner_.running())
-    return build(firing_id_, schedule_name, runner_.steps(), static_cast<uint32_t>(started_at_),
+    return build({firing_id_, static_cast<uint32_t>(started_at_), firing_checksum_}, schedule_name, runner_.steps(),
                  runner_.start_temperature());
   // read in place, as get_state() does
   return firing_store_.read_interrupted([&](const InterruptedFiring *firing) {
     if (!firing && !(summary_ && summary_->recent(now_(), uptime_seconds())))
       return FiringBody::NONE;
     const FiringSnapshot &snapshot = firing ? firing->snapshot : summary_->snapshot;
-    return build(snapshot.id, snapshot.name, snapshot.steps, snapshot.started_at, snapshot.start_temperature);
+    return build(traced(snapshot), snapshot.name, snapshot.steps, snapshot.start_temperature);
   });
 }
 

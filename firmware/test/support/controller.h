@@ -41,6 +41,7 @@ struct Controller {
   uint32_t firing_id = 0;
   uint8_t resumes = 0;
   uint32_t started_at = 0;
+  uint32_t checksum = 0;
   uint32_t uptime = 0;
   std::optional<FiringSummary> summary;
   float peak = 0;
@@ -50,8 +51,8 @@ struct Controller {
 
   uint32_t clock() const { return clock_synced ? now : 0; }
 
-  // KilnApi::setup(): heater off, the store read back
-  void boot() {
+  // KilnApi::setup(): heater off, the store read back unless its flash fails
+  void boot(bool readable = true) {
     heating = false;
     heat_delay = 0;
     kiln = Kiln{ScheduleRunner{}, kiln.current_temperature};
@@ -60,13 +61,12 @@ struct Controller {
     resumes = 0;
     store = std::make_unique<FiringStore>(storage);
     uptime = 0;
-    REQUIRE(store->load(&summary));
+    REQUIRE(store->load(&summary) == readable);
     std::optional<StoredFiring> stored;
     if (auto firing = store->interrupted())
-      stored = StoredFiring{{firing->snapshot.id, firing->snapshot.started_at, firing->snapshot.checksum}, std::nullopt};
+      stored = StoredFiring{traced(firing->snapshot), std::nullopt, std::nullopt};
     else if (summary)
-      stored = StoredFiring{{summary->snapshot.id, summary->snapshot.started_at, summary->snapshot.checksum},
-                            summary->end.ended_at};
+      stored = StoredFiring{traced(summary->snapshot), summary->end.ended_at, summary->resumes};
     recorder = std::make_unique<FiringRecorder>(trace_storage);
     recorder->load(stored);
   }
@@ -82,7 +82,8 @@ struct Controller {
     peak = kiln.current_temperature;
     resumes = 0;
     firing_id = store->begin({0, clock(), kiln.runner.start_temperature(), name, kiln.runner.steps()});
-    recorder->begin({firing_id, started_at, store->snapshot_checksum()}, uptime, kiln.current_temperature,
+    checksum = store->snapshot_checksum();
+    recorder->begin({firing_id, started_at, checksum}, uptime, kiln.current_temperature,
                     store->recorded(firing_id));
     if (store->recorded(firing_id))
       checkpoint();
@@ -113,8 +114,8 @@ struct Controller {
   void finish_progress(FiringOutcome outcome) {
     if (firing_id) {
       peak = firing_peak(peak, kiln.current_temperature);
-      summary = FiringSummary{{firing_id, started_at, kiln.runner.start_temperature(), name, kiln.runner.take_steps()},
-                              {firing_id, outcome, clock(), peak}, uptime};
+      summary = FiringSummary{{firing_id, started_at, kiln.runner.start_temperature(), name, kiln.runner.take_steps(), checksum},
+                              {firing_id, outcome, clock(), peak}, uptime, std::nullopt};
     }
     firing_id = 0;
     kiln.reset_progress();
@@ -169,9 +170,14 @@ struct Controller {
     finish_progress(FiringOutcome::CANCELLED);
     if (id)
       recorder->end(uptime, kiln.current_temperature);
+    const auto reviewed = store->interrupted();
     const bool stopped = store->cancel(id, clock(), peak);
-    if (stopped)
-      recorder->discard();
+    if (!stopped) {
+      if (const auto offered = store->interrupted())
+        recorder->offer(traced(offered->snapshot));
+    } else if (reviewed) {
+      recorder->discard(traced(reviewed->snapshot));
+    }
     return stopped;
   }
 
@@ -200,18 +206,27 @@ struct Controller {
     kiln.resume(firing->snapshot.steps, firing->snapshot.start_temperature, progress.step,
                 progress.phase == FiringPhase::HOLD ? progress.hold_remaining : -1);
     started_at = firing->snapshot.started_at;
+    checksum = firing->snapshot.checksum;
     name = firing->snapshot.name;
     firing_id = id;
     resumes = progress.resumes + 1;
     peak = firing_peak(progress.peak_temperature, kiln.current_temperature);
-    recorder->resume(uptime, clock(), firing->snapshot.started_at, progress.saved_at);
+    recorder->resume({traced(firing->snapshot), resumes, progress.saved_at}, uptime, clock());
     countdown = CHECKPOINT_INTERVAL;
     heat_delay = 3;
     return nullptr;
   }
 
   // the first page of the trace of firing `id`, the last one started or loaded
-  FiringTrace trace(uint32_t id) const { return recorder->trace(id, started_at); }
+  FiringTrace trace(uint32_t id) const { return recorder->trace({id, started_at, checksum}); }
+
+  // the first page of what GET /kiln/firing serves
+  FiringTrace served() const {
+    if (kiln.runner.running())
+      return trace(firing_id);
+    const auto firing = store->interrupted();
+    return recorder->trace(traced(firing ? firing->snapshot : summary.value().snapshot));
+  }
 
   // /kiln/state's id: the firing's while running, else 0
   uint32_t state_id() const { return kiln.runner.running() ? firing_id : 0; }

@@ -13,7 +13,7 @@ import { FiringRecorder } from "./firing-recorder";
 import type { RecoveryLimits } from "./firing-recovery";
 import { checkRecovery, DEFAULT_RECOVERY_LIMITS } from "./firing-recovery";
 import type { FiringOutcome, FiringSnapshot } from "./firing-store";
-import { FiringStore, firingPeak, snapshotKey } from "./firing-store";
+import { FiringStore, firingPeak, traced } from "./firing-store";
 import type { Step } from "./schedule-runner";
 import { Event, ScheduleRunner } from "./schedule-runner";
 import { ThermalModel } from "./thermal-model";
@@ -238,8 +238,12 @@ export class SimulatedKiln {
 		}
 		const { id, schedule, started_at, start_temperature } = firing;
 		const { interval, samples, cooling, more } = this.#recorder.trace(
-			id,
-			started_at,
+			traced({
+				id,
+				startedAt: started_at,
+				startTemperature: start_temperature,
+				...schedule,
+			}),
 			since
 		);
 		return {
@@ -369,11 +373,7 @@ export class SimulatedKiln {
 		};
 		this.#firingId = this.store.begin(snapshot);
 		this.#recorder.begin(
-			{
-				id: this.#firingId,
-				startedAt: this.startedAt,
-				snapshot: snapshotKey({ ...snapshot, id: this.#firingId }),
-			},
+			traced({ ...snapshot, id: this.#firingId }),
 			this.#clockOffset,
 			this.currentTemperature,
 			{ persist: this.store.recorded(this.#firingId) }
@@ -402,7 +402,7 @@ export class SimulatedKiln {
 				this.now(),
 				firing.progress?.peakTemperature ?? 0
 			);
-			this.#recorder.discard();
+			this.#recorder.discard(traced(firing.snapshot));
 		}
 	}
 
@@ -462,10 +462,13 @@ export class SimulatedKiln {
 		this.#resumes = progress.resumes + 1;
 		this.#peak = firingPeak(progress.peakTemperature, current);
 		this.#recorder.resume(
+			{
+				...traced(snapshot),
+				resumes: this.#resumes,
+				savedAt: progress.savedAt,
+			},
 			this.#clockOffset,
-			now,
-			snapshot.startedAt,
-			progress.savedAt
+			now
 		);
 		this.log(
 			"I",
@@ -515,17 +518,12 @@ export class SimulatedKiln {
 		this.#recorder = this.#newRecorder();
 		const { summary } = this.store;
 		if (interrupted) {
-			this.#recorder.load({
-				id: interrupted.id,
-				startedAt: interrupted.startedAt,
-				snapshot: snapshotKey(interrupted),
-			});
+			this.#recorder.load({ ...traced(interrupted), resumes: null });
 		} else if (summary && summary.end.outcome !== "discarded") {
 			this.#recorder.load({
-				id: summary.snapshot.id,
-				startedAt: summary.snapshot.startedAt,
-				snapshot: snapshotKey(summary.snapshot),
+				...traced(summary.snapshot),
 				endedAt: summary.end.endedAt,
+				resumes: summary.resumes,
 			});
 		}
 	}

@@ -238,7 +238,7 @@ size_t firing_record_bound(const FiringRecordView &record) {
 bool fit_firing_page(FiringRecordView &record) {
   const size_t samples = record.trace.samples.size + record.trace.cooling.size;
   const size_t rest = firing_record_bound(record) - LONGEST_SAMPLE * samples;
-  if (rest + (samples ? LONGEST_SAMPLE : 0) > FIRING_BODY_BUDGET)
+  if (rest + LONGEST_SAMPLE * TRACE_PAGE_MIN_SAMPLES > FIRING_BODY_BUDGET)
     return false;
   record.trace.limit((FIRING_BODY_BUDGET - rest) / LONGEST_SAMPLE);
   return true;

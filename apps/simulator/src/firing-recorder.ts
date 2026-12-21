@@ -30,7 +30,7 @@ const LAST_COOLING_SAMPLE_AT =
 // be given out again if the firing's records are lost.
 export interface TracedFiring {
 	id: number;
-	// what was fired (snapshotKey()), where the firmware has the CRC of the
+	// what was fired, from traced(), where the firmware has the CRC of the
 	// snapshot's record
 	snapshot: string;
 	// unix seconds, 0 when the clock wasn't synced
@@ -45,6 +45,8 @@ export interface TraceChunk {
 	interval: number;
 	// index of samples[0] in its section, at `interval`
 	offset: number;
+	// times the firing had been resumed: which run of it wrote this
+	resumes: number;
 	samples: number[];
 	section: SectionName;
 	// TracedFiring.snapshot
@@ -59,6 +61,17 @@ export interface StoredFiring extends TracedFiring {
 	// unix seconds, 0 if it ended without a synced clock. Leave out for an
 	// interrupted firing.
 	endedAt?: number;
+	// Times it had been resumed when it ended, null if no checkpoint of it
+	// survived. Only used once it has ended.
+	resumes: number | null;
+}
+
+// The firing resume() carries on.
+export interface ResumedFiring extends TracedFiring {
+	// including this one
+	resumes: number;
+	// its last checkpoint's time, in unix seconds
+	savedAt: number;
 }
 
 export interface FiringTrace {
@@ -93,6 +106,9 @@ type Phase =
 	| "finished";
 
 const NO_FIRING: TracedFiring = { id: 0, startedAt: 0, snapshot: "" };
+
+const sameFiring = (a: TracedFiring, b: TracedFiring) =>
+	a.id === b.id && a.startedAt === b.startedAt && a.snapshot === b.snapshot;
 
 const f32 = Math.fround;
 
@@ -134,6 +150,8 @@ export class FiringRecorder {
 	readonly #warn: (message: string) => void;
 
 	#traced: TracedFiring = NO_FIRING;
+	// times it has been resumed, written in its chunks
+	#resumes = 0;
 	#phase: Phase = "empty";
 	#firing = newSection("firing");
 	#cooling = newSection("cooling");
@@ -162,6 +180,7 @@ export class FiringRecorder {
 
 	#reset(firing: TracedFiring, phase: Phase, persist: boolean): void {
 		this.#traced = firing;
+		this.#resumes = 0;
 		this.#phase = phase;
 		this.#firing = newSection("firing");
 		this.#cooling = newSection("cooling");
@@ -174,29 +193,32 @@ export class FiringRecorder {
 	}
 
 	// At boot: rebuild the interrupted or last firing from its chunks.
-	load({ endedAt, ...traced }: StoredFiring): void {
+	load({ endedAt, resumes, ...traced }: StoredFiring): void {
 		const { id, startedAt, snapshot } = traced;
 		const ended = endedAt !== undefined;
-		this.#reset(traced, ended ? "finished" : "interrupted", true);
+		// without the count, nothing written now could be trusted later either
+		const persist = !ended || resumes !== null;
+		this.#reset(traced, ended ? "finished" : "interrupted", persist);
+		this.#resumes = resumes ?? 0;
 		for (let slot = 0; slot < SLOTS; slot += 1) {
 			const chunk = this.#flash.get(slot);
-			if (
-				chunk?.id === id &&
-				chunk.snapshot === snapshot &&
-				(ended || chunk.section === "firing")
-			) {
-				this.#loadChunk(slot, chunk);
+			if (chunk?.id === id && chunk.snapshot === snapshot) {
+				// A firing whose end couldn't be saved can be resumed and end again.
+				// Only the run that really ended it knows when that was, and what came
+				// after. Firing samples are good whichever run took them.
+				this.#loadChunk(slot, chunk, ended && chunk.resumes === resumes);
 			}
 		}
 		const firing = this.#firing;
 		firing.written = firing.samples.length;
 		this.#cooling.written = this.#cooling.samples.length;
 		if (!ended) {
-			this.#coolingOffset = null;
 			return;
 		}
+		// The clock may have been set back, but the firing can't have ended before
+		// its last sample.
 		if (this.#coolingOffset === null && startedAt && endedAt >= startedAt) {
-			this.#coolingOffset = endedAt - startedAt;
+			this.#coolingOffset = Math.max(endedAt - startedAt, lastSampleAt(firing));
 		}
 		if (this.#coolingOffset === null) {
 			return;
@@ -211,20 +233,14 @@ export class FiringRecorder {
 	}
 
 	// Slots are in the order written, so intervals only get coarser.
-	#loadChunk(slot: number, chunk: TraceChunk): void {
-		const section = this.#section(chunk.section);
-		// A firing whose end couldn't be saved is offered again after a reset, and
-		// resumed. Cooling left from that end can still be in flash. The firing's
-		// real end is the latest, so the largest offset in any chunk is right and
-		// cooling with a smaller one is stale.
-		const ended = this.#coolingOffset ?? -1;
-		const offset = chunk.coolingOffset ?? -1;
-		if (chunk.section === "cooling" && offset < ended) {
+	#loadChunk(slot: number, chunk: TraceChunk, lastRun: boolean): void {
+		if (chunk.section === "cooling" && !lastRun) {
 			return;
 		}
-		if (offset > ended) {
-			this.#coolingOffset = offset;
-			Object.assign(this.#cooling, newSection("cooling"));
+		const section = this.#section(chunk.section);
+		// one run ends once, so every chunk that has this agrees
+		if (lastRun) {
+			this.#coolingOffset = chunk.coolingOffset ?? this.#coolingOffset;
 		}
 		while (section.interval < chunk.interval) {
 			thin(section);
@@ -251,18 +267,19 @@ export class FiringRecorder {
 		this.#push("firing", toTenths(reading));
 	}
 
-	// The interrupted firing carries on. Every sample due while the power was
-	// off is null. `savedAt` is its last checkpoint's time; all but `uptime` are
-	// unix seconds.
+	// An interrupted firing carries on. Every sample due while the power was off
+	// is null. `now` is unix seconds. Unless it's the firing load() rebuilt, the
+	// trace held is forgotten and an empty one started for it.
 	resume(
+		{ resumes, savedAt, ...firing }: ResumedFiring,
 		uptime: number,
-		now: number,
-		startedAt: number,
-		savedAt: number
+		now: number
 	): void {
-		if (this.#phase !== "interrupted") {
-			return;
+		if (!(this.#phase === "interrupted" && sameFiring(this.#traced, firing))) {
+			this.#reset(firing, "interrupted", true);
 		}
+		this.#resumes = resumes;
+		const { startedAt } = firing;
 		const last = lastSampleAt(this.#firing);
 		const elapsed = Math.max(
 			last,
@@ -294,9 +311,9 @@ export class FiringRecorder {
 	}
 
 	// The interrupted firing was discarded. Its chunks stay until the next
-	// firing sweeps them.
-	discard(): void {
-		if (this.#phase === "interrupted") {
+	// firing sweeps them. Does nothing if another firing's trace is held.
+	discard(firing: TracedFiring): void {
+		if (this.#phase === "interrupted" && sameFiring(this.#traced, firing)) {
 			this.#reset(NO_FIRING, "empty", false);
 		}
 	}
@@ -322,12 +339,8 @@ export class FiringRecorder {
 
 	// A page of what GET /kiln/firing serves of a firing, less the first `since`
 	// samples. Empty for a firing it doesn't hold.
-	trace(id: number, startedAt: number, since = 0): FiringTrace {
-		if (
-			id === 0 ||
-			id !== this.#traced.id ||
-			startedAt !== this.#traced.startedAt
-		) {
+	trace(firing: TracedFiring, since = 0): FiringTrace {
+		if (firing.id === 0 || !sameFiring(this.#traced, firing)) {
 			return {
 				interval: FIRING_RECORD_LIMITS.firing.interval,
 				samples: [],
@@ -470,6 +483,7 @@ export class FiringRecorder {
 			this.#flash.set(firstSlot + section.nextSlot, {
 				id: this.#traced.id,
 				snapshot: this.#traced.snapshot,
+				resumes: this.#resumes,
 				section: name,
 				interval: section.interval,
 				offset,

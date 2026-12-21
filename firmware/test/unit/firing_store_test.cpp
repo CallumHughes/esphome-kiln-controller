@@ -254,6 +254,67 @@ TEST_CASE("either surviving progress copy enforces the resume limit") {
   CHECK_FALSE(controller.heating);
 }
 
+TEST_CASE("the resume count can still be read once a firing has ended") {
+  MemoryStorage storage;
+  FiringStore store(storage);
+  boot(store);
+  const auto id = store.begin(bisque());
+  REQUIRE(store.checkpoint(progress_of(id)));
+  std::optional<uint8_t> expected = 0;
+  SUBCASE("never resumed") {}
+  SUBCASE("resumed") {
+    REQUIRE(store.checkpoint(progress_of(id)));
+    boot(store);
+    REQUIRE(store.resume(id, 1797630100, 980));
+    expected = 1;
+    SUBCASE("both copies") {}
+    SUBCASE("only the first copy") { storage.records.at(FIRING_PROGRESS_KEY + 1).back() ^= 1; }
+    SUBCASE("only the second copy") { storage.records.at(FIRING_PROGRESS_KEY).back() ^= 1; }
+    SUBCASE("neither copy") {
+      storage.records.at(FIRING_PROGRESS_KEY).back() ^= 1;
+      storage.records.at(FIRING_PROGRESS_KEY + 1).back() ^= 1;
+      expected = std::nullopt;
+    }
+  }
+  REQUIRE(store.end(id, FiringOutcome::CANCELLED, 1797630200, 980));
+  std::optional<FiringSummary> summary;
+  FiringStore rebooted(storage);
+  REQUIRE(rebooted.load(&summary));
+  REQUIRE(summary);
+  CHECK(summary->resumes == expected);
+}
+
+TEST_CASE("the resume count is never read from another firing's checkpoint") {
+  MemoryStorage storage;
+  FiringStore store(storage);
+  boot(store);
+  REQUIRE(store.checkpoint(progress_of(store.begin(bisque()))));
+  // the next one stops before it has a checkpoint
+  REQUIRE(store.end(store.begin(bisque()), FiringOutcome::CANCELLED, 1797630200, 980));
+  std::optional<FiringSummary> summary;
+  FiringStore rebooted(storage);
+  REQUIRE(rebooted.load(&summary));
+  REQUIRE(summary);
+  CHECK_FALSE(summary->resumes);
+}
+
+TEST_CASE("every firing gets its snapshot's checksum, saved or not") {
+  MemoryStorage storage;
+  FiringStore store(storage);
+  SUBCASE("saved") { boot(store); }
+  SUBCASE("not saved") {
+    boot(store);
+    storage.fault = MemoryStorage::Fault::FULL;
+  }
+  SUBCASE("records not read") {}
+  auto snapshot = bisque();
+  store.begin(snapshot);
+  snapshot.id = store.begin(snapshot);
+  FiringSnapshot decoded;
+  REQUIRE(decode_snapshot(encode_snapshot(snapshot), decoded));
+  CHECK(store.snapshot_checksum() == decoded.checksum);
+}
+
 TEST_CASE("resume requires a verified checkpoint before heating") {
   test::Controller controller;
   REQUIRE(controller.start({{3600, 800, 10}}));

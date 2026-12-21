@@ -163,12 +163,17 @@ void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
     this->pending_mode_change_ = true;
     if (ended.id)
       recorder_.end(uptime_(), fresh_reading_());
+    const auto reviewed = this->interrupted_trace_();
     // Stop even if flash fails, but acknowledge only a durable stop.
     const bool stopped = this->firing_store_.cancel(ended.id, ended.ended_at, ended.peak_temperature);
-    // An interrupted firing is only gone once that's saved. Does nothing if
-    // there wasn't one.
-    if (stopped)
-      recorder_.discard();
+    // An interrupted firing is only gone once that's saved. Until then it's
+    // still offered, and cancel() may only now have found it.
+    if (!stopped) {
+      if (const auto offered = this->interrupted_trace_())
+        recorder_.offer(*offered);
+    } else if (reviewed) {
+      recorder_.discard(*reviewed);
+    }
     lock.unlock();
     if (!stopped) {
       ESP_LOGE(TAG, "Couldn't persist firing stop. Retry cancel");
@@ -266,8 +271,8 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
                                                   this->runner_.steps()});
     // Latched here: recorded() is false again once the firing ends.
     const bool recorded = this->firing_store_.recorded(this->firing_id_);
-    recorder_.begin({this->firing_id_, static_cast<uint32_t>(this->started_at_),
-                     this->firing_store_.snapshot_checksum()},
+    this->firing_checksum_ = this->firing_store_.snapshot_checksum();
+    recorder_.begin({this->firing_id_, static_cast<uint32_t>(this->started_at_), this->firing_checksum_},
                     uptime_(), fresh_reading_(), recorded);
     if (recorded)
       this->checkpoint_();
@@ -344,9 +349,10 @@ void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
   this->schedule_name = firing->snapshot.name;
   this->started_at_ = firing->snapshot.started_at;
   this->firing_id_ = id;
+  this->firing_checksum_ = firing->snapshot.checksum;
   this->resumes_ = progress.resumes + 1;
   this->peak_temperature_ = firing_peak(progress.peak_temperature, current);
-  recorder_.resume(uptime_(), now, firing->snapshot.started_at, progress.saved_at);
+  recorder_.resume({traced(firing->snapshot), this->resumes_, progress.saved_at}, uptime_(), now);
   ESP_LOGI(TAG, "Resuming schedule %s at step %d, heating kiln", this->schedule_name.c_str(), progress.step);
   this->checkpoint_countdown_ = CHECKPOINT_INTERVAL;
   this->pending_mode_ = climate::CLIMATE_MODE_HEAT;

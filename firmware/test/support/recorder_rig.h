@@ -71,8 +71,9 @@ struct RecorderRig {
   int64_t uptime = 1000;
   uint32_t now = NOW;
   uint32_t started_at = 0;
-  // what the firing's record holds
+  // what the firing's record holds, and the resume count in its checkpoints
   uint32_t snapshot = 1;
+  std::optional<uint8_t> resumes = 0;
   bool synced = true;
   // the reading at `uptime`
   std::function<float(int64_t)> read = [](int64_t) { return 500.0f; };
@@ -86,6 +87,7 @@ struct RecorderRig {
     if (stored) {
       started_at = stored->started_at;
       stored->snapshot = snapshot;
+      stored->resumes = resumes;
     }
     loaded = recorder->load(stored);
   }
@@ -94,9 +96,16 @@ struct RecorderRig {
   float reading() const { return read(uptime); }
   void begin(uint32_t id = 1, bool persist = true) {
     started_at = synced ? now : 0;
+    resumes = 0;
     recorder->begin({id, started_at, snapshot}, uptime, reading(), persist);
   }
   void end() { recorder->end(uptime, reading()); }
+  void resume(uint32_t start, uint32_t saved_at, std::optional<uint32_t> at = std::nullopt) {
+    started_at = start;
+    resumes = resumes.value_or(0) + 1;
+    recorder->resume({{1, start, snapshot}, *resumes, saved_at}, uptime, at.value_or(now));
+  }
+  void discard() { recorder->discard({1, started_at, snapshot}); }
   void run(int seconds) {
     for (int i = 0; i < seconds; ++i) {
       recorder->service(uptime, synced ? now : 0, reading());
@@ -126,11 +135,11 @@ struct RecorderRig {
 
   // every page, joined as a client would
   WholeTrace trace(uint32_t id = 1) const {
-    FiringTrace page = recorder->trace(id, started_at);
+    FiringTrace page = recorder->trace({id, started_at, snapshot});
     WholeTrace whole{page.interval, values(page.samples), page.cooling_started_after, page.cooling_interval,
                      values(page.cooling)};
     while (page.more) {
-      page = recorder->trace(id, started_at, whole.samples.size() + whole.cooling.size());
+      page = recorder->trace({id, started_at, snapshot}, whole.samples.size() + whole.cooling.size());
       REQUIRE(page.samples.size + page.cooling.size > 0);
       whole.samples = join({whole.samples, values(page.samples)});
       whole.cooling = join({whole.cooling, values(page.cooling)});
@@ -152,10 +161,10 @@ struct RecorderRig {
 };
 
 inline StoredFiring interrupted(uint32_t id, uint32_t started_at) {
-  return {{id, started_at, 0}, std::nullopt};
+  return {{id, started_at, 0}, std::nullopt, std::nullopt};
 }
 inline StoredFiring ended(uint32_t id, uint32_t started_at, uint32_t ended_at) {
-  return {{id, started_at, 0}, ended_at};
+  return {{id, started_at, 0}, ended_at, std::nullopt};
 }
 
 }  // namespace test

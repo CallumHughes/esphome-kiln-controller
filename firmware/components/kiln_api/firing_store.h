@@ -26,8 +26,9 @@ struct FiringSnapshot {
   int start_temperature = 0;
   std::string name;
   std::vector<ScheduleStep> steps;
-  // The CRC its record ends with, set by decode_snapshot(). It isn't a field
-  // of the record, and isn't compared.
+  // The CRC its record ends with, set by decode_snapshot(), or by KilnApi from
+  // FiringStore::snapshot_checksum(). It isn't a field of the record, and isn't
+  // compared.
   uint32_t checksum = 0;
   bool operator==(const FiringSnapshot &other) const;
 };
@@ -75,6 +76,11 @@ struct FiringSummary {
   FiringEnd end;
   // Available only on the boot that saw the firing stop.
   std::optional<uint32_t> stopped_uptime;
+  // Times it had been resumed when it ended, from its last checkpoint. Read
+  // by load() only; nullopt if no checkpoint of it survived. It tells one
+  // run of a firing from the next: resume() saves the new count in both
+  // copies before any heat, and check_recovery() refuses before it can wrap.
+  std::optional<uint8_t> resumes;
 
   bool recent(uint32_t now, uint32_t uptime) const {
     constexpr uint32_t DAY = 24 * 60 * 60;
@@ -133,8 +139,8 @@ class FiringStore {
   // within a boot, and across boots only while the store works: a disabled
   // store numbers from 1 again on each boot.
   uint32_t begin(FiringSnapshot snapshot);
-  // The CRC of the snapshot last saved by begin(), which tells apart firings
-  // given the same id. Only meaningful while recorded().
+  // The CRC of the snapshot last given to begin(), saved or not. It tells apart
+  // firings given the same id.
   uint32_t snapshot_checksum() const;
   // Whether firing `id` has its snapshot saved: begun or resumed, and not ended.
   bool recorded(uint32_t id) const;

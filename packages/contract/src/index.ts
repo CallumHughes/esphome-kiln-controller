@@ -242,8 +242,11 @@ const recordedSamples = z
 // and then `cooling.samples`, and the reply leaves out that many: past the end
 // both are empty. The reply doesn't repeat `since`.
 //
-// A reply holds at most FIRING_RECORD_LIMITS.page samples. While `more` is
-// true, ask again with `since` plus the number of samples received. An
+// A reply holds at most FIRING_RECORD_LIMITS.page samples, and at least 60
+// while `more` is true, so a whole record (2,520 samples) takes at most 42
+// replies. If a long schedule leaves no room for 60, the device answers 500.
+// While `more` is true, ask again with `since` plus the number of samples
+// received. An
 // `interval_s` other than the client's copy, or the previous page's, means the
 // samples were thinned: start again from 0.
 export const FiringRecord = z

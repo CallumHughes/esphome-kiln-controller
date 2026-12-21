@@ -95,7 +95,7 @@ TEST_CASE("since") {
     rig.run(241);
     auto check = [&](size_t since, const Values &firing, const Values &cooling) {
       CAPTURE(since);
-      const FiringTrace trace = rig.recorder->trace(1, NOW, since);
+      const FiringTrace trace = rig.recorder->trace({1, NOW, rig.snapshot}, since);
       CHECK(values(trace.samples) == firing);
       CHECK(values(trace.cooling) == cooling);
       CHECK(trace.cooling_started_after == 150u);
@@ -112,18 +112,18 @@ TEST_CASE("since") {
   SUBCASE("serves nothing for a firing it doesn't hold") {
     rig.begin(2);
     for (uint32_t id : {1, 0})
-      check_empty(rig.recorder->trace(id, NOW));
+      check_empty(rig.recorder->trace({id, NOW, rig.snapshot}));
   }
 
   SUBCASE("serves nothing for the same id with a different start") {
     rig.begin();
-    CHECK(values(rig.recorder->trace(1, NOW).samples) == Values{500});
-    check_empty(rig.recorder->trace(1, NOW + 1));
-    check_empty(rig.recorder->trace(1, 0));
+    CHECK(values(rig.recorder->trace({1, NOW, rig.snapshot}).samples) == Values{500});
+    check_empty(rig.recorder->trace({1, NOW + 1, rig.snapshot}));
+    check_empty(rig.recorder->trace({1, 0, rig.snapshot}));
     rig.run(20 * MINUTE);
     rig.power_cut(60, interrupted(1, NOW));
-    CHECK(rig.recorder->trace(1, NOW).samples.size == 15);
-    check_empty(rig.recorder->trace(1, NOW + 1));
+    CHECK(rig.recorder->trace({1, NOW, rig.snapshot}).samples.size == 15);
+    check_empty(rig.recorder->trace({1, NOW + 1, rig.snapshot}));
   }
 }
 
@@ -133,7 +133,7 @@ TEST_CASE("paging") {
   auto minutes = [](int64_t uptime) { return 100 + float(uptime - 1000) / 60; };
   auto check = [&](size_t since, const Values &firing, const Values &cooling, bool more) {
     CAPTURE(since);
-    const FiringTrace page = rig.recorder->trace(1, NOW, since);
+    const FiringTrace page = rig.recorder->trace({1, NOW, rig.snapshot}, since);
     CHECK(values(page.samples) == firing);
     CHECK(values(page.cooling) == cooling);
     CHECK(page.more == more);
@@ -164,7 +164,7 @@ TEST_CASE("paging") {
     rig.end();
     // the firing fills the page exactly, and the cooling's first remains
     check(0, count(PAGE, 500, 0), {}, true);
-    CHECK(rig.recorder->trace(1, NOW).cooling_started_after == uint32_t((PAGE - 1) * MINUTE + 1));
+    CHECK(rig.recorder->trace({1, NOW, rig.snapshot}).cooling_started_after == uint32_t((PAGE - 1) * MINUTE + 1));
     check(PAGE, {}, {500}, false);
   }
 
@@ -391,7 +391,7 @@ TEST_CASE("a new start") {
     const uint32_t started = rig.started_at;
     rig.power_cut(MINUTE, interrupted(1, started));
     CHECK(rig.samples().empty());
-    rig.recorder->resume(rig.uptime, rig.now, started, rig.now);
+    rig.resume(started, rig.now);
     rig.run(20 * MINUTE);
     rig.end();
     const uint32_t ended_at = rig.now;
@@ -413,9 +413,9 @@ TEST_CASE("flash") {
     const size_t before = rig.operations();
     rig.end();
     rig.power_cut(60, interrupted(1, NOW));
-    rig.recorder->resume(rig.uptime, rig.now, NOW, rig.now - 60);
+    rig.resume(NOW, rig.now - 60);
     rig.power_cut(60, interrupted(1, NOW));
-    rig.recorder->discard();
+    rig.discard();
     rig.begin(2);
     CHECK(rig.operations() == before);
   }
@@ -479,7 +479,7 @@ TEST_CASE("a power cut while firing") {
     rig.power_cut(299, interrupted(1, NOW));
     rig.run(30);
     // 25 min 30 s after the start
-    rig.recorder->resume(rig.uptime, rig.now, NOW, NOW + 20 * MINUTE);
+    rig.resume(NOW, NOW + 20 * MINUTE);
     CHECK(rig.samples() == join({count(15, 500, 0), nulls(11)}));
     rig.run(30);
     CHECK(rig.samples().size() == 26);
@@ -501,7 +501,7 @@ TEST_CASE("a power cut while firing") {
     rig.run(20 * MINUTE);
     const uint32_t saved_at = rig.now;
     rig.power_cut(300, interrupted(1, 0));
-    rig.recorder->resume(rig.uptime, rig.now, 0, saved_at);
+    rig.resume(0, saved_at);
     rig.run(1);
     // the last written sample is at 14 min, so this one is at 19 min
     CHECK(rig.samples() == join({count(15, 500, 0), nulls(4), {500}}));
@@ -512,7 +512,7 @@ TEST_CASE("a power cut while firing") {
     rig.run(20 * MINUTE);
     rig.power_cut(0, interrupted(1, NOW));
     uint32_t now = NOW + 60, saved_at = NOW + 30;
-    rig.recorder->resume(rig.uptime, now, NOW, saved_at);
+    rig.resume(NOW, saved_at, now);
     rig.run(MINUTE);
     CHECK(rig.samples().size() == 15);
     rig.run(1);
@@ -538,7 +538,7 @@ TEST_CASE("a power cut while firing") {
     rig.run(20 * MINUTE);
     rig.power_cut(5 * MINUTE + 30, interrupted(1, NOW));
     // chunks now start at sample 26, so the last before thinning is short
-    rig.recorder->resume(rig.uptime, rig.now, NOW, rig.now);
+    rig.resume(NOW, rig.now);
     rig.run(1799 * MINUTE + 31 - (25 * MINUTE + 30));
     const Values before = rig.samples();
     REQUIRE(before.size() == 1800);
@@ -551,7 +551,7 @@ TEST_CASE("a power cut while firing") {
     rig.run(1799 * MINUTE + 1);
     rig.power_cut(10 * MINUTE, interrupted(1, NOW));
     CHECK(rig.samples().size() == 1800);
-    rig.recorder->resume(rig.uptime, rig.now, NOW, rig.now);
+    rig.resume(NOW, rig.now);
     CHECK(rig.trace().interval == 120);
     CHECK(rig.samples() == join({count(900, 500, 0), nulls(5)}));
   }
@@ -568,7 +568,7 @@ TEST_CASE("a power cut while firing") {
     rig.begin();
     rig.run(20 * MINUTE);
     rig.power_cut(60, interrupted(1, NOW));
-    rig.recorder->discard();
+    rig.discard();
     rig.run(HOUR);
     CHECK(rig.samples().empty());
     CHECK_FALSE(rig.trace().cooling_started_after);
@@ -730,7 +730,7 @@ TEST_CASE("cooling left from an earlier end of the same firing") {
   // resumes at 30 min 30 s, ends and cools for `cooling` seconds
   uint32_t ended_at = 0;
   auto end_again = [&](int cooling) {
-    rig.recorder->resume(rig.uptime, rig.now, NOW, rig.now);
+    rig.resume(NOW, rig.now);
     rig.run(9 * MINUTE + 30);
     rig.read = [](int64_t) { return 700.0f; };
     rig.end();
@@ -803,6 +803,186 @@ TEST_CASE("cooling left from an earlier end of the same firing") {
     rig.power_cut(0, ended(1, NOW, ended_at));
     CHECK(rig.trace().cooling_started_after == uint32_t(40 * MINUTE));
     CHECK(rig.samples().size() == 41);
+  }
+}
+
+// A stop that couldn't be saved leaves its time in flash. After a reset the
+// firing is offered again, resumed, and ends again.
+TEST_CASE("a second end of the same firing") {
+  RecorderRig rig;
+  // fires for `first` seconds, stops and cools for a little, then resumes
+  auto stop_then_resume = [&](int first, uint32_t resume_at, bool synced = true) {
+    rig.synced = synced;
+    rig.begin();
+    rig.run(first);
+    rig.end();
+    rig.run(20);
+    const uint32_t started_at = rig.started_at;
+    rig.power_cut(0, interrupted(1, started_at));
+    // this can also set the clock back
+    rig.now = NOW + resume_at;
+    rig.synced = true;
+    rig.resume(started_at, NOW + first);
+  };
+  auto reboot = [&](uint32_t ended_at) { rig.power_cut(0, ended(1, rig.started_at, ended_at)); };
+
+  SUBCASE("is timed by the clock if none of its chunks were written") {
+    stop_then_resume(600, 701);
+    rig.run(9);
+    rig.end();
+    CHECK(rig.trace().cooling_started_after == 710u);
+    CHECK(rig.samples().size() == 12);
+    reboot(rig.now);
+    CHECK(rig.trace().cooling_started_after == 710u);
+    CHECK(rig.cooling().empty());
+    CHECK(rig.samples().size() == 12);
+  }
+
+  SUBCASE("keeps the samples from before the first") {
+    stop_then_resume(1200, 1300);
+    rig.run(7861 - 1300);
+    rig.end();
+    Values before = rig.samples();
+    CHECK(before.size() == 132);
+    reboot(rig.now);
+    CHECK(rig.trace().cooling_started_after == 7861u);
+    Values after = rig.samples();
+    REQUIRE(after.size() == 132);
+    // 1200 is only in the first stop's part chunk
+    before.resize(21);
+    after.resize(21);
+    CHECK(after == before);
+    CHECK(after[20] == 500);
+  }
+
+  SUBCASE("can be earlier than the first if the clock was set back") {
+    stop_then_resume(659, 551);
+    rig.read = [](int64_t) { return 560.0f; };
+    rig.run(9);
+    rig.end();
+    const uint32_t ended_at = rig.now;
+    CHECK(rig.trace().cooling_started_after == 609u);
+    rig.run(2);
+    reboot(ended_at);
+    CHECK(rig.trace().cooling_started_after == 609u);
+    CHECK(rig.cooling() == Values{560});
+    CHECK(rig.samples().size() == 11);
+  }
+
+  SUBCASE("is never before the last sample") {
+    stop_then_resume(659, 551);
+    rig.run(9);
+    rig.end();
+    // none of its chunks were written, and the clock says 560 s
+    reboot(rig.now);
+    CHECK(rig.trace().cooling_started_after == 600u);
+    CHECK(rig.cooling().empty());
+    CHECK(rig.samples().size() == 11);
+  }
+
+  SUBCASE("has no cooling if nothing says when it was") {
+    stop_then_resume(600, 701, false);
+    rig.run(9);
+    rig.end();
+    reboot(rig.now);
+    CHECK_FALSE(rig.trace().cooling_started_after);
+    CHECK(rig.samples() == count(11, 500, 0));
+  }
+
+  SUBCASE("keeps its cooling through more than one reset") {
+    // untimed, so only a chunk knows when it ended
+    stop_then_resume(600, 701, false);
+    rig.run(9);
+    rig.end();
+    const uint32_t ended_at = rig.now;
+    rig.run(13 * MINUTE);
+    reboot(ended_at);
+    rig.run(12 * MINUTE);
+    reboot(ended_at);
+    CHECK(rig.trace().cooling_started_after == 710u);
+    CHECK(rig.cooling() == count(13, 500, 0));
+  }
+
+  SUBCASE("believes no chunk when the resume count is lost") {
+    for (bool synced : {true, false}) {
+      CAPTURE(synced);
+      rig.flash = {};
+      stop_then_resume(600, 701, synced);
+      rig.run(9);
+      rig.end();
+      const uint32_t ended_at = rig.now;
+      rig.run(20 * MINUTE);
+      rig.resumes.reset();
+      reboot(ended_at);
+      CHECK(rig.trace().cooling_started_after == (synced ? std::optional<uint32_t>(710) : std::nullopt));
+      CHECK(rig.cooling().empty());
+      Values samples = rig.samples();
+      samples.resize(11);
+      CHECK(samples == count(11, 500, 0));
+      // what's recorded now stays in RAM
+      const size_t before = rig.operations();
+      rig.run(HOUR);
+      CHECK(rig.operations() == before);
+      rig.now = NOW;
+      rig.boot(std::nullopt);
+    }
+  }
+}
+
+// Two firings started without a clock, the second in RAM only because the
+// records couldn't be read. The first is then found and offered.
+TEST_CASE("another firing with the same id") {
+  RecorderRig rig;
+  const TracedFiring first = {1, 0, 1};
+  auto second_firing = [&] {
+    rig.synced = false;
+    rig.snapshot = 2;
+    rig.read = [](int64_t) { return 300.0f; };
+    rig.begin(1, false);
+    rig.run(70);
+    rig.end();
+    rig.run(20);
+  };
+
+  SUBCASE("isn't served as this one") {
+    second_firing();
+    CHECK(rig.samples() == Values{300, 300});
+    check_empty(rig.recorder->trace(first));
+  }
+
+  SUBCASE("gives way to an empty trace when this one is resumed") {
+    second_firing();
+    rig.snapshot = 1;
+    rig.synced = true;
+    rig.read = [](int64_t) { return 280.0f; };
+    rig.resume(0, rig.now - 90);
+    // 90 s since its last checkpoint
+    CHECK(rig.samples() == nulls(2));
+    CHECK_FALSE(rig.trace().cooling_started_after);
+    rig.run(20 * MINUTE);
+    Values before = rig.samples();
+    CHECK(before == join({nulls(2), count(20, 280, 0)}));
+    // it's saved too
+    rig.power_cut(0, interrupted(1, 0));
+    before.resize(17);
+    CHECK(rig.samples() == before);
+  }
+
+  SUBCASE("gives way even if it was awaiting review itself") {
+    rig.begin();
+    rig.run(20 * MINUTE);
+    rig.power_cut(0, interrupted(1, NOW));
+    rig.snapshot = 2;
+    rig.resume(NOW, rig.now);
+    CHECK(rig.samples() == nulls(20));
+  }
+
+  SUBCASE("isn't forgotten when this one is discarded") {
+    rig.begin();
+    rig.run(20 * MINUTE);
+    rig.power_cut(0, interrupted(1, NOW));
+    rig.recorder->discard({1, NOW, 2});
+    CHECK(rig.samples().size() == 15);
   }
 }
 

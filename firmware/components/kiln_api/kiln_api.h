@@ -93,7 +93,7 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
 
   // The firing GET /kiln/firing serves, less its first `since` samples, as
   // a page of JSON in one malloc()ed block. `body` is null unless OK.
-  // TOO_BIG: not even one sample fits beside the schedule.
+  // TOO_BIG: the schedule leaves too little room (see fit_firing_page()).
   enum class FiringBody { OK, NONE, TOO_BIG, OUT_OF_MEMORY };
   struct Free {
     void operator()(void *block) const { std::free(block); }
@@ -117,6 +117,8 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
 
   // route a request to the matching /kiln endpoint handler
   void dispatch_request_(AsyncWebServerRequest *request);
+  // the interrupted firing's trace, if there is one awaiting review
+  std::optional<TracedFiring> interrupted_trace_() const;
   // unix seconds, or 0 while the clock isn't synced
   uint32_t now_();
   // save the running firing's progress (see "Firing recovery" in README.md)
@@ -149,6 +151,8 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   // the running firing's id from firing_store_, 0 when idle. Set even when
   // the firing couldn't be recorded (see FiringStore::recorded()).
   uint32_t firing_id_ = 0;
+  // the running firing's FiringSnapshot::checksum
+  uint32_t firing_checksum_ = 0;
   // times the running firing has been resumed
   uint8_t resumes_ = 0;
   // highest reading while firing

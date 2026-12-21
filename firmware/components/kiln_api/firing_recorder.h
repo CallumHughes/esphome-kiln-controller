@@ -5,7 +5,7 @@
 // can build it. apps/simulator/src/firing-recorder.ts is the same without the
 // byte format: keep the two in step. See "Firing trace" in firmware/README.md.
 //
-// It only watches: nothing here may affect the control loop. begin(),
+// It only watches: nothing here may affect the control loop. begin(), offer(),
 // resume(), end() and discard() change RAM only, in fixed buffers. All flash
 // work after boot is in service(), at most one write or erase per call.
 
@@ -17,6 +17,7 @@
 #include <optional>
 #include <utility>
 
+#include "firing_store.h"
 #include "record_codec.h"
 
 namespace esphome::kiln_api {
@@ -26,8 +27,10 @@ constexpr size_t TRACE_FIRING_SAMPLES = 1800;
 constexpr uint32_t TRACE_FIRING_INTERVAL = 60;  // doubles each time it fills
 constexpr size_t TRACE_COOLING_SAMPLES = 720;   // 24 h
 constexpr uint32_t TRACE_COOLING_INTERVAL = 120;
-// most samples in one page, firing and cooling together
+// most samples in one page, firing and cooling together, and the least in one
+// with more to come
 constexpr size_t TRACE_PAGE_SAMPLES = 480;
+constexpr size_t TRACE_PAGE_MIN_SAMPLES = 60;
 
 // Storage keys: 240 for the firing (about 5 days), then 121 for the cooling:
 // 24 h in sixes, after a first chunk of one sample.
@@ -52,12 +55,20 @@ struct TracedFiring {
   // the CRC of the firing's snapshot record (FiringSnapshot::checksum)
   uint32_t snapshot = 0;
 };
+inline bool operator==(const TracedFiring &a, const TracedFiring &b) {
+  return a.id == b.id && a.started_at == b.started_at && a.snapshot == b.snapshot;
+}
+inline TracedFiring traced(const FiringSnapshot &snapshot) {
+  return {snapshot.id, snapshot.started_at, snapshot.checksum};
+}
 
 // A run of samples, written to flash once and never changed.
 struct TraceChunk {
   uint32_t id = 0;
   // TracedFiring::snapshot
   uint32_t snapshot = 0;
+  // times the firing had been resumed: which run of it wrote this
+  uint8_t resumes = 0;
   TraceSection section = TraceSection::FIRING;
   uint32_t interval = TRACE_FIRING_INTERVAL;
   // index of samples[0] in its section, at `interval`
@@ -77,6 +88,16 @@ struct StoredFiring : TracedFiring {
   // unix seconds, 0 if it ended without a synced clock. nullopt for an
   // interrupted firing.
   std::optional<uint32_t> ended_at;
+  // FiringSummary::resumes. Only used once it has ended.
+  std::optional<uint8_t> resumes;
+};
+
+// The firing resume() carries on.
+struct ResumedFiring : TracedFiring {
+  // including this one
+  uint8_t resumes = 0;
+  // its last checkpoint's time, in unix seconds
+  uint32_t saved_at = 0;
 };
 
 // Samples in the recorder's own buffers.
@@ -128,17 +149,20 @@ class FiringRecorder {
   // A firing starts. `persist` is whether its record was saved: an unsaved
   // firing's id can be used again after a reset, so its trace stays in RAM.
   void begin(const TracedFiring &firing, int64_t uptime, float reading, bool persist);
-  // The interrupted firing carries on. Every sample due while the power was
-  // off is null. `saved_at` is its last checkpoint's time; all but `uptime`
-  // are unix seconds.
-  void resume(int64_t uptime, uint32_t now, uint32_t started_at, uint32_t saved_at);
+  // `firing` awaits review, which the store can find out after boot if its
+  // records couldn't be read then. Unless it's the one load() rebuilt, forget
+  // the trace held and start an empty one for it.
+  void offer(const TracedFiring &firing);
+  // An interrupted firing carries on, offered or not. Every sample due while
+  // the power was off is null. `now` is unix seconds.
+  void resume(const ResumedFiring &firing, int64_t uptime, uint32_t now);
   // The firing completed, was cancelled or hit a fault: record the cooling.
   // The firing is left with floor(elapsed / interval) + 1 samples: one due
   // right now takes this reading, and any missed before it are null.
   void end(int64_t uptime, float reading);
   // The interrupted firing was discarded. Its chunks stay until the next
-  // firing sweeps them.
-  void discard();
+  // firing sweeps them. Does nothing if another firing's trace is held.
+  void discard(const TracedFiring &firing);
 
   // Once a second, after the control work. `now` is unix seconds, 0 while the
   // clock isn't synced. Returns whether it wrote or erased a record.
@@ -146,7 +170,7 @@ class FiringRecorder {
 
   // A page of a firing's trace, less the first `since` samples. Empty for a
   // firing it doesn't hold.
-  FiringTrace trace(uint32_t id, uint32_t started_at, size_t since = 0) const;
+  FiringTrace trace(const TracedFiring &firing, size_t since = 0) const;
 
  protected:
   struct Section {
@@ -204,7 +228,9 @@ class FiringRecorder {
   Section firing_;
   Section cooling_;
 
-  TracedFiring firing_id_;
+  TracedFiring traced_;
+  // times it has been resumed, written in its chunks
+  uint8_t resumes_ = 0;
   Phase phase_ = Phase::EMPTY;
   std::optional<uint32_t> cooling_offset_;
   // uptime at which the section being sampled began. Negative when that was

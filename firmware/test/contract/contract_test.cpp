@@ -814,7 +814,7 @@ struct LongestTrace {
 size_t read_pages(const std::string &name, const std::vector<ScheduleStep> &steps) {
   const LongestTrace longest;
   const size_t total = longest.samples.size() + longest.cooling.size();
-  size_t since = 0, first = 0;
+  size_t since = 0, first = 0, pages = 0;
   bool more = true;
   while (more) {
     FiringRecordView record{UINT32_MAX, name, steps, UINT32_MAX, 1400, longest.page(since)};
@@ -838,8 +838,11 @@ size_t read_pages(const std::string &name, const std::vector<ScheduleStep> &step
     more = record.trace.more;
     REQUIRE(more == (since < total));
     REQUIRE((body.substr(body.size() - 12) == "\"more\":true}") == more);
+    REQUIRE((!more || samples >= TRACE_PAGE_MIN_SAMPLES));
+    ++pages;
   }
   CHECK(since == total);
+  CHECK(pages <= 42);
   // and past the end there's nothing, and no more
   FiringRecordView end{1, name, steps, 0, 20, longest.page(total)};
   CHECK(fit_firing_page(end));
@@ -872,11 +875,13 @@ TEST_CASE("a page fits the budget, and every page leads to the next") {
     CHECK(read_pages("", std::vector<ScheduleStep>(226, longest_step)) > 100);
     CHECK(read_pages("", std::vector<ScheduleStep>(508, {1, 1, 0})) > 100);
   }
-  SUBCASE("a schedule that leaves no room for a sample is refused") {
+  SUBCASE("a schedule that leaves room for under 60 samples is refused") {
     // line breaks sent raw, which the parser accepts, double when escaped
     CHECK(read_pages(std::string(4050, '\n'), {longest_step}) == 0);
     CHECK(read_pages(std::string(1000, '\x01'), {longest_step}) == 0);
-    // the longest name that fits still gets a sample, one more doesn't
+    // 33 a page, from a request of 3,860 bytes: each step is sent as 1e3,1e3,1e4
+    CHECK(read_pages("", std::vector<ScheduleStep>(274, {1000, 1000, 10000})) == 0);
+    // the longest name that fits gets 60 samples a page, one more is refused
     const LongestTrace longest;
     const std::vector<ScheduleStep> steps = {longest_step};
     std::string name(4000, 'n');
@@ -888,10 +893,14 @@ TEST_CASE("a page fits the budget, and every page leads to the next") {
       last = record.trace.samples.size;
       name += 'n';
     }
-    CHECK(last == 1);
+    CHECK(last == TRACE_PAGE_MIN_SAMPLES);
     CHECK(read_pages(name, steps) == 0);
+    // even with nothing left to send, so a client finds out at once
+    FiringRecordView none{UINT32_MAX, name, steps, UINT32_MAX, 1400, {}};
+    CHECK_FALSE(fit_firing_page(none));
     name.pop_back();
-    CHECK(read_pages(name, steps) == 1);
+    CHECK(read_pages(name, steps) == TRACE_PAGE_MIN_SAMPLES);
+    CHECK(fit_firing_page(none));
   }
 }
 
