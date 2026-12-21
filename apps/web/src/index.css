@@ -76,6 +76,8 @@
 	--chart-5: oklch(0.269 0 0);
 	/* Measured kiln temperature, set apart from the monochrome plan. */
 	--chart-measured: oklch(0.646 0.222 41.116);
+	/* The same once the firing has ended and the kiln cools. */
+	--chart-cooling: oklch(0.546 0.245 262.881);
 	--radius: 0.625rem;
 	--sidebar: oklch(0.985 0 0);
 	--sidebar-foreground: oklch(0.145 0 0);
@@ -117,6 +119,7 @@
 		--chart-4: oklch(0.371 0 0);
 		--chart-5: oklch(0.269 0 0);
 		--chart-measured: oklch(0.705 0.213 47.604);
+		--chart-cooling: oklch(0.707 0.165 254.624);
 		--sidebar: oklch(0.205 0 0);
 		--sidebar-foreground: oklch(0.985 0 0);
 		--sidebar-primary: oklch(0.488 0.243 264.376);

@@ -90,6 +90,11 @@ logged firing records its firmware commit, so this is still owed:
     and any "took a long time" warnings.
   - Record the `Trace: loaded in` time printed when a log client connects,
     after a boot with a stored trace.
+  - While the kiln cools, note the time Status estimates it will reach the
+    opening threshold at a few temperatures (for example 900, 600, 300 and
+    100 °C), and when each was noted. Compare them with when the kiln actually
+    gets there. The estimate assumes the room is at the firing's start
+    temperature, 25 °C at most, so record the room temperature too.
 
 Add an item whenever a merged change needs a firing. Remove it once a log
 covers it, and list that log below.

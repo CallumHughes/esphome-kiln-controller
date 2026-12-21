@@ -19,6 +19,7 @@ import heating from "../../../packages/contract/fixtures/state/heating-ramp.json
 import cooling from "../../../packages/contract/fixtures/state/last-cooling.json" with {
 	type: "json",
 };
+import { coolingAt90 } from "./cooling-kiln";
 import { expect, test as it, test } from "./fixtures";
 import { resetKiln } from "./reset-kiln";
 
@@ -327,6 +328,9 @@ test("labels overnight firings with local dates and times", async ({
 	);
 });
 
+const ADVISORY = "Advisory opening threshold · 50 °C";
+const COOL_ESTIMATE = /^Estimated to reach 50 °C ·/u;
+
 test("shows the last firing while cooling and updates at the threshold", async ({
 	page,
 	polls,
@@ -355,6 +359,10 @@ test("shows the last firing while cooling and updates at the threshold", async (
 	await expect(
 		page.getByText("Heater off. Keep the kiln closed.")
 	).toBeVisible();
+	// The record has no cooling samples, so there's no estimate.
+	const advisory = page.getByText(ADVISORY, { exact: true });
+	await expect(advisory).toBeVisible();
+	await expect(page.getByText(COOL_ESTIMATE)).toHaveCount(0);
 	await expect(page.getByRole("heading", { name: "Bisque" })).toBeVisible();
 	reading = {
 		...cooling,
@@ -365,28 +373,32 @@ test("shows the last firing while cooling and updates at the threshold", async (
 	await expect(
 		page.getByRole("heading", { name: "Ready to open" })
 	).toBeVisible();
+	await expect(advisory).toBeVisible();
 });
 
 const CLEARS = "Leaving or reloading this page clears the measured line.";
-const LAST_COOLING_SAMPLE = /^Measured · .* · 83\.2 °C$/u;
+const COOLING_RATE = /^Cooling (?:at|rate)/u;
+const LAST_COOLING_SAMPLE = /^Cooling · .* · 83\.2 °C$/u;
 
 const measured = (page: Page) => page.getByText("Measured", { exact: true });
 
 /**
- * The points in each unbroken stretch of each measured line, as drawn. Read
+ * The points in each unbroken stretch of each line of this colour, as drawn. Read
  * from the SVG because the line has no text or role: the legend and the slider
  * would say the same without it.
  */
-const measuredStretches = (page: Page) =>
-	page.getByRole("slider", { name: "Schedule endpoints" }).evaluate((chart) =>
-		[...chart.querySelectorAll('path[stroke="var(--color-measured)"]')].map(
-			(path) =>
+const stretches = (page: Page, line: "cooling" | "measured") =>
+	page.getByRole("slider", { name: "Schedule endpoints" }).evaluate(
+		(chart, color) =>
+			[...chart.querySelectorAll(`path[stroke="${color}"]`)].map((path) =>
 				(path.getAttribute("d") ?? "")
 					.split("M")
 					.slice(1)
 					.map((stretch) => stretch.split("L").length)
-		)
+			),
+		`var(--color-${line})`
 	);
+const measuredStretches = (page: Page) => stretches(page, "measured");
 
 test.describe("the kiln's recorded firing", () => {
 	// 310 s in, so the clock is just past the record's last sample.
@@ -525,8 +537,37 @@ test.describe("the kiln's recorded firing", () => {
 		const chart = page.getByRole("slider", { name: "Schedule endpoints" });
 		await chart.press("End");
 		await expect(chart).toHaveAttribute("aria-valuetext", LAST_COOLING_SAMPLE);
-		// The firing and its cooling, then one sample after a gap.
-		await expect.poll(() => measuredStretches(page)).toEqual([[14, 1]]);
+		// The firing up to where the cooling starts, then the cooling with one
+		// sample after a gap.
+		await expect.poll(() => measuredStretches(page)).toEqual([[11]]);
+		expect(await stretches(page, "cooling")).toEqual([[4, 1]]);
+		// The gap leaves too few samples, and the sensor has no reading.
+		await expect(page.getByText(COOLING_RATE)).toHaveCount(0);
+		await expect(page.getByText(COOL_ESTIMATE)).toHaveCount(0);
+	});
+
+	it("shows the cooling rate and estimate at once, also after a reload", async ({
+		page,
+	}) => {
+		const { state, record } = coolingAt90;
+		await page.route("**/kiln/state", (route) =>
+			route.fulfill({ json: state })
+		);
+		await page.route("**/kiln/firing?*", (route) =>
+			route.fulfill({ json: record })
+		);
+		await page.goto("/#/status");
+		const rate = page.getByText("Cooling at 90 °C/h", { exact: true });
+		const estimate = page.getByText(COOL_ESTIMATE);
+		await expect(rate).toBeVisible();
+		await expect(estimate).toBeVisible();
+		await page.reload();
+		await expect(rate).toBeVisible();
+		await expect(estimate).toBeVisible();
+		await expect(
+			page.getByText("Heater off. Keep the kiln closed.")
+		).toBeVisible();
+		await expect(page.getByText(ADVISORY)).toHaveCount(0);
 	});
 });
 

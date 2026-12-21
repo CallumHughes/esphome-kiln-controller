@@ -18,9 +18,11 @@ import firingNone from "../../../../packages/contract/fixtures/response/firing-n
 import { useCancelFiring } from "./firing";
 
 import {
+	COOLING_STALE,
 	isFiringRecord,
 	READ_LIMITS,
 	RECORD_LIMITS,
+	RECORD_POLL_INTERVAL,
 	readFiringRecord,
 	TOP_UP_GAP,
 	useFiringRecord,
@@ -461,6 +463,7 @@ describe("useFiringRecord", () => {
 		connected?: boolean;
 		endedAt?: number;
 		firing?: FiringRecord;
+		recording?: boolean;
 		updatedAt?: number;
 	}
 
@@ -473,18 +476,33 @@ describe("useFiringRecord", () => {
 			const app = createElement(QueryClientProvider, { client }, children);
 			return strict ? createElement(StrictMode, null, app) : app;
 		};
+		const latest: { record?: ReturnType<typeof useFiringRecord> } = {};
 		const hook = renderHook(
-			({ connected = true, endedAt, firing = cooling, updatedAt = 0 }: Props) =>
-				useFiringRecord(summary(firing), { connected, endedAt, updatedAt })
-					.line,
+			({
+				connected = true,
+				recording = false,
+				endedAt,
+				firing = cooling,
+				updatedAt = 0,
+			}: Props) => {
+				const record = useFiringRecord(summary(firing), {
+					connected,
+					recording,
+					endedAt,
+					updatedAt,
+				});
+				latest.record = record;
+				return record.line;
+			},
 			{ initialProps, wrapper }
 		);
 		const points = () => hook.result.current?.points.length;
-		return { ...hook, client, points };
+		return { ...hook, client, latest, points };
 	}
 	const settle = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
+	const end = cooling.started_at + 545;
 
-	it("reads once across polls, then after a gap in the readings", async () => {
+	it("reads once across readings while nothing is recorded, then after a gap in the readings", async () => {
 		const kiln = serve({ ...cooling, cooling: null });
 		const { points, rerender, result } = render();
 		await settle();
@@ -552,11 +570,11 @@ describe("useFiringRecord", () => {
 		// Long past TanStack Query's default garbage collection.
 		await settle(3_600_000);
 		kiln.record = cooling;
-		const second = render({ connected: false }, first.client);
+		const second = render({ connected: false, endedAt: end }, first.client);
 		expect(second.points()).toBe(2);
 		await settle();
 		expect(kiln.requests).toHaveLength(1);
-		second.rerender({});
+		second.rerender({ endedAt: end });
 		await settle();
 		expect(second.points()).toBe(16);
 		expect(kiln.requests).toEqual([since(0), since(1)]);
@@ -564,7 +582,7 @@ describe("useFiringRecord", () => {
 
 	it("reads under StrictMode, which mounts twice", async () => {
 		serve(cooling);
-		const { points } = render({}, undefined, true);
+		const { points } = render({ endedAt: end }, undefined, true);
 		await settle();
 		expect(points()).toBe(16);
 	});
@@ -614,12 +632,12 @@ describe("useFiringRecord", () => {
 
 	it("keeps its line when a top-up fails", async () => {
 		serve(cooling);
-		const { points, rerender } = render();
+		const { points, rerender } = render({ endedAt: end });
 		await settle();
 		vi.stubGlobal("fetch", async () =>
 			Response.json(firingNone, { status: 404 })
 		);
-		rerender({ updatedAt: TOP_UP_GAP + 1 });
+		rerender({ endedAt: end, updatedAt: TOP_UP_GAP + 1 });
 		await settle();
 		expect(points()).toBe(16);
 	});
@@ -669,7 +687,7 @@ describe("useFiringRecord", () => {
 				? new Promise(() => undefined)
 				: answer(url, init);
 		});
-		const { client, points, rerender } = render();
+		const { client, points, rerender } = render({ endedAt: end });
 		const wrapper = ({ children }: { children: ReactNode }) =>
 			createElement(QueryClientProvider, { client }, children);
 		const cancel = renderHook(() => useCancelFiring(), { wrapper });
@@ -681,7 +699,7 @@ describe("useFiringRecord", () => {
 		await settle();
 		expect(pages[1]?.signal.aborted).toBe(true);
 		// Not even a gap in the readings starts a read while the stop is pending.
-		rerender({ updatedAt: TOP_UP_GAP + 1 });
+		rerender({ endedAt: end, updatedAt: TOP_UP_GAP + 1 });
 		await settle(60_000);
 		expect(pages).toHaveLength(2);
 		expect(points()).toBeUndefined();
@@ -713,14 +731,14 @@ describe("useFiringRecord", () => {
 				? new Promise(() => undefined)
 				: answer(url, init);
 		});
-		const { client, points, rerender } = render();
+		const { client, points, rerender } = render({ endedAt: end });
 		const wrapper = ({ children }: { children: ReactNode }) =>
 			createElement(QueryClientProvider, { client }, children);
 		const cancel = renderHook(() => useCancelFiring(), { wrapper });
 		await settle();
 		expect(pages).toHaveLength(2);
 
-		rerender({ connected: false });
+		rerender({ connected: false, endedAt: end });
 		act(() => cancel.result.current.mutate(undefined));
 		await settle(10);
 		expect(cancel.result.current.isError).toBe(true);
@@ -729,12 +747,272 @@ describe("useFiringRecord", () => {
 		expect(pages).toHaveLength(2);
 
 		// The same firing, and too short a gap to read again on its own.
-		rerender({ updatedAt: 15_000 });
+		rerender({ endedAt: end, updatedAt: 15_000 });
 		await settle();
 		expect(points()).toBe(16);
 		expect(pages.slice(2).map(({ url }) => url)).toEqual(
 			[0, 4, 8, 12].map(since)
 		);
+	});
+
+	/** Readings every 5 s for `ms` from `from`, as Status polls. */
+	async function poll(
+		rerender: (props: Props) => void,
+		props: Props,
+		from: number,
+		ms: number
+	) {
+		for (let at = from + 5000; at <= from + ms; at += 5000) {
+			rerender({ ...props, updatedAt: at });
+			// biome-ignore lint/performance/noAwaitInLoops: each poll follows the last
+			await settle(5000);
+		}
+	}
+
+	it("tops up every 2 minutes while the kiln cools", async () => {
+		const kiln = serve(coolingWith({ samples: [100, 97] }));
+		const props = { recording: true, endedAt: end };
+		const { latest, points, rerender } = render(props);
+		await settle();
+		const readAt = latest.record?.readAt ?? 0;
+		await poll(rerender, props, 0, RECORD_POLL_INTERVAL - 5000);
+		expect(kiln.requests).toEqual([since(0)]);
+		kiln.record = coolingWith({ samples: [100, 97, 94] });
+		await poll(rerender, props, RECORD_POLL_INTERVAL - 5000, 5000);
+		expect(kiln.requests).toEqual([since(0), since(12)]);
+		expect(points()).toBe(13);
+		expect(latest.record?.cooling?.samples).toEqual([100, 97, 94]);
+		expect(latest.record?.readAt).toBeGreaterThan(readAt);
+		await poll(rerender, props, RECORD_POLL_INTERVAL, RECORD_POLL_INTERVAL);
+		expect(kiln.requests).toEqual([0, 12, 13].map(since));
+	});
+
+	it("polls a running firing for its new samples", async () => {
+		const kiln = serve({ ...running, samples: [20, 21, 22] });
+		const props = { firing: running, recording: true };
+		const { points, rerender, result } = render(props);
+		await settle();
+		const line = result.current;
+		await poll(rerender, props, 0, RECORD_POLL_INTERVAL - 5000);
+		expect(kiln.requests).toEqual([since(0)]);
+		// The same line, so the chart has nothing to draw again.
+		expect(result.current).toBe(line);
+		kiln.record = { ...running, samples: [20, 21, 22, 23, 24] };
+		await poll(rerender, props, RECORD_POLL_INTERVAL - 5000, 5000);
+		expect(kiln.requests).toEqual([since(0), since(2)]);
+		expect(points()).toBe(5);
+		// Thinned since: the samples no longer line up, so all of them again.
+		kiln.record = { ...running, interval_s: 120, samples: [20, 22, 24, 26] };
+		await poll(rerender, props, RECORD_POLL_INTERVAL, RECORD_POLL_INTERVAL);
+		expect(kiln.requests).toEqual([0, 2, 4, 0].map(since));
+		expect(result.current?.points.at(-1)).toEqual({
+			seconds: 360,
+			measured: 26,
+		});
+	});
+
+	it.each([
+		["the kiln adds no samples", { recording: false }],
+		["the kiln can't be reached", { connected: false }],
+		["the start wasn't timed", { firing: { ...cooling, started_at: 0 } }],
+	])("never polls while %s", async (_, change) => {
+		const kiln = serve({
+			...cooling,
+			...("firing" in change && change.firing),
+		});
+		const props: Props = {
+			recording: true,
+			endedAt: end,
+			...change,
+		};
+		const { rerender } = render({ ...props, connected: true });
+		await settle();
+		await poll(rerender, props, 0, 3 * RECORD_POLL_INTERVAL);
+		expect(kiln.requests).toEqual([since(0)]);
+	});
+
+	const unavailable = () =>
+		vi.fn(() => Promise.resolve(new Response(null, { status: 503 })));
+
+	it.each([
+		["firing", undefined],
+		["cooling", end],
+	])("leaves a failed poll while %s to the next one", async (_, endedAt) => {
+		serve(cooling);
+		const props = { endedAt, recording: true };
+		const { points, rerender } = render(props);
+		await settle();
+		const length = points();
+		const read = unavailable();
+		vi.stubGlobal("fetch", read);
+		await poll(rerender, props, 0, 2 * RECORD_POLL_INTERVAL - 5000);
+		expect(read).toHaveBeenCalledTimes(1);
+		await poll(rerender, props, 2 * RECORD_POLL_INTERVAL - 5000, 5000);
+		expect(read).toHaveBeenCalledTimes(2);
+		expect(points()).toBe(length);
+	});
+
+	it("still retries the read at the end and the one after a gap", async () => {
+		serve({ ...cooling, cooling: null });
+		const props: Props = { recording: true };
+		const { rerender } = render(props);
+		await settle();
+		const read = unavailable();
+		vi.stubGlobal("fetch", read);
+		await poll(rerender, props, 0, RECORD_POLL_INTERVAL);
+		expect(read).toHaveBeenCalledTimes(1);
+		rerender({ ...props, endedAt: end, updatedAt: RECORD_POLL_INTERVAL });
+		await settle(20_000);
+		expect(read).toHaveBeenCalledTimes(4);
+		rerender({ ...props, endedAt: end, updatedAt: 2 * RECORD_POLL_INTERVAL });
+		await settle(20_000);
+		expect(read).toHaveBeenCalledTimes(7);
+	});
+
+	it("keeps no cooling for a firing that ended during a poll and resumed", async () => {
+		const kiln = serve({ ...cooling, cooling: null });
+		const props = { recording: true };
+		const { latest, points, rerender } = render(props);
+		await settle();
+		// The firing ended just before the kiln answered, so the reading on the
+		// page still says it runs.
+		kiln.record = coolingWith({ samples: [99, 98] });
+		await poll(rerender, props, 0, RECORD_POLL_INTERVAL);
+		expect(kiln.requests).toHaveLength(2);
+		expect(latest.record?.cooling).toBeNull();
+		expect(points()).toBe(10);
+
+		// The stop couldn't be saved, so it resumed.
+		const samples = [...cooling.samples, 101, 102];
+		kiln.record = { ...cooling, samples, cooling: null };
+		await poll(rerender, props, RECORD_POLL_INTERVAL, RECORD_POLL_INTERVAL);
+		expect(latest.record?.cooling).toBeNull();
+		expect(latest.record?.line?.coolingFrom).toBeUndefined();
+		expect(points()).toBe(12);
+
+		// It ends again, and the read after that has all of the cooling.
+		const again = { started_after_s: 670, samples: [102, 97, 92] };
+		kiln.record = { ...coolingWith(again), samples };
+		rerender({
+			...props,
+			endedAt: cooling.started_at + 670,
+			updatedAt: 2 * RECORD_POLL_INTERVAL,
+		});
+		await settle();
+		expect(latest.record?.cooling).toEqual({ ...again, interval_s: 120 });
+		expect(points()).toBe(15);
+	});
+
+	it("doesn't ask again for a record it never got", async () => {
+		const read = vi.fn(async () => Response.json(firingNone, { status: 404 }));
+		vi.stubGlobal("fetch", read);
+		const props = { recording: true, endedAt: end };
+		const { rerender } = render(props);
+		await poll(rerender, props, 0, 3 * RECORD_POLL_INTERVAL);
+		expect(read).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps its samples and their age when a refresh fails, then tries again", async () => {
+		serve(cooling);
+		const props = { recording: true, endedAt: end };
+		const { latest, points, rerender } = render(props);
+		await settle();
+		const readAt = latest.record?.readAt;
+		const read = vi.fn(async () => Response.json(firingNone, { status: 404 }));
+		vi.stubGlobal("fetch", read);
+		await poll(rerender, props, 0, COOLING_STALE);
+		expect(read).toHaveBeenCalledTimes(2);
+		expect(points()).toBe(16);
+		expect(latest.record?.readAt).toBe(readAt);
+	});
+
+	it("lets a refresh slower than 2 minutes finish", async () => {
+		serve(cooling, 1);
+		const props = { recording: true, endedAt: end };
+		const { points, rerender } = render(props);
+		await settle(100);
+		expect(points()).toBe(16);
+		// 20 more samples, at 9 s a page.
+		const longer = coolingWith({ samples: new Array(26).fill(90) });
+		const kiln = serve(longer, 1);
+		const answer = fetch;
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			await new Promise((resolve) => setTimeout(resolve, 9000));
+			init.signal?.throwIfAborted();
+			return answer(url, init);
+		});
+		await poll(rerender, props, 0, RECORD_POLL_INTERVAL + 200_000);
+		expect(points()).toBe(36);
+		expect(kiln.requests[0]).toBe(since(16));
+		expect(new Set(kiln.requests).size).toBe(kiln.requests.length);
+	});
+
+	it("retries a needed read that fails after a skipped refresh", async () => {
+		serve({ ...cooling, cooling: null });
+		const { points, rerender } = render({ recording: true });
+		await settle();
+		expect(points()).toBe(10);
+		const slow = Promise.withResolvers<Response>();
+		const read = unavailable();
+		read.mockImplementationOnce(() => slow.promise);
+		vi.stubGlobal("fetch", read);
+		const props = { recording: true, endedAt: end };
+		rerender(props);
+		await settle();
+		// Past the refresh due at 2 minutes: the read at the end is still out.
+		await poll(rerender, props, 0, RECORD_POLL_INTERVAL + 5000);
+		expect(read).toHaveBeenCalledTimes(1);
+		slow.resolve(new Response(null, { status: 503 }));
+		await settle(20_000);
+		expect(read).toHaveBeenCalledTimes(3);
+		expect(points()).toBe(10);
+	});
+
+	it("cancels a refresh for a firing action, then reads again", async () => {
+		serve(cooling);
+		const props = { recording: true, endedAt: end };
+		const { client, rerender } = render(props);
+		await settle();
+		const pages: AbortSignal[] = [];
+		const stop = Promise.withResolvers<Response>();
+		vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+			if (url.endsWith("/cancel")) {
+				return stop.promise;
+			}
+			pages.push(init.signal as AbortSignal);
+			return new Promise(() => undefined);
+		});
+		await poll(rerender, props, 0, RECORD_POLL_INTERVAL);
+		expect(pages).toHaveLength(1);
+		const wrapper = ({ children }: { children: ReactNode }) =>
+			createElement(QueryClientProvider, { client }, children);
+		const cancel = renderHook(() => useCancelFiring(), { wrapper });
+		act(() => cancel.result.current.mutate(undefined));
+		await settle();
+		expect(pages[0]?.aborted).toBe(true);
+		await poll(
+			rerender,
+			props,
+			RECORD_POLL_INTERVAL,
+			RECORD_POLL_INTERVAL + 5000
+		);
+		expect(pages).toHaveLength(1);
+		stop.resolve(Response.json({ status: "ok" }));
+		await settle(10);
+		expect(pages).toHaveLength(2);
+	});
+
+	it("dates the ended record by its last read, not when it was copied", async () => {
+		const kiln = serve({ ...cooling, cooling: null });
+		const { latest, rerender } = render();
+		await settle();
+		const readAt = latest.record?.readAt;
+		await settle(COOLING_STALE);
+		kiln.record = cooling;
+		vi.stubGlobal("fetch", () => new Promise(() => undefined));
+		rerender({ endedAt: end, updatedAt: COOLING_STALE });
+		await settle();
+		expect(latest.record?.readAt).toBe(readAt);
 	});
 
 	it("forgets an untimed firing's record when unmounted", async () => {

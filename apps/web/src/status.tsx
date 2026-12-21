@@ -34,7 +34,16 @@ import {
 	CardTitle,
 } from "@/components/ui/card";
 import { useArrival } from "@/lib/arrival";
-import { RECORD_LIMITS, useFiringRecord } from "@/lib/firing-record";
+import {
+	coolingFinish,
+	coolingRate,
+	describeCoolingRate,
+} from "@/lib/cooling-rate";
+import {
+	COOLING_STALE,
+	RECORD_LIMITS,
+	useFiringRecord,
+} from "@/lib/firing-record";
 import { chartIdentity, useKilnState } from "@/lib/kiln-state";
 import type { MeasuredPoint, RecordedLine, Sample } from "@/lib/measured-trace";
 import { liveTail, useMeasuredTrace } from "@/lib/measured-trace";
@@ -55,9 +64,11 @@ import { touch } from "./schedule-dialogs";
 import { ScheduleProfile } from "./schedule-profile";
 
 function Temperature({
+	note,
 	value,
 	target = false,
 }: {
+	note?: string;
 	value?: number | null;
 	target?: boolean;
 }) {
@@ -87,6 +98,10 @@ function Temperature({
 						</span>
 					)}
 				</div>
+				{/* Not a live region: it changes every few minutes. */}
+				{note ? (
+					<p className="text-muted-foreground text-sm tabular-nums">{note}</p>
+				) : null}
 			</CardContent>
 		</Card>
 	);
@@ -393,13 +408,13 @@ function offersStop(connection: Connection, state?: KilnState) {
 	return !state || state.running;
 }
 
-function Opening({
-	opening,
-	expiresAt,
-}: {
-	opening: NonNullable<KilnState["opening"]>;
-	expiresAt: number;
-}) {
+type OpeningState = NonNullable<KilnState["opening"]>;
+
+/** The opening advisory's phase, "unknown" once its reading has expired. */
+function useOpeningPhase(
+	opening: KilnState["opening"] | undefined,
+	expiresAt: number
+) {
 	// Check the original deadline on mount too, including returns from another page.
 	const subscribe = useCallback(
 		(notify: () => void) => {
@@ -413,6 +428,19 @@ function Opening({
 		[expiresAt]
 	);
 	const fresh = useSyncExternalStore(subscribe, () => Date.now() < expiresAt);
+	return fresh ? opening?.phase : opening && "unknown";
+}
+
+function Opening({
+	coolAt,
+	opening,
+	phase,
+}: {
+	/** A rough estimate, for information only: the phase never depends on it. */
+	coolAt?: Date;
+	opening: OpeningState;
+	phase: OpeningState["phase"];
+}) {
 	const messages = {
 		cooling: ["Cooling", "Heater off. Keep the kiln closed."],
 		ready: [
@@ -425,7 +453,6 @@ function Opening({
 		],
 		idle: ["Idle", "Heater off."],
 	};
-	const phase = fresh ? opening.phase : "unknown";
 	const [title, detail] = messages[phase];
 	const cooling = phase === "cooling";
 	return (
@@ -442,9 +469,18 @@ function Opening({
 			</CardHeader>
 			<CardContent className="grid gap-1">
 				<p>{detail}</p>
-				<p className={cooling ? undefined : "text-muted-foreground"}>
-					Advisory opening threshold · {opening.ready_temperature} °C
-				</p>
+				{/* The estimate names the threshold too, so only one of them shows. Not
+				a live region: it can change every few minutes. */}
+				{cooling && coolAt ? (
+					<p className="tabular-nums">
+						Estimated to reach {opening.ready_temperature} °C ·{" "}
+						<FinishTime at={coolAt} />
+					</p>
+				) : (
+					<p className={cooling ? undefined : "text-muted-foreground"}>
+						Advisory opening threshold · {opening.ready_temperature} °C
+					</p>
+				)}
 			</CardContent>
 		</Card>
 	);
@@ -461,15 +497,16 @@ const { cooling: COOLING } = RECORD_LIMITS;
 function LastFiringChart({
 	last,
 	live,
+	final,
 	recorded,
 	steps,
-	threshold,
 }: {
+	/** Whether the kiln has finished recording the cooling. */
+	final: boolean;
 	last: LastFiringSummary;
 	live: readonly MeasuredPoint[];
 	recorded?: RecordedLine;
 	steps: ScheduleStep[];
-	threshold?: number;
 }) {
 	const { start_temperature, started_at } = last;
 	const plot = useMemo(
@@ -480,18 +517,18 @@ function LastFiringChart({
 	if (!(recorded && end)) {
 		return null;
 	}
-	// The kiln stops recording there too. Once its record is complete, readings
-	// from hours later say nothing about the cooling.
-	const complete =
-		threshold !== undefined &&
-		[end, ...live].every(
-			(point) => point.measured === null || point.measured <= threshold
-		);
-	const measured = complete ? [] : liveTail(recorded, live);
+	// Readings from after the kiln stopped recording, maybe hours later, say
+	// nothing about the cooling.
+	const measured = final ? [] : liveTail(recorded, live);
 	const newest = measured.at(-1) ?? end;
+	// The kiln can be cooling before the record says the firing ended.
+	const coolingFrom =
+		recorded.coolingFrom ??
+		measured.find(({ seconds }) => seconds > end.seconds)?.seconds;
 	return (
 		<ScheduleProfile
 			{...plot}
+			coolingFrom={coolingFrom}
 			latest={newest.measured === null ? undefined : newest}
 			measured={measured.length ? measured : undefined}
 			recorded={recorded.points}
@@ -501,6 +538,26 @@ function LastFiringChart({
 }
 
 type PlanRecord = ReturnType<typeof useFiringRecord>;
+
+/**
+ * The recorded cooling while it's recent enough to say how the kiln is cooling
+ * now, else null. The rate and the estimated time both come from it. They're
+ * informational only: nothing else on the page depends on them.
+ */
+function currentCooling(
+	{ cooling, final, readAt }: PlanRecord,
+	connected: boolean,
+	{ started_at }: LastFiringSummary,
+	updatedAt: number
+) {
+	const current =
+		connected &&
+		!final &&
+		started_at > 0 &&
+		// Either way, in case the browser's clock was set back.
+		Math.abs(updatedAt - readAt) <= COOLING_STALE;
+	return current ? (cooling ?? null) : null;
+}
 
 function MissingPlan({
 	onRetry,
@@ -549,10 +606,11 @@ function LastFiring({
 	state: KilnState;
 	updatedAt: number;
 }) {
-	// The record isn't polled, so live readings carry the line on while the
-	// kiln cools, up to the first at or below the opening threshold. They can
-	// only be placed on it if the start is known. Kept here rather than in the
-	// chart, so none are missed while the record is on its way.
+	// The record is only polled every 2 minutes, so live readings carry the
+	// line on while the kiln cools, up to the first at or below the opening
+	// threshold. They can only be placed on it if the start is known. Kept here
+	// rather than in the chart, so none are missed while the record is on its
+	// way.
 	const { opening } = state;
 	const threshold = opening?.ready_temperature;
 	const reading: Sample | undefined =
@@ -624,11 +682,11 @@ function LastFiring({
 					<>
 						<ChartBoundary>
 							<LastFiringChart
+								final={record.final}
 								last={last}
 								live={live}
 								recorded={record.line}
 								steps={record.steps}
-								threshold={threshold}
 							/>
 						</ChartBoundary>
 						<StepList steps={record.steps} />
@@ -701,6 +759,7 @@ function Firing({
 	connection,
 	onRetry,
 	onStop,
+	record,
 	state,
 	updatedAt,
 }: {
@@ -708,24 +767,16 @@ function Firing({
 	connection: Connection;
 	onRetry: () => void;
 	onStop: () => void;
+	record: PlanRecord;
 	state?: KilnState;
 	updatedAt: number;
 }) {
-	const connected = connection === "connected";
-	const record = useFiringRecord(
-		state?.running ? state : (state?.last_firing ?? undefined),
-		{
-			connected,
-			endedAt: state?.last_firing?.ended_at,
-			updatedAt,
-		}
-	);
 	const { steps } = record;
 	const badge = progress(state, steps);
 	if (state?.last_firing) {
 		return (
 			<LastFiring
-				connected={connected}
+				connected={connection === "connected"}
 				key={`${chartIdentity(state.last_firing)} ${state.last_firing.ended_at}`}
 				last={state.last_firing}
 				onRetry={onRetry}
@@ -830,7 +881,49 @@ function useStatusReading() {
 	};
 }
 
+/**
+ * The firing's record, the opening phase, what to say about the cooling rate
+ * and when the kiln should be cool enough to open. One read of the record
+ * serves every card.
+ */
+function useStatusRecord({
+	connected,
+	dataUpdatedAt,
+	firing,
+	openingExpiresAt,
+	state,
+}: ReturnType<typeof useStatusReading>) {
+	const phase = useOpeningPhase(state?.opening, openingExpiresAt);
+	// Undefined while an interrupted firing is shown: its card has its own steps.
+	const recorded = firing?.running ? firing : firing?.last_firing;
+	const record = useFiringRecord(recorded ?? undefined, {
+		connected,
+		recording: Boolean(firing?.running) || phase === "cooling",
+		endedAt: firing?.last_firing?.ended_at,
+		threshold: firing?.opening?.ready_temperature,
+		updatedAt: dataUpdatedAt,
+	});
+	// From the last known state, so a lost connection says the rate is
+	// unavailable for as long as the kiln still counts as cooling.
+	const last = state?.last_firing;
+	const opening = state?.opening;
+	if (!(last && opening && phase === "cooling")) {
+		return { phase, record };
+	}
+	const cooling = currentCooling(record, connected, last, dataUpdatedAt);
+	return {
+		coolAt: coolingFinish(cooling, last.started_at, {
+			startTemperature: last.start_temperature,
+			threshold: opening.ready_temperature,
+		}),
+		cooling: describeCoolingRate(coolingRate(cooling)),
+		phase,
+		record,
+	};
+}
+
 export function Status() {
+	const reading = useStatusReading();
 	const {
 		connected,
 		confirmed,
@@ -838,9 +931,8 @@ export function Status() {
 		dataUpdatedAt,
 		disconnected,
 		firing,
-		openingExpiresAt,
 		state,
-	} = useStatusReading();
+	} = reading;
 	const [confirm, setConfirm] = useState<Confirm | null>(null);
 	const openStop = useCallback(() => setConfirm("stop"), []);
 	const openResume = useCallback(() => setConfirm("resume"), []);
@@ -858,6 +950,7 @@ export function Status() {
 		}
 	}, [focusHeading, started]);
 	const interrupted = firing && !firing.running ? firing.recovery : null;
+	const { coolAt, cooling, phase, record } = useStatusRecord(reading);
 	return (
 		<>
 			<div className="flex items-center justify-between gap-2">
@@ -894,9 +987,9 @@ export function Status() {
 				</Alert>
 			) : null}
 			<div className="grid gap-4 sm:grid-cols-2 sm:gap-6">
-				<Temperature value={state?.temperature} />
-				{firing?.opening && firing.opening.phase !== "idle" ? (
-					<Opening expiresAt={openingExpiresAt} opening={firing.opening} />
+				<Temperature note={cooling} value={state?.temperature} />
+				{firing?.opening && phase && firing.opening.phase !== "idle" ? (
+					<Opening coolAt={coolAt} opening={firing.opening} phase={phase} />
 				) : (
 					<Temperature
 						target
@@ -917,6 +1010,7 @@ export function Status() {
 					connection={connection}
 					onRetry={focusHeading}
 					onStop={openStop}
+					record={record}
 					state={firing}
 					updatedAt={dataUpdatedAt}
 				/>

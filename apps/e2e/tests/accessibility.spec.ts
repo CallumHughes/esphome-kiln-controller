@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import type { ScheduleStep } from "@esphome-kiln-controller/contract";
 import { SavedSchedule } from "@esphome-kiln-controller/contract";
 import type { APIRequestContext, Page } from "@playwright/test";
+import { coolingAt90 } from "./cooling-kiln";
 import { expect, test as it, scheduleLibrary, test } from "./fixtures";
 import { powerCut } from "./power-cut";
 import { resetKiln } from "./reset-kiln";
@@ -245,6 +246,25 @@ for (const colorScheme of ["light", "dark"] as const) {
 				).toBeVisible()
 			);
 			// The last firing's chart, drawn from the kiln's record.
+			await expect(
+				page.getByRole("slider", { name: "Schedule endpoints" })
+			).toBeVisible();
+			await expectAccessible(page, isMobile);
+		});
+
+		it("cooling with its rate and estimated time", async ({
+			isMobile,
+			page,
+		}) => {
+			await page.route("**/kiln/state", (route) =>
+				route.fulfill({ json: coolingAt90.state })
+			);
+			await page.route("**/kiln/firing?*", (route) =>
+				route.fulfill({ json: coolingAt90.record })
+			);
+			await page.goto("/#/status");
+			await expect(page.getByText("Cooling at 90 °C/h")).toBeVisible();
+			await expect(page.getByText("Estimated to reach 50 °C")).toBeVisible();
 			await expect(
 				page.getByRole("slider", { name: "Schedule endpoints" })
 			).toBeVisible();
