@@ -237,7 +237,11 @@ export class SimulatedKiln {
 			return null;
 		}
 		const { id, schedule, started_at, start_temperature } = firing;
-		const { interval, samples, cooling } = this.#recorder.trace(id, since);
+		const { interval, samples, cooling, more } = this.#recorder.trace(
+			id,
+			started_at,
+			since
+		);
 		return {
 			id,
 			schedule,
@@ -250,6 +254,7 @@ export class SimulatedKiln {
 				interval_s: cooling.interval,
 				samples: cooling.samples,
 			},
+			more,
 		};
 	}
 
@@ -364,6 +369,7 @@ export class SimulatedKiln {
 		});
 		this.#recorder.begin(
 			this.#firingId,
+			this.startedAt,
 			this.#clockOffset,
 			this.currentTemperature,
 			{ persist: this.store.recorded(this.#firingId) }

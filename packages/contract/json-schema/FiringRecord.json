@@ -64,7 +64,7 @@
 			"maximum": 9007199254740991
 		},
 		"samples": {
-			"maxItems": 1800,
+			"maxItems": 480,
 			"type": "array",
 			"items": {
 				"type": [
@@ -89,7 +89,7 @@
 							"maximum": 120
 						},
 						"samples": {
-							"maxItems": 720,
+							"maxItems": 480,
 							"type": "array",
 							"items": {
 								"type": [
@@ -110,6 +110,9 @@
 					"type": "null"
 				}
 			]
+		},
+		"more": {
+			"type": "boolean"
 		}
 	},
 	"required": [
@@ -119,7 +122,8 @@
 		"start_temperature",
 		"interval_s",
 		"samples",
-		"cooling"
+		"cooling",
+		"more"
 	],
 	"additionalProperties": false
 }

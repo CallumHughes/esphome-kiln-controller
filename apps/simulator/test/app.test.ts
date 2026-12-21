@@ -30,7 +30,7 @@ function fixture(path: string): unknown {
 
 const NOW = 1_766_000_000;
 const RUNNING_RECORD =
-	/^\{"id":1,"schedule":\{"name":"Drying","steps":\[\[600,100,1\]\]\},"started_at":1766000000,"start_temperature":20,"interval_s":60,"samples":\[20,[\d.]+,[\d.]+\],"cooling":null\}$/u;
+	/^\{"id":1,"schedule":\{"name":"Drying","steps":\[\[600,100,1\]\]\},"started_at":1766000000,"start_temperature":20,"interval_s":60,"samples":\[20,[\d.]+,[\d.]+\],"cooling":null,"more":false\}$/u;
 
 function setup(options: { temperature?: number } = {}) {
 	const kiln = new SimulatedKiln({ now: () => NOW, ...options });
@@ -139,6 +139,55 @@ describe("GET /kiln/firing", () => {
 			expect(await res.json()).toEqual(fixture("response/firing-since.json"));
 		}
 	);
+
+	it("takes since without = as absent, as ESPHome does", async () => {
+		const { app, start, run, get } = setupFiring();
+		expect((await app.request("/kiln/firing?since")).status).toBe(404);
+		await start();
+		run(121);
+		const record = await get();
+		expect(await get("?since")).toEqual(record);
+		expect(await get("?x=1&since")).toEqual(record);
+		expect((await get("?x=1&since=%32")).samples).toHaveLength(1);
+	});
+
+	it("pages through a long record", async () => {
+		const { kiln, app, run, finish, get } = setupFiring();
+		await app.request("/kiln/schedule", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ name: "long", schedule: [[100, 900, 600]] }),
+		});
+		finish();
+		run(10 * 3600);
+		// asks again from the samples received for as long as there are more
+		const readFrom = async (since: number): Promise<FiringRecord[]> => {
+			const page = await get(`?since=${since}`);
+			const received =
+				page.samples.length + (page.cooling?.samples.length ?? 0);
+			return page.more ? [page, ...(await readFrom(since + received))] : [page];
+		};
+		const last = kiln.state().last_firing;
+		const elapsed = (last?.ended_at ?? 0) - NOW;
+		const pages = await readFrom(0);
+		for (const page of pages) {
+			expect(page).toMatchObject({
+				id: last?.id,
+				interval_s: 60,
+				cooling: { started_after_s: elapsed, interval_s: 120 },
+			});
+		}
+		const samples = pages.flatMap((page) => page.samples);
+		const cooling = pages.flatMap((page) => page.cooling?.samples ?? []);
+		expect(pages).toHaveLength(3);
+		expect(samples).toHaveLength(Math.floor(elapsed / 60) + 1);
+		expect(samples[0]).toBe(20);
+		expect(samples).not.toContain(null);
+		// joined without a gap or a repeat, down to where the cooling stopped
+		expect(cooling).toEqual([...cooling].sort((a, b) => Number(b) - Number(a)));
+		expect(cooling.at(-1)).toBeLessThanOrEqual(50);
+		expect(cooling.at(-2)).toBeGreaterThan(50);
+	});
 
 	it("serves the running firing, its keys in the contract's order", async () => {
 		const { app, start, run, get } = setupFiring();

@@ -21,7 +21,7 @@ A Hono (Node) app that plays the kiln: the `/kiln/*` API, driven by a TS port of
 - The firmware does its maths in 32-bit floats. The ports put every float result through `Math.fround` so they round the same way. Keep that when touching them.
 - `test/schedule-runner.test.ts` and `test/firing-simulation.test.ts` port `firmware/test/unit` and `firmware/test/simulation` case for case, with the same names. `test/parity.test.ts` fails if a C++ `TEST_CASE` or `SUBCASE` has no TS test of the same name. A change to `schedule_runner.cpp` needs the same change in `src/schedule-runner.ts` and both test suites.
 - `test/firing-recovery.test.ts` ports `firmware/test/unit/firing_recovery_test.cpp` the same way, and `parity.test.ts` checks it too. The simulation port drives `SimulatedKiln` where the C++ uses `test/support/controller.h`.
-- `test/firing-recorder.test.ts` tests the recorder on its own: `begin`, `resume`, `end`, `service` and `load` with a `Map` as the flash, no `SimulatedKiln`. Keep it that way so the cases map onto a C++ unit test of the same names.
+- `test/firing-recorder.test.ts` tests the recorder on its own: `begin`, `resume`, `end`, `service` and `load` with a `Map` as the flash, no `SimulatedKiln`. Keep it that way so the cases map onto a C++ unit test of the same names. `trace()` returns one page of at most 480 samples; the test rig's `trace()` reads every page.
 - **The recorder only watches.** `update()` runs the control work first, then `service()`, whatever the control work returned. Nothing it does may change a target, an event or when a firing ends. Hooks for start, resume, end and discard change RAM only; `service()` does at most one flash write or erase a tick.
 
 ## Power cuts

@@ -225,51 +225,73 @@ export const FIRING_RECORD_LIMITS = {
 	firing: { samples: 1800, interval: 60 },
 	// 24 hours, at an interval that never changes
 	cooling: { samples: 720, interval: 120 },
+	// Most samples in one reply, firing and cooling together. The device's HTTP
+	// server has one task, and a body too big for its socket buffer blocks it on
+	// a stalled client, so a longer reply could delay Stop.
+	page: { samples: 480 },
 } as const;
 
 // Measured °C to 0.1. null: no fresh reading, power off or lost in a reset.
-const recordedSamples = (max: number) =>
-	z.array(z.number().nullable()).max(max);
+const recordedSamples = z
+	.array(z.number().nullable())
+	.max(FIRING_RECORD_LIMITS.page.samples);
 
 // Response of GET /kiln/firing?since=<index>: the measured temperature of the
 // running firing, else the interrupted one awaiting review, else the last
 // firing while /kiln/state still reports it. `since` counts through `samples`
 // and then `cooling.samples`, and the reply leaves out that many: past the end
-// both are empty. The reply doesn't repeat `since`. An `interval_s` other than
-// the client's copy means the samples were thinned: read them again in full.
-export const FiringRecord = z.strictObject({
-	...LastFiring.pick({
-		id: true,
-		schedule: true,
-		started_at: true,
-		start_temperature: true,
-	}).shape,
-	// 60 × 2^n seconds
-	interval_s: z
-		.int()
-		.min(FIRING_RECORD_LIMITS.firing.interval)
-		.refine(
-			(s) =>
-				Number.isInteger(Math.log2(s / FIRING_RECORD_LIMITS.firing.interval)),
-			{ error: "interval_s must be 60 doubled any number of times" }
-		),
-	// sample i is from i × interval_s after the start
-	samples: recordedSamples(FIRING_RECORD_LIMITS.firing.samples),
-	// null while firing or awaiting review, or if when it ended is unknown
-	cooling: z
-		.strictObject({
-			// seconds from the firing's start to its end, when sample 0 was taken
-			started_after_s: z.int().min(0),
-			// always 120. Bounds, as a JSON Schema `const` isn't checked by
-			// firmware/test/contract.
-			interval_s: z
-				.int()
-				.min(FIRING_RECORD_LIMITS.cooling.interval)
-				.max(FIRING_RECORD_LIMITS.cooling.interval),
-			samples: recordedSamples(FIRING_RECORD_LIMITS.cooling.samples),
-		})
-		.nullable(),
-});
+// both are empty. The reply doesn't repeat `since`.
+//
+// A reply holds at most FIRING_RECORD_LIMITS.page samples. While `more` is
+// true, ask again with `since` plus the number of samples received. An
+// `interval_s` other than the client's copy, or the previous page's, means the
+// samples were thinned: start again from 0.
+export const FiringRecord = z
+	.strictObject({
+		...LastFiring.pick({
+			id: true,
+			schedule: true,
+			started_at: true,
+			start_temperature: true,
+		}).shape,
+		// 60 × 2^n seconds
+		interval_s: z
+			.int()
+			.min(FIRING_RECORD_LIMITS.firing.interval)
+			.refine(
+				(s) =>
+					Number.isInteger(Math.log2(s / FIRING_RECORD_LIMITS.firing.interval)),
+				{ error: "interval_s must be 60 doubled any number of times" }
+			),
+		// sample i is from i × interval_s after the start
+		samples: recordedSamples,
+		// null while firing or awaiting review, or if when it ended is unknown.
+		// Otherwise on every page, its samples empty until the firing's are done.
+		cooling: z
+			.strictObject({
+				// seconds from the firing's start to its end, when sample 0 was taken
+				started_after_s: z.int().min(0),
+				// always 120. Bounds, as a JSON Schema `const` isn't checked by
+				// firmware/test/contract.
+				interval_s: z
+					.int()
+					.min(FIRING_RECORD_LIMITS.cooling.interval)
+					.max(FIRING_RECORD_LIMITS.cooling.interval),
+				samples: recordedSamples,
+			})
+			.nullable(),
+		// whether samples remain after these
+		more: z.boolean(),
+	})
+	.refine(
+		({ samples, cooling }) =>
+			samples.length + (cooling?.samples.length ?? 0) <=
+			FIRING_RECORD_LIMITS.page.samples,
+		{
+			error:
+				"a page must hold at most 480 samples, firing and cooling together",
+		}
+	);
 export type FiringRecord = z.infer<typeof FiringRecord>;
 
 // Response of GET /kiln/state, as built by write_state() in json_contract.cpp.

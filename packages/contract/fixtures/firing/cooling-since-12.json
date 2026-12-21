@@ -12,5 +12,6 @@
 		"started_after_s": 545,
 		"interval_s": 120,
 		"samples": [92.9, 89.5, null, 83.2]
-	}
+	},
+	"more": false
 }

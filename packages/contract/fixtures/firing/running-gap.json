@@ -8,5 +8,6 @@
 	"start_temperature": 21,
 	"interval_s": 120,
 	"samples": [20.8, 22.1, 24.6, 27.3, null, null, null, 28, 30.7],
-	"cooling": null
+	"cooling": null,
+	"more": false
 }

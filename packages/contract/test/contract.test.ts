@@ -289,20 +289,33 @@ describe("FiringRecord", () => {
 			false
 		);
 	});
-	it("limits both sample counts to the recorder's buffers", () => {
-		const { firing, cooling: cool } = FIRING_RECORD_LIMITS;
-		const filled = (count: number) => Array.from({ length: count }, () => 20);
-		expect(accepts({ samples: filled(firing.samples) })).toBe(true);
-		expect(accepts({ samples: filled(firing.samples + 1) })).toBe(false);
-		const withCooling = (count: number) => ({
-			cooling: { ...cooling.cooling, samples: filled(count) },
-		});
-		expect(accepts(withCooling(cool.samples))).toBe(true);
-		expect(accepts(withCooling(cool.samples + 1))).toBe(false);
+	it("caps a page's samples, firing and cooling together", () => {
+		const { samples: max } = FIRING_RECORD_LIMITS.page;
+		const page = (firing: number, cool: number) =>
+			accepts({
+				samples: Array.from({ length: firing }, () => 20),
+				cooling: {
+					...cooling.cooling,
+					samples: Array.from({ length: cool }, () => 20),
+				},
+			});
+		expect(page(max, 0)).toBe(true);
+		expect(page(0, max)).toBe(true);
+		expect(page(max - 10, 10)).toBe(true);
+		expect(page(max + 1, 0)).toBe(false);
+		expect(page(0, max + 1)).toBe(false);
+		expect(page(max, 1)).toBe(false);
+	});
+	it("fixtures cover a full page before the cooling's turn", () => {
+		const more = named("more");
+		expect(more.more).toBe(true);
+		expect(more.samples).toHaveLength(FIRING_RECORD_LIMITS.page.samples);
+		expect(more.cooling?.samples).toEqual([]);
 	});
 	it("rejects unknown and missing fields", () => {
 		expect(accepts({ extra: 1 })).toBe(false);
 		expect(accepts({ cooling: undefined })).toBe(false);
+		expect(accepts({ more: undefined })).toBe(false);
 	});
 });
 

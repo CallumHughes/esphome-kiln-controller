@@ -40,6 +40,14 @@ function corsPreflight(c: Context) {
 	return c.body(null, 204);
 }
 
+// `since` as ESPHome reads it: a key without "=" isn't there at all, though
+// `since=` is there and empty.
+function sinceParam(url: string): string | null {
+	const [, query = ""] = url.split("?", 2);
+	const pair = query.split("&").find((p) => p.startsWith("since="));
+	return new URLSearchParams(pair).get("since");
+}
+
 const json = (c: Context, body: string, status: 200 | 400 | 404 | 409 | 422) =>
 	c.body(body, status, { "Content-Type": "application/json" });
 
@@ -80,7 +88,7 @@ export function createApp(
 		}
 		c.header("Cache-Control", "no-store");
 		// plain decimal digits only: "", "-1", "1.0" and "1e3" are refused
-		const since = c.req.query("since") ?? "0";
+		const since = sinceParam(c.req.url) ?? "0";
 		if (!WHOLE_NUMBER.test(since)) {
 			return json(c, errorResponse(ERROR_REASONS.firingSince), 422);
 		}

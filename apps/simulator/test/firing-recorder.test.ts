@@ -2,7 +2,11 @@
 // SimulatedKiln, so each case can be a C++ TEST_CASE of the same name.
 import { FIRING_RECORD_LIMITS } from "@esphome-kiln-controller/contract";
 import { describe, expect, it, test, vi } from "vitest";
-import type { StoredFiring, TraceFlash } from "../src/firing-recorder";
+import type {
+	FiringTrace,
+	StoredFiring,
+	TraceFlash,
+} from "../src/firing-recorder";
 import { FiringRecorder, toTenths } from "../src/firing-recorder";
 
 const NOW = 1_797_600_000;
@@ -20,6 +24,7 @@ class Rig {
 	recorder = this.#recorder();
 	uptime = 1000;
 	now = NOW;
+	startedAt = 0;
 	synced: boolean;
 	// the reading at `uptime`
 	read: (uptime: number) => number;
@@ -47,7 +52,8 @@ class Rig {
 		return this.read(this.uptime);
 	}
 	begin(id = 1, options?: { persist?: boolean }): void {
-		this.recorder.begin(id, this.uptime, this.reading, options);
+		this.startedAt = this.synced ? this.now : 0;
+		this.recorder.begin(id, this.startedAt, this.uptime, this.reading, options);
 	}
 	end(): void {
 		this.recorder.end(this.uptime, this.reading);
@@ -68,13 +74,27 @@ class Rig {
 		this.now += seconds;
 		this.uptime = 0;
 		this.recorder = this.#recorder();
+		this.startedAt = firing.startedAt;
 		this.recorder.load(firing);
 	}
+	// every page, joined as a client would
+	trace(id = 1): Omit<FiringTrace, "more"> {
+		const { more, ...whole } = this.recorder.trace(id, this.startedAt);
+		let remain = more;
+		while (remain) {
+			const since = whole.samples.length + (whole.cooling?.samples.length ?? 0);
+			const page = this.recorder.trace(id, this.startedAt, since);
+			whole.samples.push(...page.samples);
+			whole.cooling?.samples.push(...(page.cooling?.samples ?? []));
+			remain = page.more;
+		}
+		return whole;
+	}
 	samples(id = 1): (number | null)[] {
-		return this.recorder.trace(id).samples;
+		return this.trace(id).samples;
 	}
 	cooling(id = 1) {
-		return this.recorder.trace(id).cooling;
+		return this.trace(id).cooling;
 	}
 }
 
@@ -93,7 +113,7 @@ describe("sampling", () => {
 		rig.run(1);
 		expect(rig.samples()).toEqual([0, 60]);
 		rig.run(120);
-		expect(rig.recorder.trace(1)).toEqual({
+		expect(rig.trace()).toEqual({
 			interval: 60,
 			samples: [0, 60, 120, 180],
 			cooling: null,
@@ -141,13 +161,13 @@ describe("sampling", () => {
 		rig.begin();
 		const { samples: max } = FIRING_RECORD_LIMITS.firing;
 		rig.run((max - 1) * MINUTE + 1);
-		expect(rig.recorder.trace(1)).toMatchObject({
+		expect(rig.trace()).toMatchObject({
 			interval: 60,
 			samples: count(max),
 		});
 		// the next is due 60 s later, and lands on the new interval
 		rig.run(MINUTE);
-		expect(rig.recorder.trace(1)).toMatchObject({
+		expect(rig.trace()).toMatchObject({
 			interval: 120,
 			samples: count(max / 2 + 1, 0, 2),
 		});
@@ -165,7 +185,7 @@ describe("since", () => {
 		rig.end();
 		rig.run(241);
 		const tail = (since: number) => {
-			const { samples, cooling } = rig.recorder.trace(1, since);
+			const { samples, cooling } = rig.recorder.trace(1, NOW, since);
 			return [samples, cooling?.samples];
 		};
 		expect(tail(0)).toEqual([
@@ -177,16 +197,199 @@ describe("since", () => {
 		expect(tail(4)).toEqual([[], [104.5, 106.5]]);
 		expect(tail(6)).toEqual([[], []]);
 		expect(tail(1000)).toEqual([[], []]);
-		expect(rig.recorder.trace(1, 1000).cooling?.startedAfter).toBe(150);
+		expect(rig.recorder.trace(1, NOW, 1000).cooling?.startedAfter).toBe(150);
 	});
 
 	it("serves nothing for a firing it doesn't hold", () => {
 		const rig = new Rig();
 		rig.begin(2);
-		const empty = { interval: 60, samples: [], cooling: null };
-		expect(rig.recorder.trace(1)).toEqual(empty);
-		expect(rig.recorder.trace(0)).toEqual(empty);
+		const empty = { interval: 60, samples: [], cooling: null, more: false };
+		expect(rig.recorder.trace(1, NOW)).toEqual(empty);
+		expect(rig.recorder.trace(0, NOW)).toEqual(empty);
 	});
+
+	it("serves nothing for the same id with a different start", () => {
+		const rig = new Rig();
+		rig.begin();
+		const empty = { interval: 60, samples: [], cooling: null, more: false };
+		expect(rig.recorder.trace(1, NOW).samples).toEqual([500]);
+		expect(rig.recorder.trace(1, NOW + 1)).toEqual(empty);
+		expect(rig.recorder.trace(1, 0)).toEqual(empty);
+		rig.run(20 * MINUTE);
+		rig.powerCut(60, { id: 1, startedAt: NOW });
+		expect(rig.recorder.trace(1, NOW).samples).toHaveLength(15);
+		expect(rig.recorder.trace(1, NOW + 1)).toEqual(empty);
+	});
+});
+
+describe("paging", () => {
+	const PAGE = FIRING_RECORD_LIMITS.page.samples;
+	const minutes = (uptime: number) => 100 + (uptime - 1000) / 60;
+
+	it("caps a page at 480 samples and says when more remain", () => {
+		const rig = new Rig();
+		rig.read = minutes;
+		rig.begin();
+		rig.run((PAGE - 1) * MINUTE + 1);
+		const page = (since: number) => rig.recorder.trace(1, NOW, since);
+		// exactly a page: nothing remains
+		expect(page(0)).toMatchObject({ samples: count(PAGE, 100), more: false });
+		rig.run(MINUTE);
+		expect(page(0)).toMatchObject({ samples: count(PAGE, 100), more: true });
+		expect(page(1)).toMatchObject({ samples: count(PAGE, 101), more: false });
+		expect(page(PAGE)).toMatchObject({ samples: [100 + PAGE], more: false });
+	});
+
+	it("has no more past the end", () => {
+		const rig = new Rig();
+		rig.begin();
+		rig.run(600 * MINUTE);
+		for (const since of [600, 601, 4_294_967_295]) {
+			expect(rig.recorder.trace(1, NOW, since)).toMatchObject({
+				samples: [],
+				more: false,
+			});
+		}
+	});
+
+	it("leaves the cooling empty until the firing's samples are done", () => {
+		const rig = new Rig();
+		rig.begin();
+		rig.run((PAGE - 1) * MINUTE + 1);
+		rig.end();
+		// the firing fills the page exactly, and the cooling's first remains
+		expect(rig.recorder.trace(1, NOW)).toEqual({
+			interval: 60,
+			samples: count(PAGE, 500, 0),
+			cooling: {
+				startedAfter: (PAGE - 1) * MINUTE + 1,
+				interval: 120,
+				samples: [],
+			},
+			more: true,
+		});
+		expect(rig.recorder.trace(1, NOW, PAGE)).toMatchObject({
+			samples: [],
+			cooling: { samples: [500] },
+			more: false,
+		});
+	});
+
+	it("ends the firing and begins the cooling in one page", () => {
+		const rig = new Rig();
+		rig.read = minutes;
+		rig.begin();
+		rig.run(500 * MINUTE - 30);
+		rig.end();
+		rig.run(20 * HOUR);
+		const page = rig.recorder.trace(1, NOW, PAGE);
+		expect(page.samples).toEqual(count(20, 100 + PAGE));
+		expect(page.cooling?.samples).toEqual(count(PAGE - 20, 599.5, 2));
+		expect(page.more).toBe(true);
+		expect(rig.recorder.trace(1, NOW, 2 * PAGE)).toMatchObject({
+			samples: [],
+			cooling: { samples: count(600 + 500 - 2 * PAGE, 599.5 + 2 * 460, 2) },
+			more: false,
+		});
+	});
+
+	it("reads the longest record in six pages", () => {
+		const rig = new Rig();
+		rig.begin();
+		rig.run(1799 * MINUTE + 1);
+		rig.end();
+		rig.run(DAY);
+		const pages = [0, 1, 2, 3, 4, 5].map((page) =>
+			rig.recorder.trace(1, NOW, page * PAGE)
+		);
+		expect(
+			pages.map(({ samples, cooling, more }) => [
+				samples.length,
+				cooling?.samples.length,
+				more,
+			])
+		).toEqual([
+			[480, 0, true],
+			[480, 0, true],
+			[480, 0, true],
+			[360, 120, true],
+			[0, 480, true],
+			[0, 120, false],
+		]);
+	});
+});
+
+describe("the end of a firing", () => {
+	it("takes the end's reading for a sample due exactly then", () => {
+		const rig = new Rig();
+		rig.read = (uptime) => uptime;
+		rig.begin();
+		rig.run(120);
+		expect(rig.samples()).toEqual([1000, 1060]);
+		rig.end();
+		expect(rig.samples()).toEqual([1000, 1060, 1120]);
+		expect(rig.cooling()?.samples).toEqual([1120]);
+	});
+
+	it("doesn't take that sample twice", () => {
+		const rig = new Rig();
+		rig.begin();
+		rig.run(120);
+		// the tick at the end sampled before the end came
+		rig.recorder.service(rig.uptime, rig.now, 400);
+		rig.end();
+		expect(rig.samples()).toEqual([500, 500, 400]);
+	});
+
+	it("leaves samples missed before the end null", () => {
+		const rig = new Rig();
+		rig.begin();
+		rig.run(1);
+		rig.uptime = 1000 + 150;
+		rig.end();
+		expect(rig.samples()).toEqual([500, null, null]);
+
+		const exact = new Rig();
+		exact.begin();
+		exact.run(1);
+		exact.uptime = 1000 + 180;
+		exact.end();
+		expect(exact.samples()).toEqual([500, null, null, 500]);
+	});
+
+	it("thins a full trace for a sample due exactly then", () => {
+		const rig = new Rig();
+		rig.begin();
+		rig.run(1800 * MINUTE);
+		expect(rig.samples()).toHaveLength(1800);
+		rig.end();
+		expect(rig.trace()).toMatchObject({
+			interval: 120,
+			samples: count(901, 500, 0),
+		});
+	});
+
+	it.each([1199, 1200, 1201, 1259])(
+		"keeps the same number of samples after a reset",
+		(seconds) => {
+			const rig = new Rig();
+			rig.begin();
+			rig.run(seconds);
+			// the last samples are null, so they're never written
+			rig.read = () => Number.NaN;
+			rig.end();
+			const ended = rig.now;
+			const before = rig.samples().length;
+			expect(before).toBe(Math.floor(seconds / MINUTE) + 1);
+			rig.run(1);
+			rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: ended });
+			expect(rig.samples()).toHaveLength(before);
+			// and with the part chunk lost too
+			rig.flash.delete(1);
+			rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: ended });
+			expect(rig.samples()).toHaveLength(before);
+		}
+	);
 });
 
 describe("cooling", () => {
@@ -253,7 +456,7 @@ describe("a new start", () => {
 		rig.read = () => 80;
 		rig.begin(2);
 		rig.run(61);
-		expect(rig.recorder.trace(2)).toEqual({
+		expect(rig.trace(2)).toEqual({
 			interval: 60,
 			samples: [80, 80],
 			cooling: null,
@@ -267,7 +470,7 @@ describe("a new start", () => {
 		rig.run(2 * HOUR);
 		rig.end();
 		rig.run(HOUR);
-		expect([...rig.flash.keys()]).toEqual([...count(8), ...count(5, 240)]);
+		expect([...rig.flash.keys()]).toEqual([...count(9), ...count(5, 240)]);
 		rig.begin(2);
 		// cut before the sweep is done: the old chunks left are not firing 2's
 		rig.run(3);
@@ -336,7 +539,7 @@ describe("flash", () => {
 		rig.end();
 		rig.run(HOUR);
 		expect(rig.operations).toBe(0);
-		expect(rig.samples()).toHaveLength(60);
+		expect(rig.samples()).toHaveLength(61);
 		expect(rig.cooling()?.samples).toHaveLength(30);
 	});
 
@@ -349,7 +552,7 @@ describe("flash", () => {
 		rig.run(2 * DAY);
 		expect(rig.warnings).toHaveLength(1);
 		expect(rig.flash.size).toBe(240);
-		const { interval, samples } = rig.recorder.trace(1);
+		const { interval, samples } = rig.trace();
 		expect(samples).toHaveLength((7 * DAY) / interval);
 		expect(samples).not.toContain(null);
 	});
@@ -364,7 +567,7 @@ describe("a power cut while firing", () => {
 		const before = rig.samples();
 		expect(before).toHaveLength(40);
 		rig.powerCut(60, { id: 1, startedAt: NOW });
-		expect(rig.recorder.trace(1)).toEqual({
+		expect(rig.trace()).toEqual({
 			interval: 60,
 			samples: before.slice(0, 30),
 			cooling: null,
@@ -427,10 +630,10 @@ describe("a power cut while firing", () => {
 		rig.read = (uptime) => (uptime - 1000) / 60;
 		rig.begin();
 		rig.run(31 * HOUR);
-		const before = rig.recorder.trace(1);
+		const before = rig.trace();
 		expect(before.interval).toBe(120);
 		rig.powerCut(60, { id: 1, startedAt: NOW });
-		const after = rig.recorder.trace(1);
+		const after = rig.trace();
 		expect(after.interval).toBe(120);
 		expect(after.samples).toEqual(
 			before.samples.slice(0, after.samples.length)
@@ -460,7 +663,7 @@ describe("a power cut while firing", () => {
 		rig.powerCut(10 * MINUTE, { id: 1, startedAt: NOW });
 		expect(rig.samples()).toHaveLength(1800);
 		rig.recorder.resume(rig.uptime, rig.now, NOW, rig.now);
-		expect(rig.recorder.trace(1)).toEqual({
+		expect(rig.trace()).toEqual({
 			interval: 120,
 			samples: [...count(900, 500, 0), ...nulls(5)],
 			cooling: null,
@@ -487,7 +690,7 @@ describe("a power cut while firing", () => {
 		rig.powerCut(60, { id: 1, startedAt: NOW });
 		rig.recorder.discard();
 		rig.run(HOUR);
-		expect(rig.recorder.trace(1)).toEqual({
+		expect(rig.trace()).toEqual({
 			interval: 60,
 			samples: [],
 			cooling: null,
@@ -512,7 +715,7 @@ describe("a power cut while cooling", () => {
 		rig.synced = false;
 		rig.powerCut(5 * MINUTE, { id: 1, startedAt: NOW, endedAt: ended });
 		rig.run(30);
-		expect(rig.samples()).toEqual(count(10, 500, 0));
+		expect(rig.samples()).toEqual(count(11, 500, 0));
 		expect(rig.cooling()).toEqual({
 			startedAfter: 600,
 			interval: 120,
@@ -565,12 +768,79 @@ describe("a power cut while cooling", () => {
 		rig.end();
 		// cut before the last part chunk is written
 		rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: rig.now });
-		expect(rig.samples()).toEqual([...count(15, 500, 0), ...nulls(5)]);
+		expect(rig.samples()).toEqual([...count(15, 500, 0), ...nulls(6)]);
 		expect(rig.cooling()).toMatchObject({ startedAfter: 1200, samples: [] });
 		rig.run(1);
 		expect(rig.cooling()?.samples).toEqual([500]);
 		rig.powerCut(0, { id: 1, startedAt: 0, endedAt: 0 });
 		expect(rig.cooling()).toBeNull();
+	});
+});
+
+// The end at 10 min couldn't be saved, so after a reset the firing is offered
+// again, resumed and ends again at 40 min, while cooling chunks of the first
+// end are still in flash.
+describe("cooling left from an earlier end of the same firing", () => {
+	function endedTwice() {
+		const rig = new Rig();
+		rig.read = () => 900;
+		rig.begin();
+		rig.run(10 * MINUTE + 30);
+		rig.end();
+		rig.run(20 * MINUTE);
+		const left = [...rig.flash].filter(([slot]) => slot >= 240);
+		rig.powerCut(0, { id: 1, startedAt: NOW });
+		return { rig, left };
+	}
+	// resumes at 30 min 30 s, ends and cools for `cooling` seconds
+	function endAgain(rig: Rig, cooling: number): number {
+		rig.recorder.resume(rig.uptime, rig.now, NOW, rig.now);
+		rig.run(9 * MINUTE + 30);
+		rig.read = () => 700;
+		rig.end();
+		const ended = rig.now;
+		rig.run(cooling);
+		return ended;
+	}
+
+	it("isn't served while the firing awaits review", () => {
+		const { rig, left } = endedTwice();
+		expect(left.map(([slot]) => slot)).toEqual([240]);
+		expect(rig.cooling()).toBeNull();
+	});
+
+	it("is ignored after the new cooling, and its slot used next", () => {
+		const { rig, left } = endedTwice();
+		const ended = endAgain(rig, 11 * MINUTE);
+		// it outlived the sweep, in the slot after the new chunk
+		const [[, chunk] = []] = left;
+		if (!chunk) {
+			throw new Error("No cooling chunk was written");
+		}
+		rig.flash.set(241, { ...chunk, offset: 6 });
+		rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: ended });
+		expect(rig.cooling()).toEqual({
+			startedAfter: 40 * MINUTE,
+			interval: 120,
+			samples: count(6, 700, 0),
+		});
+		rig.run(15 * MINUTE);
+		expect(rig.flash.get(241)).toMatchObject({
+			coolingOffset: 40 * MINUTE,
+			offset: 6,
+		});
+		expect(rig.cooling()?.samples).toEqual(count(13, 700, 0));
+	});
+
+	it("gives way to the first cooling chunk over a firing chunk's end", () => {
+		const { rig } = endedTwice();
+		const ended = endAgain(rig, 11 * MINUTE);
+		// the second end's part chunk was lost, leaving the first end's
+		const slots = [...rig.flash.keys()].filter((slot) => slot < 240);
+		rig.flash.delete(Math.max(...slots));
+		rig.powerCut(0, { id: 1, startedAt: NOW, endedAt: ended });
+		expect(rig.cooling()?.startedAfter).toBe(40 * MINUTE);
+		expect(rig.samples()).toHaveLength(41);
 	});
 });
 
@@ -580,9 +850,9 @@ test("records a whole firing and its cooling without a synced clock", () => {
 	rig.run(5 * MINUTE);
 	rig.end();
 	rig.run(5 * MINUTE);
-	expect(rig.recorder.trace(1)).toEqual({
+	expect(rig.trace()).toEqual({
 		interval: 60,
-		samples: count(5, 500, 0),
+		samples: count(6, 500, 0),
 		cooling: { startedAfter: 300, interval: 120, samples: [500, 500, 500] },
 	});
 });

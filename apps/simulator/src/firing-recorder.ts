@@ -57,6 +57,8 @@ export interface FiringTrace {
 		startedAfter: number;
 	} | null;
 	interval: number;
+	// whether samples remain after these
+	more: boolean;
 	samples: (number | null)[];
 }
 
@@ -119,6 +121,9 @@ export class FiringRecorder {
 	readonly #warn: (message: string) => void;
 
 	#id = 0;
+	// unix seconds, 0 when the clock wasn't synced. With the id, says which
+	// firing this is: ids can repeat if the firing records fail.
+	#startedAt = 0;
 	#phase: Phase = "empty";
 	#firing = newSection("firing");
 	#cooling = newSection("cooling");
@@ -145,8 +150,9 @@ export class FiringRecorder {
 		this.#warnedFull = false;
 	}
 
-	#reset(id: number, phase: Phase, persist: boolean): void {
+	#reset(id: number, startedAt: number, phase: Phase, persist: boolean): void {
 		this.#id = id;
+		this.#startedAt = startedAt;
 		this.#phase = phase;
 		this.#firing = newSection("firing");
 		this.#cooling = newSection("cooling");
@@ -161,7 +167,7 @@ export class FiringRecorder {
 	// At boot: rebuild the interrupted or last firing from its chunks.
 	load({ id, startedAt, endedAt }: StoredFiring): void {
 		const ended = endedAt !== undefined;
-		this.#reset(id, ended ? "finished" : "interrupted", true);
+		this.#reset(id, startedAt, ended ? "finished" : "interrupted", true);
 		for (let slot = 0; slot < SLOTS; slot += 1) {
 			const chunk = this.#flash.get(slot);
 			if (chunk?.id === id && (ended || chunk.section === "firing")) {
@@ -181,8 +187,9 @@ export class FiringRecorder {
 		if (this.#coolingOffset === null) {
 			return;
 		}
-		// Keep the indexes `since` counts by, whatever was lost off the end.
-		this.#padGap("firing", this.#coolingOffset);
+		// As many samples as end() left, whatever was lost off the end, so the
+		// indexes `since` counts by don't move. + 1 as one due at the end counts.
+		this.#padGap("firing", this.#coolingOffset + 1);
 		if (endedAt && !this.#cooled()) {
 			this.#endedAt = endedAt;
 			this.#phase = "awaiting-clock";
@@ -192,6 +199,16 @@ export class FiringRecorder {
 	// Slots are in the order written, so intervals only get coarser.
 	#loadChunk(slot: number, chunk: TraceChunk): void {
 		const section = this.#section(chunk.section);
+		if (chunk.section === "cooling") {
+			// The first cooling chunk says when the firing ended. Others can be left
+			// from an earlier end of this firing, which couldn't be saved: it was
+			// offered again after a reset, and resumed.
+			if (section.nextSlot === 0) {
+				this.#coolingOffset = chunk.coolingOffset;
+			} else if (chunk.coolingOffset !== this.#coolingOffset) {
+				return;
+			}
+		}
 		while (section.interval < chunk.interval) {
 			thin(section);
 		}
@@ -209,11 +226,12 @@ export class FiringRecorder {
 	// firing's id can be used again after a reset, so its trace stays in RAM.
 	begin(
 		id: number,
+		startedAt: number,
 		uptime: number,
 		reading: number,
 		{ persist = true }: { persist?: boolean } = {}
 	): void {
-		this.#reset(id, "firing", persist);
+		this.#reset(id, startedAt, "firing", persist);
 		this.#sectionStart = uptime;
 		this.#push("firing", toTenths(reading));
 	}
@@ -241,12 +259,20 @@ export class FiringRecorder {
 	}
 
 	// The firing completed, was cancelled or hit a fault: record the cooling.
+	// The firing is left with floor(elapsed / interval) + 1 samples: one due
+	// right now takes this reading, and any missed before it are null.
 	end(uptime: number, reading: number): void {
 		if (this.#phase !== "firing") {
 			return;
 		}
 		this.#coolingOffset = uptime - this.#sectionStart;
 		this.#pad("firing", this.#coolingOffset);
+		if (
+			this.#firing.samples.length * this.#firing.interval ===
+			this.#coolingOffset
+		) {
+			this.#push("firing", toTenths(reading));
+		}
 		this.#sectionStart = uptime;
 		this.#phase = "cooling";
 		this.#push("cooling", toTenths(reading));
@@ -256,7 +282,7 @@ export class FiringRecorder {
 	// firing sweeps them.
 	discard(): void {
 		if (this.#phase === "interrupted") {
-			this.#reset(0, "empty", false);
+			this.#reset(0, 0, "empty", false);
 		}
 	}
 
@@ -279,20 +305,24 @@ export class FiringRecorder {
 		this.#useFlash();
 	}
 
-	// What GET /kiln/firing serves of firing `id`, less the first `since`
+	// A page of what GET /kiln/firing serves of a firing, less the first `since`
 	// samples. Empty for a firing it doesn't hold.
-	trace(id: number, since = 0): FiringTrace {
-		if (id === 0 || id !== this.#id) {
+	trace(id: number, startedAt: number, since = 0): FiringTrace {
+		if (id === 0 || id !== this.#id || startedAt !== this.#startedAt) {
 			return {
 				interval: FIRING_RECORD_LIMITS.firing.interval,
 				samples: [],
 				cooling: null,
+				more: false,
 			};
 		}
 		const { interval, samples } = this.#firing;
+		const end = since + FIRING_RECORD_LIMITS.page.samples;
+		// where the page is within the cooling's samples
+		const coolingAt = (index: number) => Math.max(0, index - samples.length);
 		return {
 			interval,
-			samples: samples.slice(since).map(fromTenths),
+			samples: samples.slice(since, end).map(fromTenths),
 			cooling:
 				this.#coolingOffset === null
 					? null
@@ -300,9 +330,10 @@ export class FiringRecorder {
 							startedAfter: this.#coolingOffset,
 							interval: this.#cooling.interval,
 							samples: this.#cooling.samples
-								.slice(Math.max(0, since - samples.length))
+								.slice(coolingAt(since), coolingAt(end))
 								.map(fromTenths),
 						},
+			more: end < samples.length + this.#cooling.samples.length,
 		};
 	}
 
