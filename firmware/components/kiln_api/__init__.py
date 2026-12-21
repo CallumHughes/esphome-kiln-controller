@@ -58,8 +58,9 @@ CONFIG_SCHEMA = cv.All(
             ),
             cv.Optional("ready_temperature", default=50): cv.int_range(min=0, max=1400),
             cv.Optional(CONF_RECOVERY, default={}): RECOVERY_SCHEMA,
-            # Device measurement only (#104): log GET /kiln/state timings and
-            # free heap once a minute at DEBUG. Leave off in normal builds.
+            # Device measurement only (#104, #105): log GET /kiln/state timings
+            # and free heap, the trace's flash operations and each
+            # GET /kiln/firing at DEBUG. Leave off in normal builds.
             cv.Optional(CONF_MEASURE_STATE_REQUESTS, default=False): cv.boolean,
         },
     ).extend(cv.COMPONENT_SCHEMA),

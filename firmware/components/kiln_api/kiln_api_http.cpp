@@ -1,5 +1,5 @@
 // KilnApi's HTTP side: routing /kiln/* requests, buffering request bodies,
-// and the schedule, cancel and state endpoints.
+// and the schedule, cancel, resume, state and firing endpoints.
 
 #include "kiln_api.h"
 #include "esphome.h"
@@ -69,6 +69,56 @@ void KilnApi::handle_state_request(AsyncWebServerRequest *request) {
 #endif
 }
 
+void KilnApi::handle_firing_request(AsyncWebServerRequest *request) {
+  if (request->method() != HTTP_GET) {
+    request->send(405, "text/plain", "Method Not Allowed");
+    return;
+  }
+  auto refuse = [request](int status, const char *reason) {
+    const std::string body = error_response(reason);
+    send_json(request, status, body.data(), body.size(), true);
+  };
+  uint32_t since = 0;
+  if (request->hasArg("since")) {
+    const auto parsed = parse_since(request->arg("since"));
+    if (!parsed) {
+      refuse(422, FIRING_SINCE_REASON);
+      return;
+    }
+    since = *parsed;
+  }
+#ifdef KILN_API_MEASURE_STATE
+  // build and send as in handle_state_request()
+  const int64_t started = esp_timer_get_time();
+#endif
+  Body body;
+  size_t size = 0;
+  std::unique_lock<std::mutex> lock(control_mutex_);
+  const FiringBody result = this->build_firing_body_(since, body, size);
+  lock.unlock();
+  if (result == FiringBody::NONE) {
+    refuse(404, FIRING_NONE_REASON);
+    return;
+  }
+  if (result == FiringBody::OUT_OF_MEMORY) {
+    // sent without allocating
+    request->send(500, "text/plain", "Out of memory");
+    return;
+  }
+#ifdef KILN_API_MEASURE_STATE
+  const int64_t built = esp_timer_get_time();
+  const size_t free_heap = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  const size_t largest_block = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  const int64_t send_started = esp_timer_get_time();
+#endif
+  send_json(request, 200, body.get(), size, true);
+#ifdef KILN_API_MEASURE_STATE
+  ESP_LOGD(TAG, "Firing: since %u, body %u B, build %.2f ms, send %.2f ms, free heap %u B, largest block %u B",
+           (unsigned) since, (unsigned) size, (built - started) / 1e3f,
+           (esp_timer_get_time() - send_started) / 1e3f, (unsigned) free_heap, (unsigned) largest_block);
+#endif
+}
+
 #ifdef KILN_API_MEASURE_STATE
 void KilnApi::record_state_request_(int64_t build_us, int64_t send_us, size_t body_size, size_t free_heap) {
   static constexpr int64_t WINDOW_US = 60 * 1000 * 1000;
@@ -111,8 +161,14 @@ void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
     const auto ended = finish_progress_(FiringOutcome::CANCELLED);
     this->pending_mode_ = climate::CLIMATE_MODE_OFF;
     this->pending_mode_change_ = true;
+    if (ended.id)
+      recorder_.end(uptime_(), fresh_reading_());
     // Stop even if flash fails, but acknowledge only a durable stop.
     const bool stopped = this->firing_store_.cancel(ended.id, ended.ended_at, ended.peak_temperature);
+    // An interrupted firing is only gone once that's saved. Does nothing if
+    // there wasn't one.
+    if (stopped)
+      recorder_.discard();
     lock.unlock();
     if (!stopped) {
       ESP_LOGE(TAG, "Couldn't persist firing stop. Retry cancel");
@@ -208,7 +264,10 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     this->firing_id_ = this->firing_store_.begin({0, static_cast<uint32_t>(this->started_at_),
                                                   this->runner_.start_temperature(), this->schedule_name,
                                                   this->runner_.steps()});
-    if (this->firing_store_.recorded(this->firing_id_))
+    // Latched here: recorded() is false again once the firing ends.
+    const bool recorded = this->firing_store_.recorded(this->firing_id_);
+    recorder_.begin(this->firing_id_, uptime_(), fresh_reading_(), recorded);
+    if (recorded)
       this->checkpoint_();
     else
       ESP_LOGW(TAG, "Couldn't save the firing: it can't be recovered after a reset");
@@ -285,6 +344,7 @@ void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
   this->firing_id_ = id;
   this->resumes_ = progress.resumes + 1;
   this->peak_temperature_ = firing_peak(progress.peak_temperature, current);
+  recorder_.resume(uptime_(), now, firing->snapshot.started_at, progress.saved_at);
   ESP_LOGI(TAG, "Resuming schedule %s at step %d, heating kiln", this->schedule_name.c_str(), progress.step);
   this->checkpoint_countdown_ = CHECKPOINT_INTERVAL;
   this->pending_mode_ = climate::CLIMATE_MODE_HEAT;
@@ -375,6 +435,10 @@ void KilnApi::dispatch_request_(AsyncWebServerRequest *request) {
   }
   if (path == "/recovery/resume") {
     this->handle_resume_request(request);
+    return;
+  }
+  if (path == "/firing") {
+    this->handle_firing_request(request);
     return;
   }
   if (path == "/state") {
