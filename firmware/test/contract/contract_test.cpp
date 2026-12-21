@@ -663,6 +663,8 @@ TEST_CASE("every reason the firmware sends has a contract fixture") {
       RECOVERY_NONE_REASON,
       RECOVERY_CHANGED_REASON,
       RECOVERY_UNAVAILABLE_REASON,
+      FIRING_NONE_REASON,
+      FIRING_SINCE_REASON,
   };
   for (const std::string &reason : reasons) {
     CAPTURE(reason);
@@ -682,6 +684,8 @@ TEST_CASE("the response bodies match the response fixtures") {
       {"recovery-none.json", error_response(RECOVERY_NONE_REASON)},
       {"recovery-changed.json", error_response(RECOVERY_CHANGED_REASON)},
       {"recovery-unavailable.json", error_response(RECOVERY_UNAVAILABLE_REASON)},
+      {"firing-none.json", error_response(FIRING_NONE_REASON)},
+      {"firing-since.json", error_response(FIRING_SINCE_REASON)},
   };
   std::vector<fs::path> expected;
   for (const auto &entry : bodies) {
@@ -695,6 +699,161 @@ TEST_CASE("the response bodies match the response fixtures") {
   std::sort(expected.begin(), expected.end());
   // a new response fixture needs a firmware body to check against
   CHECK(fixtures("response") == expected);
+}
+
+namespace {
+
+// A FiringRecord fixture as the recorder would hold it.
+struct FixtureTrace {
+  std::string name;
+  std::vector<ScheduleStep> steps;
+  std::vector<int16_t> samples, cooling;
+  JsonDocument doc;
+
+  static std::vector<int16_t> tenths(JsonArrayConst values) {
+    std::vector<int16_t> out;
+    for (JsonVariantConst value : values)
+      out.push_back(value.isNull() ? NO_READING : to_tenths(value.as<float>()));
+    return out;
+  }
+
+  explicit FixtureTrace(const fs::path &path) : doc(load(path)) {
+    name = doc["schedule"]["name"].as<std::string>();
+    steps = steps_of(doc["schedule"]["steps"]);
+    samples = tenths(doc["samples"]);
+    cooling = tenths(doc["cooling"]["samples"]);
+  }
+
+  FiringRecordView view() const {
+    FiringTrace trace;
+    trace.interval = doc["interval_s"].as<uint32_t>();
+    trace.samples = {samples.data(), samples.size()};
+    if (!doc["cooling"].isNull()) {
+      trace.cooling_started_after = doc["cooling"]["started_after_s"].as<uint32_t>();
+      trace.cooling_interval = doc["cooling"]["interval_s"].as<uint32_t>();
+      trace.cooling = {cooling.data(), cooling.size()};
+    }
+    return {doc["id"].as<uint32_t>(),        name, steps, doc["started_at"].as<int64_t>(),
+            doc["start_temperature"].as<int>(), trace};
+  }
+};
+
+// the body the device sends
+std::string firing_body(const FiringRecordView &record) {
+  std::string body(firing_record_bound(record), '?');
+  const size_t size = write_firing_record(record, body.data(), body.size());
+  REQUIRE(size > 0);
+  body.resize(size);
+  return body;
+}
+
+}  // namespace
+
+TEST_CASE("write_firing_record writes every firing fixture back as it is") {
+  for (const fs::path &path : fixtures("firing")) {
+    CAPTURE(path.filename().string());
+    FixtureTrace fixture(path);
+    const std::string body = firing_body(fixture.view());
+    // byte for byte, so the key order and the numbers' form too
+    CHECK(body == to_json(fixture.doc.as<JsonVariantConst>()));
+    JsonDocument sent = parse(body, "write_firing_record() output");
+    std::vector<std::string> errors = schema_errors("FiringRecord", sent.as<JsonVariantConst>());
+    CHECK_MESSAGE(errors.empty(), "FiringRecord.json:" << join(errors));
+  }
+}
+
+TEST_CASE("since leaves out what the firing fixtures' tails do") {
+  const fs::path dir = CONTRACT_DIR / "fixtures" / "firing";
+  FixtureTrace whole(dir / "cooling.json");
+  for (uint32_t since : {8, 12}) {
+    CAPTURE(since);
+    FiringRecordView view = whole.view();
+    view.trace.drop(since);
+    FixtureTrace tail(dir / ("cooling-since-" + std::to_string(since) + ".json"));
+    CHECK(firing_body(view) == to_json(tail.doc.as<JsonVariantConst>()));
+  }
+}
+
+TEST_CASE("the firing record's bound holds at every value's longest") {
+  const std::string name(4096, '\x01');
+  const std::vector<ScheduleStep> steps(600, {MAX_RAMP, MAX_TARGET, MAX_HOLD});
+  const std::vector<int16_t> samples(TRACE_FIRING_SAMPLES, -32767), cooling(TRACE_COOLING_SAMPLES, -32767);
+  FiringTrace trace;
+  trace.interval = UINT32_MAX;
+  trace.samples = {samples.data(), samples.size()};
+  trace.cooling_started_after = UINT32_MAX;
+  trace.cooling_interval = UINT32_MAX;
+  trace.cooling = {cooling.data(), cooling.size()};
+  const FiringRecordView record{UINT32_MAX, name, steps, INT64_MIN, INT32_MIN, trace};
+  const std::string body = firing_body(record);
+  CHECK(parse(body, "longest record")["schedule"]["name"].as<std::string>() == name);
+
+  // a buffer that's too small is refused, never overrun
+  for (size_t capacity : {size_t(0), size_t(1), size_t(100), body.size() - 1}) {
+    CAPTURE(capacity);
+    std::string out(capacity + 1, '?');
+    CHECK(write_firing_record(record, out.data(), capacity) == 0);
+    CHECK(out.back() == '?');
+  }
+  std::string exact(body.size(), '?');
+  CHECK(write_firing_record(record, exact.data(), exact.size()) == body.size());
+  // an empty record still fits its bound
+  const std::string no_name;
+  const std::vector<ScheduleStep> no_steps;
+  CHECK(firing_body({UINT32_MAX, no_name, no_steps, INT64_MIN, INT32_MIN, {}}).size() > 0);
+}
+
+TEST_CASE("a firing's name is escaped in its record") {
+  const std::string name = std::string("a\"b\\c\n\x1f/") + '\0' + "caf\xc3\xa9";
+  const std::vector<ScheduleStep> steps = {{100, 600, 0}};
+  const std::string body = firing_body({1, name, steps, 0, 20, {}});
+  CHECK(body.find("a\\\"b\\\\c\\u000a\\u001f/\\u0000caf\xc3\xa9") != std::string::npos);
+  CHECK(parse(body, "escaped name")["schedule"]["name"].as<std::string>() == name);
+}
+
+TEST_CASE("the record of a whole firing matches the FiringRecord schema") {
+  test::Controller c;
+  test::ThermalModel model;
+  REQUIRE(c.start({{600, 200, 5}}, "test"));
+  auto check = [&](const char *when) {
+    CAPTURE(when);
+    const auto &snapshot = c.summary ? c.summary->snapshot : FiringSnapshot{c.firing_id, c.started_at, 20, c.name,
+                                                                             c.kiln.runner.steps()};
+    JsonDocument sent = parse(firing_body({snapshot.id, snapshot.name, snapshot.steps, snapshot.started_at,
+                                           snapshot.start_temperature, c.recorder->trace(snapshot.id)}),
+                              when);
+    std::vector<std::string> errors = schema_errors("FiringRecord", sent.as<JsonVariantConst>());
+    CHECK_MESSAGE(errors.empty(), "FiringRecord.json:" << join(errors));
+    CHECK(sent["cooling"].isNull() == !c.summary);
+  };
+  check("just started");
+  while (!c.kiln.shut_down) {
+    if (c.uptime == 900)
+      c.kiln.current_temperature = NAN;
+    if (c.uptime == 901)
+      c.kiln.current_temperature = 160;
+    c.tick(model);
+  }
+  check("just ended");
+  for (int t = 0; t < 4 * 3600; t++)
+    c.tick(model);
+  check("cooled");
+  CHECK(c.recorder->trace(c.summary->snapshot.id).cooling.size > 10);
+}
+
+TEST_CASE("since is read as decimal digits only") {
+  CHECK(parse_since("0") == 0u);
+  CHECK(parse_since("007") == 7u);
+  CHECK(parse_since("2520") == 2520u);
+  CHECK(parse_since("4294967294") == UINT32_MAX - 1);
+  // past every sample, never wrapped back to a small number
+  CHECK(parse_since("4294967295") == UINT32_MAX);
+  CHECK(parse_since("4294967296") == UINT32_MAX);
+  CHECK(parse_since("99999999999999999999999") == UINT32_MAX);
+  for (const char *text : {"", "+5", " 5", "5 ", "-1", "1.0", "1e3", "0x1", "abc"}) {
+    CAPTURE(text);
+    CHECK_FALSE(parse_since(text));
+  }
 }
 
 TEST_CASE("resume requests are read as the contract reads them") {

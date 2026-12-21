@@ -8,8 +8,10 @@
 #include <ctime>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "firing_recorder.h"
 #include "firing_recovery.h"
 #include "json_converters.h"
 #include "schedule_library.h"
@@ -33,6 +35,9 @@ extern const char *const RECOVERY_ID_REASON;
 extern const char *const RECOVERY_NONE_REASON;
 extern const char *const RECOVERY_CHANGED_REASON;
 extern const char *const RECOVERY_UNAVAILABLE_REASON;
+// GET /kiln/firing
+extern const char *const FIRING_NONE_REASON;
+extern const char *const FIRING_SINCE_REASON;
 
 // Body of a 200 from POST /kiln/schedule and POST /kiln/schedule/cancel.
 extern const char *const OK_RESPONSE;
@@ -70,6 +75,28 @@ struct KilnStateView {
 };
 
 void write_state(JsonObject root, const KilnStateView &state);
+
+// What GET /kiln/firing reports. Field for field, the FiringRecord schema.
+struct FiringRecordView {
+  uint32_t id;
+  const std::string &schedule_name;
+  const std::vector<ScheduleStep> &steps;
+  // unix seconds, 0 when the clock wasn't synced
+  int64_t started_at;
+  int start_temperature;
+  FiringTrace trace;
+};
+
+// The most bytes write_firing_record() can write, so the body can be
+// allocated once.
+size_t firing_record_bound(const FiringRecordView &record);
+// Write the body to `out` and return its length, or 0 if it didn't fit in
+// `capacity`. Doesn't allocate, and isn't null-terminated.
+size_t write_firing_record(const FiringRecordView &record, char *out, size_t capacity);
+
+// Read `since` from GET /kiln/firing: decimal digits only, or nullopt. A
+// number too big to hold reads as the biggest, which is past every sample.
+std::optional<uint32_t> parse_since(std::string_view text);
 
 // A POST /kiln/schedule body that passed validation.
 struct ScheduleRequest {
