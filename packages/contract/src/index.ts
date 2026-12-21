@@ -37,6 +37,9 @@ export const ERROR_REASONS = {
 	recoveryNone: "no interrupted firing",
 	recoveryChanged: "interrupted firing has changed",
 	recoveryUnavailable: "recovery not available",
+	// GET /kiln/firing
+	firingNone: "no firing recorded",
+	firingSince: "since must be a whole number",
 } as const;
 
 export type ErrorReason = (typeof ERROR_REASONS)[keyof typeof ERROR_REASONS];
@@ -216,6 +219,59 @@ export const LastFiring = z.strictObject({
 });
 export type LastFiring = z.infer<typeof LastFiring>;
 
+// The recorder's fixed buffers and starting intervals (firing_recorder.h).
+export const FIRING_RECORD_LIMITS = {
+	// `interval` in seconds. It doubles each time the samples fill up.
+	firing: { samples: 1800, interval: 60 },
+	// 24 hours, at an interval that never changes
+	cooling: { samples: 720, interval: 120 },
+} as const;
+
+// Measured °C to 0.1. null: no fresh reading, power off or lost in a reset.
+const recordedSamples = (max: number) =>
+	z.array(z.number().nullable()).max(max);
+
+// Response of GET /kiln/firing?since=<index>: the measured temperature of the
+// running firing, else the interrupted one awaiting review, else the last
+// firing while /kiln/state still reports it. `since` counts through `samples`
+// and then `cooling.samples`, and the reply leaves out that many: past the end
+// both are empty. The reply doesn't repeat `since`. An `interval_s` other than
+// the client's copy means the samples were thinned: read them again in full.
+export const FiringRecord = z.strictObject({
+	...LastFiring.pick({
+		id: true,
+		schedule: true,
+		started_at: true,
+		start_temperature: true,
+	}).shape,
+	// 60 × 2^n seconds
+	interval_s: z
+		.int()
+		.min(FIRING_RECORD_LIMITS.firing.interval)
+		.refine(
+			(s) =>
+				Number.isInteger(Math.log2(s / FIRING_RECORD_LIMITS.firing.interval)),
+			{ error: "interval_s must be 60 doubled any number of times" }
+		),
+	// sample i is from i × interval_s after the start
+	samples: recordedSamples(FIRING_RECORD_LIMITS.firing.samples),
+	// null while firing or awaiting review, or if when it ended is unknown
+	cooling: z
+		.strictObject({
+			// seconds from the firing's start to its end, when sample 0 was taken
+			started_after_s: z.int().min(0),
+			// always 120. Bounds, as a JSON Schema `const` isn't checked by
+			// firmware/test/contract.
+			interval_s: z
+				.int()
+				.min(FIRING_RECORD_LIMITS.cooling.interval)
+				.max(FIRING_RECORD_LIMITS.cooling.interval),
+			samples: recordedSamples(FIRING_RECORD_LIMITS.cooling.samples),
+		})
+		.nullable(),
+});
+export type FiringRecord = z.infer<typeof FiringRecord>;
+
 // Response of GET /kiln/state, as built by write_state() in json_contract.cpp.
 // Strict: an unknown field is a contract change, not something to ignore.
 export const KilnState = z
@@ -304,7 +360,8 @@ export type OkResponse = z.infer<typeof OkResponse>;
 // Sent with HTTP 409 (sensor not ready, a schedule already running, an
 // interrupted firing awaiting review, or a resume refused), 400 (body not
 // delivered whole), 422 (invalid schedule or resume request) or 500 (could
-// not persist a stop). `reason` is one of ERROR_REASONS today, but clients
+// not persist a stop). GET /kiln/firing sends 404 (no firing recorded) and 422
+// (invalid `since`). `reason` is one of ERROR_REASONS today, but clients
 // should show any string they get, whatever the status.
 export const ErrorResponse = z.strictObject({
 	status: z.literal("error"),
@@ -391,6 +448,7 @@ export const schemas = {
 	LibraryDeleteRequest,
 	ScheduleLibrary,
 	SavedSchedule,
+	FiringRecord,
 	KilnState,
 	ScheduleRequest,
 	ScheduleStep,

@@ -1,0 +1,16 @@
+{
+	"id": 4,
+	"schedule": {
+		"name": "Drying",
+		"steps": [[600, 100, 1]]
+	},
+	"started_at": 1797600000,
+	"start_temperature": 20,
+	"interval_s": 60,
+	"samples": [],
+	"cooling": {
+		"started_after_s": 545,
+		"interval_s": 120,
+		"samples": [92.9, 89.5, null, 83.2]
+	}
+}

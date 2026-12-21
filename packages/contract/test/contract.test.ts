@@ -10,6 +10,8 @@ import type { RECOVERY_REASONS } from "../src/index.ts";
 import {
 	ERROR_REASONS,
 	ErrorResponse,
+	FIRING_RECORD_LIMITS,
+	FiringRecord,
 	KilnState,
 	OkResponse,
 	ResumeRequest,
@@ -101,6 +103,8 @@ describe("schedule error fixtures", () => {
 			recoveryChanged,
 			recoveryUnavailable,
 			endFailed,
+			firingNone,
+			firingSince,
 			...validation
 		} = ERROR_REASONS;
 		expect([...reasons].sort()).toEqual(Object.values(validation).sort());
@@ -235,6 +239,70 @@ describe("Recovery", () => {
 				})
 			).success
 		).toBe(false);
+	});
+});
+
+describe("FiringRecord", () => {
+	const all = fixtures("firing") as [string, FiringRecord][];
+	const named = (name: string) => {
+		const found = all.find(([f]) => f === `${name}.json`);
+		if (!found) {
+			throw new Error(`Missing fixtures/firing/${name}.json`);
+		}
+		return found[1];
+	};
+	const running = named("running");
+	const cooling = named("cooling");
+	const accepts = (change: object) =>
+		FiringRecord.safeParse({ ...running, ...change }).success;
+
+	it.each(all)("%s is a FiringRecord", (_, value) => {
+		validateFixture(FiringRecord, "FiringRecord", value);
+	});
+	it("fixtures cover a gap while running", () => {
+		expect(named("running-gap").samples).toContain(null);
+		expect(named("running-gap").cooling).toBeNull();
+	});
+	it.each([8, 12])("cooling-since-%i leaves out that many samples", (since) => {
+		const { samples } = cooling;
+		expect(named(`cooling-since-${since}`)).toEqual({
+			...cooling,
+			samples: samples.slice(since),
+			cooling: cooling.cooling && {
+				...cooling.cooling,
+				samples: cooling.cooling.samples.slice(
+					Math.max(0, since - samples.length)
+				),
+			},
+		});
+	});
+	it("only takes 60 s doubled as the firing's interval", () => {
+		for (const interval_s of [60, 120, 1920]) {
+			expect(accepts({ interval_s })).toBe(true);
+		}
+		for (const interval_s of [0, 30, 90, 180]) {
+			expect(accepts({ interval_s })).toBe(false);
+		}
+	});
+	it("only takes 120 s as the cooling's interval", () => {
+		expect(accepts({ cooling: { ...cooling.cooling, interval_s: 240 } })).toBe(
+			false
+		);
+	});
+	it("limits both sample counts to the recorder's buffers", () => {
+		const { firing, cooling: cool } = FIRING_RECORD_LIMITS;
+		const filled = (count: number) => Array.from({ length: count }, () => 20);
+		expect(accepts({ samples: filled(firing.samples) })).toBe(true);
+		expect(accepts({ samples: filled(firing.samples + 1) })).toBe(false);
+		const withCooling = (count: number) => ({
+			cooling: { ...cooling.cooling, samples: filled(count) },
+		});
+		expect(accepts(withCooling(cool.samples))).toBe(true);
+		expect(accepts(withCooling(cool.samples + 1))).toBe(false);
+	});
+	it("rejects unknown and missing fields", () => {
+		expect(accepts({ extra: 1 })).toBe(false);
+		expect(accepts({ cooling: undefined })).toBe(false);
 	});
 });
 

@@ -1,0 +1,12 @@
+{
+	"id": 7,
+	"schedule": {
+		"name": "bisque",
+		"steps": [[80, 600, 0], [150, 1000, 15], [150, 700, 30]]
+	},
+	"started_at": 1797600000,
+	"start_temperature": 21,
+	"interval_s": 120,
+	"samples": [20.8, 22.1, 24.6, 27.3, null, null, null, 28, 30.7],
+	"cooling": null
+}
