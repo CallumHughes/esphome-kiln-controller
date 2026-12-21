@@ -17,8 +17,31 @@ export const RECORD_LIMITS = {
 	page: { samples: 480 },
 } as const;
 
-/** What identifies a firing in both `/kiln/state` and its record. */
-export type FiringKey = Pick<FiringRecord, "id" | "started_at">;
+/** What `/kiln/state` and the record both say about a firing. */
+export type RecordedFiring = Pick<
+	FiringRecord,
+	"id" | "schedule" | "start_temperature" | "started_at"
+>;
+
+/**
+ * Tells one firing's charts and record from another's. An id can repeat once
+ * the kiln fails to save a firing, and without a synced clock so can the start
+ * time, so this takes in everything that stays fixed while a firing runs.
+ */
+export function chartIdentity({
+	id,
+	schedule,
+	start_temperature,
+	started_at,
+}: RecordedFiring) {
+	return JSON.stringify([
+		id,
+		started_at,
+		start_temperature,
+		schedule.name,
+		schedule.steps,
+	]);
+}
 
 type Samples = FiringRecord["samples"];
 
@@ -26,8 +49,16 @@ function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
 }
 
+// The kiln counts in unsigned 32-bit seconds. A later time can't be real, and
+// one past what a Date holds can't be drawn.
+const MAX_SECONDS = 4_294_967_295;
+
 function isWhole(value: unknown, min: number): value is number {
-	return Number.isSafeInteger(value) && (value as number) >= min;
+	return (
+		Number.isInteger(value) &&
+		(value as number) >= min &&
+		(value as number) <= MAX_SECONDS
+	);
 }
 
 function isSamples(value: unknown): value is Samples {
@@ -51,6 +82,7 @@ export function isFiringRecord(value: unknown): value is FiringRecord {
 	return (
 		isObject(value) &&
 		isWhole(value.id, 1) &&
+		isObject(value.schedule) &&
 		isWhole(value.started_at, 0) &&
 		isWhole(value.interval_s, RECORD_LIMITS.firing.interval) &&
 		Number.isInteger(
@@ -63,10 +95,26 @@ export function isFiringRecord(value: unknown): value is FiringRecord {
 	);
 }
 
+/** Whether every sample of a complete record has a time that can be drawn. */
+function isDrawable({ cooling, interval_s, samples }: FiringRecord) {
+	return (
+		samples.length <= RECORD_LIMITS.firing.samples &&
+		samples.length * interval_s <= MAX_SECONDS &&
+		(!cooling ||
+			(cooling.samples.length <= RECORD_LIMITS.cooling.samples &&
+				cooling.started_after_s + cooling.samples.length * cooling.interval_s <=
+					MAX_SECONDS))
+	);
+}
+
 /** The kiln answered, but not with this firing's record. Asking again won't help. */
 class NoRecordError extends Error {}
 
-async function request(firing: FiringKey, since: number, signal: AbortSignal) {
+async function request(
+	firing: RecordedFiring,
+	since: number,
+	signal: AbortSignal
+) {
 	const response = await fetch(
 		`${import.meta.env.VITE_KILN_URL}kiln/firing?since=${since}`,
 		{
@@ -84,8 +132,7 @@ async function request(firing: FiringKey, since: number, signal: AbortSignal) {
 	// than the one this page asked about.
 	if (
 		!isFiringRecord(record) ||
-		record.id !== firing.id ||
-		record.started_at !== firing.started_at
+		chartIdentity(record) !== chartIdentity(firing)
 	) {
 		throw new NoRecordError("No record of this firing");
 	}
@@ -242,12 +289,8 @@ async function readPages(
 // schedule in it, so allow for more. The limits are for a kiln that misbehaves.
 export const READ_LIMITS = { pages: 50, restarts: 3 } as const;
 
-/**
- * Reads the firing's record, only asking for what `copy` doesn't have.
- * Resolves once it has every page, so a partial record is never drawn.
- */
-export async function readFiringRecord(
-	firing: FiringKey,
+async function readRecord(
+	firing: RecordedFiring,
 	copy: FiringRecord | undefined,
 	signal: AbortSignal
 ) {
@@ -285,11 +328,27 @@ export async function readFiringRecord(
 	throw new NoRecordError("The record kept changing");
 }
 
+/**
+ * Reads the firing's record, only asking for what `copy` doesn't have.
+ * Resolves once it has every page, so a partial record is never drawn.
+ */
+export async function readFiringRecord(
+	firing: RecordedFiring,
+	copy: FiringRecord | undefined,
+	signal: AbortSignal
+) {
+	const record = await readRecord(firing, copy, signal);
+	if (!isDrawable(record)) {
+		throw new NoRecordError("A record longer than any firing");
+	}
+	return record;
+}
+
 /** A longer gap between readings can hide a sample, so the record is topped up. */
 export const TOP_UP_GAP = RECORD_LIMITS.firing.interval * 1000;
 
-const recordKey = ({ id, started_at }: FiringKey, ended: boolean) =>
-	[...firingRecordKey, id, started_at, ended] as const;
+const recordKey = (identity: string | undefined, ended: boolean) =>
+	[...firingRecordKey, identity, ended] as const;
 
 /**
  * The line the kiln recorded for `firing`, or undefined without one. Pass the
@@ -301,7 +360,7 @@ const recordKey = ({ id, started_at }: FiringKey, ended: boolean) =>
  * again once the kiln has answered. Any failure leaves the line as it was.
  */
 export function useRecordedLine(
-	firing: FiringKey | undefined,
+	firing: RecordedFiring | undefined,
 	{
 		connected,
 		ended,
@@ -310,30 +369,30 @@ export function useRecordedLine(
 ) {
 	const client = useQueryClient();
 	// Firmware from before firing ids sends 0. It has no record either.
-	const { id, started_at } =
-		firing && firing.id > 0 ? firing : { id: 0, started_at: 0 };
+	const known = firing && firing.id > 0 ? firing : undefined;
+	const identity = known && chartIdentity(known);
 	const { data, refetch } = useQuery({
-		queryKey: recordKey({ id, started_at }, ended),
+		queryKey: recordKey(identity, ended),
 		queryFn: ({ queryKey, signal }) =>
-			readFiringRecord(
-				{ id, started_at },
-				client.getQueryData<FiringRecord>(queryKey),
-				signal
-			),
+			known
+				? readFiringRecord(
+						known,
+						client.getQueryData<FiringRecord>(queryKey),
+						signal
+					)
+				: Promise.reject(new NoRecordError("No firing to read")),
 		// The end has a key of its own, so its read never joins one sent before
 		// the firing ended. It carries on from the running firing's copy.
 		initialData: () =>
 			ended
-				? client.getQueryData<FiringRecord>(
-						recordKey({ id, started_at }, false)
-					)
+				? client.getQueryData<FiringRecord>(recordKey(identity, false))
 				: undefined,
 		// The effect below decides when to read.
 		enabled: false,
 		staleTime: Number.POSITIVE_INFINITY,
 		// The copy can hold samples the kiln lost, so it's kept while the app is
 		// open. Without a start time, a later firing could share its key.
-		gcTime: started_at > 0 ? Number.POSITIVE_INFINITY : 0,
+		gcTime: known && known.started_at > 0 ? Number.POSITIVE_INFINITY : 0,
 		networkMode: "always",
 		retry: (failures, error) =>
 			failures < 2 && !(error instanceof NoRecordError),
@@ -343,7 +402,7 @@ export function useRecordedLine(
 	const acting = useIsMutating({ mutationKey: firingMutationKey }) > 0;
 	const lastReading = useRef<{ firing: string; at: number } | null>(null);
 	useEffect(() => {
-		if (!(connected && id)) {
+		if (!(connected && identity)) {
 			return;
 		}
 		// Ask the client too: the action may have started since this render.
@@ -352,12 +411,12 @@ export function useRecordedLine(
 			return;
 		}
 		const previous = lastReading.current;
-		const current = `${id} ${started_at} ${ended}`;
+		const current = `${identity} ${ended}`;
 		lastReading.current = { firing: current, at: updatedAt };
 		if (previous?.firing !== current || updatedAt - previous.at > TOP_UP_GAP) {
 			void refetch();
 		}
-	}, [acting, client, connected, ended, id, refetch, started_at, updatedAt]);
+	}, [acting, client, connected, ended, identity, refetch, updatedAt]);
 	// Unmounting cancels a read in flight, so a remount starts over.
 	useEffect(
 		() => () => {

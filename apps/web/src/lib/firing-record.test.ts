@@ -15,6 +15,7 @@ import runningFixture from "../../../../packages/contract/fixtures/firing/runnin
 import gapFixture from "../../../../packages/contract/fixtures/firing/running-gap.json";
 import firingNone from "../../../../packages/contract/fixtures/response/firing-none.json";
 import { useCancelFiring } from "./firing";
+import type { RecordedFiring } from "./firing-record";
 import {
 	isFiringRecord,
 	READ_LIMITS,
@@ -53,6 +54,10 @@ test.each([
 	{ ...running, interval_s: 0 },
 	{ ...running, interval_s: 90 },
 	{ ...running, interval_s: 180 },
+	{ ...running, interval_s: 60 * 2 ** 27 },
+	{ ...running, started_at: 2 ** 32 },
+	{ ...running, schedule: undefined },
+	coolingWith({ started_after_s: 2 ** 32 }),
 	{ ...running, samples: null },
 	{ ...running, samples: [20, "21"] },
 	{ ...running, samples: new Array(481).fill(20) },
@@ -107,6 +112,14 @@ function serve(
 
 const { signal } = new AbortController();
 const since = (count: number) => `/kiln/firing?since=${count}`;
+
+const otherFirings = [
+	{ id: 5 },
+	{ started_at: cooling.started_at + 1 },
+	{ start_temperature: 21 },
+	{ schedule: { ...cooling.schedule, name: "Other" } },
+	{ schedule: { ...cooling.schedule, steps: [[600, 101, 1]] } },
+] as Partial<FiringRecord>[];
 
 describe("readFiringRecord", () => {
 	const read = (copy?: FiringRecord) =>
@@ -291,7 +304,7 @@ describe("readFiringRecord", () => {
 		expect(kiln.requests).toHaveLength(2);
 	});
 
-	it.each([{ id: 5 }, { started_at: cooling.started_at + 1 }])(
+	it.each(otherFirings)(
 		"gives up when the firing changes between pages %j",
 		async (other) => {
 			const kiln = serve(cooling, 4);
@@ -317,6 +330,28 @@ describe("readFiringRecord", () => {
 		expect(kiln.requests).toHaveLength(1);
 	});
 
+	it.each([
+		{ interval_s: 60 * 2 ** 26, samples: [20, 21] },
+		{ samples: new Array(1801).fill(20) },
+		{
+			cooling: {
+				started_after_s: 2 ** 32 - 100,
+				interval_s: 120,
+				samples: [20],
+			},
+		},
+		{
+			cooling: {
+				started_after_s: 545,
+				interval_s: 120,
+				samples: new Array(721).fill(20),
+			},
+		},
+	])("refuses a record that runs past any firing", async (odd) => {
+		serve({ ...cooling, ...odd });
+		await expect(read()).rejects.toThrow("longer than any firing");
+	});
+
 	it("replaces the copy when the start wasn't timed", async () => {
 		const record: FiringRecord = { ...cooling, started_at: 0 };
 		const kiln = serve(record);
@@ -325,18 +360,15 @@ describe("readFiringRecord", () => {
 		expect(kiln.requests).toEqual([since(0)]);
 	});
 
-	it.each([{ id: 5 }, { started_at: cooling.started_at + 1 }])(
-		"refuses another firing's record %j",
-		async (other) => {
-			serve({ ...cooling, ...other });
-			await expect(
-				readFiringRecord(cooling, undefined, signal)
-			).rejects.toThrow("No record of this firing");
-			await expect(readFiringRecord(cooling, early, signal)).rejects.toThrow(
-				"No record of this firing"
-			);
-		}
-	);
+	it.each(otherFirings)("refuses another firing's record %j", async (other) => {
+		serve({ ...cooling, ...other });
+		await expect(readFiringRecord(cooling, undefined, signal)).rejects.toThrow(
+			"No record of this firing"
+		);
+		await expect(readFiringRecord(cooling, early, signal)).rejects.toThrow(
+			"No record of this firing"
+		);
+	});
 });
 
 describe("useRecordedLine", () => {
@@ -351,7 +383,7 @@ describe("useRecordedLine", () => {
 	interface Props {
 		connected?: boolean;
 		ended?: boolean;
-		firing?: { id: number; started_at: number };
+		firing?: RecordedFiring;
 		updatedAt?: number;
 	}
 
@@ -492,6 +524,24 @@ describe("useRecordedLine", () => {
 		expect(points()).toBe(16);
 	});
 
+	it("stops trying when a later page keeps answering HTTP 500", async () => {
+		const requests: string[] = [];
+		vi.stubGlobal("fetch", (url: string) => {
+			requests.push(url);
+			return Promise.resolve(
+				url === since(0)
+					? Response.json({ ...cooling, more: true })
+					: new Response(null, { status: 500 })
+			);
+		});
+		const { points, rerender } = render();
+		await settle(600_000);
+		rerender({ updatedAt: 5000 });
+		await settle(600_000);
+		expect(points()).toBeUndefined();
+		expect(requests).toEqual([0, 16, 0, 16, 0, 16].map(since));
+	});
+
 	it("keeps its line until every page of a top-up is in", async () => {
 		const kiln = serve({ ...cooling, cooling: null }, 4);
 		const { points, rerender } = render();
@@ -544,7 +594,7 @@ describe("useRecordedLine", () => {
 
 	it("doesn't ask firmware without firing ids", async () => {
 		const kiln = serve(cooling);
-		render({ firing: { id: 0, started_at: cooling.started_at } });
+		render({ firing: { ...cooling, id: 0 } });
 		await settle();
 		expect(kiln.requests).toEqual([]);
 	});

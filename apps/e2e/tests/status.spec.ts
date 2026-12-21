@@ -6,6 +6,9 @@ import recordedCooling from "../../../packages/contract/fixtures/firing/cooling.
 import recordedRunning from "../../../packages/contract/fixtures/firing/running.json" with {
 	type: "json",
 };
+import recordedGap from "../../../packages/contract/fixtures/firing/running-gap.json" with {
+	type: "json",
+};
 import bisque from "../../../packages/contract/fixtures/schedule-request/bisque.json" with {
 	type: "json",
 };
@@ -296,6 +299,22 @@ const LAST_COOLING_SAMPLE = /^Measured · .* · 83\.2 °C$/u;
 
 const measured = (page: Page) => page.getByText("Measured", { exact: true });
 
+/**
+ * The points in each unbroken stretch of each measured line, as drawn. Read
+ * from the SVG because the line has no text or role: the legend and the slider
+ * would say the same without it.
+ */
+const measuredStretches = (page: Page) =>
+	page.getByRole("slider", { name: "Schedule endpoints" }).evaluate((chart) =>
+		[...chart.querySelectorAll('path[stroke="var(--color-measured)"]')].map(
+			(path) =>
+				(path.getAttribute("d") ?? "")
+					.split("M")
+					.slice(1)
+					.map((stretch) => stretch.split("L").length)
+		)
+	);
+
 test.describe("the kiln's recorded firing", () => {
 	// 310 s in, so the clock is just past the record's last sample.
 	const now = (heating.started_at + 310) * 1000;
@@ -315,11 +334,30 @@ test.describe("the kiln's recorded firing", () => {
 		});
 		await page.goto("/#/status");
 		await expect(measured(page)).toBeVisible();
+		await expect.poll(() => measuredStretches(page)).toEqual([[6]]);
 		await page.clock.runFor(30_000);
 		await page.reload();
 		await expect(measured(page)).toBeVisible();
+		await expect.poll(() => measuredStretches(page)).toEqual([[6]]);
 		await expect(page.getByText(CLEARS)).toHaveCount(0);
 		expect(reads).toEqual(["?since=0", "?since=0"]);
+	});
+
+	it("leaves a gap in the line where the kiln has no samples", async ({
+		page,
+	}) => {
+		await page.clock.install({ time: now });
+		await page.route("**/kiln/state", (route) =>
+			route.fulfill({
+				json: { ...heating, id: recordedGap.id, temperature: null },
+			})
+		);
+		await page.route("**/kiln/firing?*", (route) =>
+			route.fulfill({ json: recordedGap })
+		);
+		await page.goto("/#/status");
+		await expect(measured(page)).toBeVisible();
+		await expect.poll(() => measuredStretches(page)).toEqual([[4, 2]]);
 	});
 
 	it("falls back to the live line when the kiln has no record", async ({
@@ -402,6 +440,8 @@ test.describe("the kiln's recorded firing", () => {
 		const chart = page.getByRole("slider", { name: "Schedule endpoints" });
 		await chart.press("End");
 		await expect(chart).toHaveAttribute("aria-valuetext", LAST_COOLING_SAMPLE);
+		// The firing and its cooling, then one sample after a gap.
+		await expect.poll(() => measuredStretches(page)).toEqual([[14, 1]]);
 	});
 });
 

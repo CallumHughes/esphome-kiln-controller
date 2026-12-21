@@ -120,3 +120,44 @@ test("carries the recorded line on with later live readings", () => {
 	];
 	expect(liveTail(recorded, later)).toEqual([later[2]]);
 });
+
+test("breaks the line where the kiln recorded a missing sample", () => {
+	const recorded = recordedLine({
+		...running,
+		samples: [101, null, null],
+	});
+	const after = { seconds: 135, measured: 90 };
+	// Within the slack, but the kiln was off at 60 and 120 s.
+	expect(liveTail(recorded, [after])).toEqual([after]);
+	expect(liveTail(recorded, [{ seconds: 50, measured: 100 }, after])).toEqual([
+		{ seconds: 0, measured: 101 },
+		{ seconds: 50, measured: 100 },
+		{ seconds: 60, measured: null },
+		after,
+	]);
+});
+
+test("bridges a short wait for the kiln's next sample", () => {
+	const recorded = recordedLine({ ...running, samples: [101] });
+	const after = { seconds: 135, measured: 90 };
+	expect(liveTail(recorded, [after])).toEqual([
+		{ seconds: 0, measured: 101 },
+		after,
+	]);
+});
+
+test("ends the live line at its first reading at or below a limit", () => {
+	const { result, rerender } = renderHook(
+		([seconds, measured]: [number, number]) =>
+			useMeasuredTrace({ seconds, measured }, 86_400, 50),
+		{ initialProps: [0, 50.2] as [number, number] }
+	);
+	rerender([5, 50.1]);
+	rerender([10, 49.9]);
+	rerender([15, 49.8]);
+	rerender([200, 50.1]);
+	expect(result.current).toEqual([
+		{ seconds: 0, measured: 50.2 },
+		{ seconds: 10, measured: 49.9 },
+	]);
+});

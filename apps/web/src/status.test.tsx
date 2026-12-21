@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import recordedCooling from "../../../packages/contract/fixtures/firing/cooling.json";
 import recordedRunning from "../../../packages/contract/fixtures/firing/running.json";
+import recordedGap from "../../../packages/contract/fixtures/firing/running-gap.json";
 import firingNone from "../../../packages/contract/fixtures/response/firing-none.json";
 import cooling from "../../../packages/contract/fixtures/state/cooling.json";
 import finished from "../../../packages/contract/fixtures/state/finished.json";
@@ -26,6 +27,7 @@ import { Status } from "./status";
 
 afterEach(() => {
 	cleanup();
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 });
 
@@ -606,6 +608,29 @@ test("opening guidance stays steady through normal polling", async () => {
 const CLEARS = "Leaving or reloading this page clears the measured line.";
 const LAST_SAMPLE = /^Measured · .* · 83\.2 °C$/u;
 
+/** The measured lines' path data as drawn: the recorded line, then the live. */
+function measuredPaths() {
+	return [
+		...screen
+			.getByRole("slider")
+			.querySelectorAll('path[stroke="var(--color-measured)"]'),
+	].map((path) => path.getAttribute("d") ?? "");
+}
+
+/** jsdom has no layout, and Recharts draws nothing in a box without a size. */
+function layOutChart() {
+	vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(640);
+	vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
+}
+
+/** How many points each unbroken stretch of a drawn line has. */
+function stretches(path = "") {
+	return path
+		.split("M")
+		.slice(1)
+		.map((stretch) => stretch.split("L").length);
+}
+
 // /kiln/state for the firing in the cooling record fixture, which ran 545 s.
 const recordedLast = {
 	...lastCooling,
@@ -750,4 +775,123 @@ test("tops the record up when the firing ends", async () => {
 	expect(screen.getByText("Last firing")).toBeDefined();
 	expect(screen.getByRole("slider")).toBeDefined();
 	expect(requests).toEqual(["/kiln/firing?since=0", "/kiln/firing?since=9"]);
+});
+
+test("draws the recorded line, broken at its gaps", async () => {
+	layOutChart();
+	vi.useFakeTimers({ now: (heating.started_at + 1000) * 1000 });
+	const firing = { ...heating, id: recordedGap.id, temperature: null };
+	renderStatus(
+		async () => Response.json(firing),
+		undefined,
+		async () => Response.json(recordedGap)
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	// Four samples, three missing, then two. No reading, so no live line.
+	expect(measuredPaths().map(stretches)).toEqual([[4, 2]]);
+});
+
+test("draws the cooling on from the firing, broken at its gap", async () => {
+	layOutChart();
+	renderStatus(
+		async () =>
+			Response.json({
+				...recordedLast,
+				temperature: null,
+				opening: { ...lastCooling.opening, phase: "unknown", valid_for_ms: 0 },
+			}),
+		undefined,
+		async () => Response.json(recordedCooling)
+	);
+	await screen.findByText("Measured");
+	expect(measuredPaths().map(stretches)).toEqual([[14, 1]]);
+});
+
+test("ends the cooling line at the first reading ready to open", async () => {
+	const { started_at } = recordedCooling;
+	vi.useFakeTimers({ now: (started_at + 1200) * 1000 });
+	const kiln = { state: { ...recordedLast, temperature: 50.1 } };
+	renderStatus(
+		async () => Response.json(kiln.state),
+		undefined,
+		async () => Response.json(recordedCooling)
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	const opening = { ...recordedLast.opening, phase: "ready" };
+	kiln.state = { ...recordedLast, opening, temperature: 49.9 };
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(measuredReading()).toContain("49.9 °C");
+	kiln.state = { ...recordedLast, opening, temperature: 30 };
+	await act(() => vi.advanceTimersByTimeAsync(300_000));
+	expect(measuredReading()).toContain("49.9 °C");
+});
+
+test("adds nothing to a cooling the kiln recorded to the end", async () => {
+	const { started_at } = recordedCooling;
+	vi.useFakeTimers({ now: (started_at + 40_000) * 1000 });
+	renderStatus(
+		async () =>
+			Response.json({
+				...recordedLast,
+				opening: { ...recordedLast.opening, phase: "ready" },
+				temperature: 20,
+			}),
+		undefined,
+		async () =>
+			Response.json({
+				...recordedCooling,
+				cooling: { ...recordedCooling.cooling, samples: [100.1, 49.8] },
+			})
+	);
+	await act(() => vi.advanceTimersByTimeAsync(5100));
+	expect(measuredReading()).toContain("49.8 °C");
+});
+
+test("drops the live line when a new firing reuses the id", async () => {
+	vi.useFakeTimers({ now: (heating.started_at + 12_000) * 1000 });
+	const kiln = { state: heating as object };
+	renderStatus(async () => Response.json(kiln.state));
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Measured")).toBeDefined();
+	kiln.state = {
+		...heating,
+		started_at: heating.started_at + 12_000,
+		temperature: null,
+	};
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(screen.queryByText("Measured")).toBeNull();
+});
+
+test("reads again when an untimed last firing is replaced by one with its id", async () => {
+	const untimed = (name: string, sample: number) => {
+		const firing = {
+			id: 1,
+			schedule: { ...recordedCooling.schedule, name },
+			started_at: 0,
+		};
+		return {
+			record: {
+				...recordedCooling,
+				...firing,
+				cooling: { ...recordedCooling.cooling, samples: [sample] },
+			},
+			state: {
+				...recordedLast,
+				last_firing: { ...recordedLast.last_firing, ...firing, ended_at: 0 },
+			},
+		};
+	};
+	vi.useFakeTimers();
+	const kiln = { now: untimed("First", 99) };
+	renderStatus(
+		async () => Response.json(kiln.now.state),
+		undefined,
+		async () => Response.json(kiln.now.record)
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(measuredReading()).toContain("99 °C");
+	kiln.now = untimed("Second", 60);
+	await act(() => vi.advanceTimersByTimeAsync(5100));
+	expect(screen.getByText("Second")).toBeDefined();
+	expect(measuredReading()).toContain("60 °C");
 });

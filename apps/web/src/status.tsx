@@ -31,13 +31,12 @@ import {
 	CardTitle,
 } from "@/components/ui/card";
 import { useArrival } from "@/lib/arrival";
-import { RECORD_LIMITS, useRecordedLine } from "@/lib/firing-record";
 import {
-	firingIdentity,
-	hasPlan,
-	isPlannable,
-	useKilnState,
-} from "@/lib/kiln-state";
+	chartIdentity,
+	RECORD_LIMITS,
+	useRecordedLine,
+} from "@/lib/firing-record";
+import { hasPlan, isPlannable, useKilnState } from "@/lib/kiln-state";
 import type { Sample } from "@/lib/measured-trace";
 import { liveTail, useMeasuredTrace } from "@/lib/measured-trace";
 import { describeCheckpoint, describeResetReason } from "@/lib/recovery";
@@ -46,6 +45,7 @@ import {
 	remainingSeconds,
 	schedulePlot,
 } from "@/lib/schedule-plot";
+import { ChartBoundary } from "./chart-boundary";
 import {
 	DiscardFiringDialog,
 	RecoveryReasons,
@@ -208,13 +208,15 @@ function FiringPlan({
 							Elapsed · {formatDuration(elapsed)}
 						</span>
 					) : null}
-					<ScheduleProfile
-						{...plot}
-						latest={latest}
-						measured={measured.length ? measured : undefined}
-						recorded={recorded?.points}
-						startedAt={timed ? started_at : undefined}
-					/>
+					<ChartBoundary>
+						<ScheduleProfile
+							{...plot}
+							latest={latest}
+							measured={measured.length ? measured : undefined}
+							recorded={recorded?.points}
+							startedAt={timed ? started_at : undefined}
+						/>
+					</ChartBoundary>
 				</>
 			) : (
 				<p>Already at the target temperature with no hold.</p>
@@ -475,18 +477,25 @@ function LastFiringChart({
 		updatedAt,
 	});
 	// The record isn't polled, so live readings carry the line on while the
-	// kiln cools. They can only be placed on it if the start is known.
+	// kiln cools, up to the first at or below the opening threshold. They can
+	// only be placed on it if the start is known.
+	const { opening } = state;
+	const threshold = opening?.ready_temperature;
 	const reading: Sample | undefined =
 		connected &&
 		started_at > 0 &&
-		state.opening?.phase === "cooling" &&
+		(opening?.phase === "cooling" || opening?.phase === "ready") &&
 		typeof state.temperature === "number"
 			? {
 					seconds: Math.max(0, updatedAt / 1000 - started_at),
 					measured: state.temperature,
 				}
 			: undefined;
-	const live = useMeasuredTrace(reading, COOLING.samples * COOLING.interval);
+	const live = useMeasuredTrace(
+		reading,
+		COOLING.samples * COOLING.interval,
+		threshold
+	);
 	const plot = useMemo(
 		() => schedulePlot(schedule.steps, start_temperature),
 		[schedule, start_temperature]
@@ -495,7 +504,14 @@ function LastFiringChart({
 	if (!(recorded && end)) {
 		return null;
 	}
-	const measured = liveTail(recorded, live);
+	// The kiln stops recording there too. Once its record is complete, readings
+	// from hours later say nothing about the cooling.
+	const complete =
+		threshold !== undefined &&
+		[end, ...live].every(
+			(point) => point.measured === null || point.measured <= threshold
+		);
+	const measured = complete ? [] : liveTail(recorded, live);
 	const newest = measured.at(-1) ?? end;
 	return (
 		<ScheduleProfile
@@ -570,13 +586,14 @@ function LastFiring({
 					))}
 				</dl>
 				{hasPlan(last) ? (
-					<LastFiringChart
-						connected={connected}
-						key={`${last.id} ${last.started_at}`}
-						last={last}
-						state={state}
-						updatedAt={updatedAt}
-					/>
+					<ChartBoundary key={chartIdentity(last)}>
+						<LastFiringChart
+							connected={connected}
+							last={last}
+							state={state}
+							updatedAt={updatedAt}
+						/>
+					</ChartBoundary>
 				) : null}
 				<StepList steps={last.schedule.steps} />
 			</CardContent>
@@ -668,7 +685,7 @@ function Firing({
 							<FiringPlan
 								confirmed={confirmed}
 								connected={connected}
-								key={firingIdentity(state)}
+								key={chartIdentity(state)}
 								state={state}
 								updatedAt={updatedAt}
 							/>
