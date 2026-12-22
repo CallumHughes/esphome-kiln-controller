@@ -21,6 +21,8 @@ jobs:
     outputs:
       firmware: ${{ steps.filter.outputs.firmware }}
       e2e: ${{ steps.filter.outputs.e2e }}
+      compile: ${{ steps.filter.outputs.compile }}
+      pages: ${{ steps.filter.outputs.pages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,14 +34,23 @@ jobs:
           # A failed diff fails this job, and then nothing is skipped.
           git diff -z --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/files"
           firmware=false
+          compile=false
           e2e=false
+          pages=false
           while IFS= read -r -d '' file; do
             echo "$file"
-            # The firmware tests also read the contract's fixtures and JSON
-            # Schema, and run through pnpm.
+            # What every job runs through.
             case "$file" in
-              firmware/* | packages/contract/* | .github/workflows/ci.yml) firmware=true ;;
-              package.json | pnpm-lock.yaml | pnpm-workspace.yaml | .npmrc | .nvmrc) firmware=true ;;
+              package.json | pnpm-lock.yaml | pnpm-workspace.yaml | .npmrc | .nvmrc | .github/workflows/ci.yml)
+                firmware=true compile=true e2e=true pages=true ;;
+            esac
+            # The firmware tests also read the contract's fixtures and JSON Schema.
+            case "$file" in
+              firmware/* | packages/contract/*) firmware=true ;;
+            esac
+            case "$file" in
+              firmware/test/* | firmware/*.md) ;;
+              firmware/* | .github/workflows/firmware.yml) compile=true ;;
             esac
             # e2e runs unless every file is docs or firmware. Tailwind reads
             # class names from Markdown in apps/web, so that counts.
@@ -48,9 +59,12 @@ jobs:
               docs/* | firmware/* | *.md) ;;
               *) e2e=true ;;
             esac
+            # The site is the UI's build, which includes NOTICE.
+            case "$file" in
+              apps/web/* | packages/* | NOTICE | .github/workflows/pages*.yml) pages=true ;;
+            esac
           done < "$RUNNER_TEMP/files"
-          echo "firmware=$firmware" | tee -a "$GITHUB_OUTPUT"
-          echo "e2e=$e2e" | tee -a "$GITHUB_OUTPUT"
+          printf '%s\n' "firmware=$firmware" "compile=$compile" "e2e=$e2e" "pages=$pages" | tee -a "$GITHUB_OUTPUT"
 
   js:
     # Always runs: the simulator's parity test reads the firmware's test names,
@@ -96,28 +110,15 @@ jobs:
       - name: Test
         run: pnpm --filter firmware --fail-if-no-match test
 
-  check:
-    # The one check main requires, so it must fail if the JS or firmware tests
-    # do, or if the firmware tests were skipped for any reason but the filter.
-    needs: [ changes, js, firmware-test ]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Required jobs passed
-        env:
-          JS: ${{ needs.js.result }}
-          FIRMWARE: ${{ needs.firmware-test.result }}
-          CHANGES: ${{ needs.changes.result }}
-          FIRMWARE_CHANGED: ${{ needs.changes.outputs.firmware }}
-        run: |
-          echo "js: $JS, firmware-test: $FIRMWARE, changes: $CHANGES, firmware changed: $FIRMWARE_CHANGED"
-          test "$JS" = success
-          if [ "$FIRMWARE" = skipped ]; then
-            test "$CHANGES" = success
-            test "$FIRMWARE_CHANGED" = false
-          else
-            test "$FIRMWARE" = success
-          fi
+  firmware-compile:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.compile != 'false' }}
+    uses: ./.github/workflows/firmware.yml
+
+  pages-build:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.pages != 'false' }}
+    uses: ./.github/workflows/pages-build.yml
 
   e2e:
     needs: changes
@@ -156,3 +157,39 @@ jobs:
             apps/e2e/playwright-report
             apps/e2e/test-results
           retention-days: 14
+
+  check:
+    # The one check main requires, and what auto-merge waits for. It fails if any
+    # job here does, or if one was skipped for any reason but the filter. Add
+    # every new job to `needs` and to the script.
+    needs: [ changes, js, firmware-test, firmware-compile, pages-build, e2e ]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Required jobs passed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          JS: ${{ needs.js.result }}
+          FIRMWARE_TEST: ${{ needs.firmware-test.result }}
+          FIRMWARE_TEST_APPLIES: ${{ needs.changes.outputs.firmware }}
+          FIRMWARE_COMPILE: ${{ needs.firmware-compile.result }}
+          FIRMWARE_COMPILE_APPLIES: ${{ needs.changes.outputs.compile }}
+          PAGES_BUILD: ${{ needs.pages-build.result }}
+          PAGES_BUILD_APPLIES: ${{ needs.changes.outputs.pages }}
+          E2E: ${{ needs.e2e.result }}
+          E2E_APPLIES: ${{ needs.changes.outputs.e2e }}
+        run: |
+          failed=0
+          require() { # name, result, what the filter said
+            echo "$1: $2"
+            if [ "$2" = success ]; then return; fi
+            if [ "$2" = skipped ] && [ "$CHANGES" = success ] && [ "$3" = false ]; then return; fi
+            echo "::error::$1 is required and was: $2"
+            failed=1
+          }
+          require js "$JS" true
+          require firmware-test "$FIRMWARE_TEST" "$FIRMWARE_TEST_APPLIES"
+          require firmware-compile "$FIRMWARE_COMPILE" "$FIRMWARE_COMPILE_APPLIES"
+          require pages-build "$PAGES_BUILD" "$PAGES_BUILD_APPLIES"
+          require e2e "$E2E" "$E2E_APPLIES"
+          exit "$failed"

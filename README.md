@@ -81,8 +81,8 @@ browser test, run `pnpm --filter e2e exec playwright install chromium`.
 
 The device serves the page itself and loads the UI from the `css_url` / `js_url`
 in its ESPHome config. `.github/workflows/pages.yml` builds the UI for changes to
-`apps/web/`, `packages/`, the pnpm lockfile or workspace file, and the
-workflow itself. Pull requests only build. Matching pushes to `main`
+`apps/web/`, `packages/`, the pnpm lockfile or workspace file, and the Pages
+workflows. Pull requests only build, as part of CI. Matching pushes to `main`
 automatically publish the build to GitHub Pages, at the site root and under
 `react/`, after the build succeeds. To redeploy manually, choose Actions →
 Deploy to GitHub Pages → Run workflow on `main`.

@@ -20,7 +20,7 @@ Only the essentials are kept here.
 
 - `pnpm dev`: the UI's dev server plus the kiln simulator, which the UI talks to by default. Set `KILN_DEVICE_URL` in `apps/web/.env.local` to proxy to a real kiln instead. `SIM_SPEED=3600 pnpm dev` runs firings faster.
 - `pnpm e2e`: builds the UI and runs the Playwright suite against the simulator (`apps/e2e/AGENTS.md`).
-- `pnpm build`, `pnpm check-types`, `pnpm test`. `pnpm test` runs one package at a time, because the C++ build and the web tests competing for CPU made tests time out. CI runs the firmware tests in their own job. `main` requires only the `check` job, so a new job that must pass goes in its `needs` and its script. Run `pnpm check` for the same Ultracite checks as CI and `pnpm fix` to apply fixes.
+- `pnpm build`, `pnpm check-types`, `pnpm test`. `pnpm test` runs one package at a time, because the C++ build and the web tests competing for CPU made tests time out. CI runs the firmware tests in their own job. `main` requires only the `check` job, which auto-merge waits for. It passes when every other `ci.yml` job passed or was skipped by the path filter, so add new jobs to its `needs` and its script. Run `pnpm check` for the same Ultracite checks as CI and `pnpm fix` to apply fixes.
 - `pnpm firmware:compile`: ESPHome compile. See `firmware/AGENTS.md` first.
 
 ## Always true

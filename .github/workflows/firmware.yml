@@ -2,30 +2,14 @@ name: Firmware
 
 # Compiles the example device config against this checkout's kiln_api
 # component (compile:local), not the copy on GitHub main that
-# devices/example_kiln_api.yml pulls. A separate workflow so its path filter skips it
-# for UI-only changes. The host tests in firmware/test run in ci.yml's
-# firmware-test job.
+# devices/example_kiln_api.yml pulls. ci.yml calls it when a PR changes what it
+# compiles, and on main, so the required `check` job covers it. The host tests in
+# firmware/test run in ci.yml's firmware-test job.
 on:
-  push:
-    branches: [ main ]
-    paths:
-      - firmware/**
-      - "!firmware/test/**"
-      - "!firmware/**.md"
-      - .github/workflows/firmware.yml
-  pull_request:
-    paths:
-      - firmware/**
-      - "!firmware/test/**"
-      - "!firmware/**.md"
-      - .github/workflows/firmware.yml
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: firmware-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   compile:
