@@ -1,3 +1,7 @@
+# WARNING: this controls mains-powered heating equipment. Read "Safety" before
+# you connect a heater:
+# https://github.com/CallumHughes/esphome-kiln-controller#safety
+
 # Example kiln controller: M5Stack AtomS3 (ESP32-S3) with a KMeter-ISO
 # thermocouple amplifier on the Grove port and an SSR on G38.
 #
@@ -164,6 +168,9 @@ climate:
 # heater off would stall it silently at the current step.
 # This only sees a sensor that reports NaN. The KMeter-ISO publishes nothing when
 # it stops responding: kiln_api itself ends the firing after 30 s of that.
+# Neither check catches a reading that is wrong but plausible, or can stop an SSR
+# that has failed closed. They don't replace an independent over-temperature
+# cut-off.
 interval:
   - interval: 5s
     then:

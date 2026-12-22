@@ -5,6 +5,11 @@ The UI lives in this monorepo at [`apps/web`](../apps/web).
 
 ## Quickstart
 
+> [!WARNING]
+> This controls mains-powered heating equipment, and a fault can cause fire,
+> serious injury or death. Read [Safety](../README.md#safety) before you
+> connect a heater.
+
 From the `firmware/` directory, make a private copy of the [example](devices/example_kiln_api.yml).
 
 ```sh
@@ -23,9 +28,6 @@ component needs ESP-IDF (`esp32: framework: type: esp-idf`) and ESPHome ≥ 2026
 The most important piece is the climate component with the `kiln` id, that is where
 this module interacts with. How you then implement the `sensor` and `heat_output`
 doesn't really matter.
-
-If there is some interest I might make some prefabbed PCB's, thumbs up this issue
-if interested [#1](https://github.com/kiln-controller/esphome-kiln-api/issues/1)
 
 Upload this using [esphome cli](https://esphome.io/guides/getting_started_command_line/):
 ```
