@@ -1,3 +1,15 @@
+import { ERROR_REASONS } from "@esphome-kiln-controller/contract";
+import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
+import type { Page } from "@playwright/test";
+import recordedCooling from "../../../packages/contract/fixtures/firing/cooling.json" with {
+	type: "json",
+};
+import recordedRunning from "../../../packages/contract/fixtures/firing/running.json" with {
+	type: "json",
+};
+import recordedGap from "../../../packages/contract/fixtures/firing/running-gap.json" with {
+	type: "json",
+};
 import bisque from "../../../packages/contract/fixtures/schedule-request/bisque.json" with {
 	type: "json",
 };
@@ -7,6 +19,7 @@ import heating from "../../../packages/contract/fixtures/state/heating-ramp.json
 import cooling from "../../../packages/contract/fixtures/state/last-cooling.json" with {
 	type: "json",
 };
+import { coolingAt90 } from "./cooling-kiln";
 import { expect, test as it, test } from "./fixtures";
 import { resetKiln } from "./reset-kiln";
 
@@ -79,6 +92,9 @@ test("highlights the active step in both system colour schemes", async ({
 	await page.route("**/kiln/state", (route) =>
 		route.fulfill({ json: heating })
 	);
+	await page.route("**/kiln/firing?*", (route) =>
+		route.fulfill({ json: recordedRunning })
+	);
 	await page.emulateMedia({ colorScheme: "light" });
 	await page.goto("/#/status");
 	const steps = page
@@ -109,6 +125,8 @@ test("runs on a device page with only the two external assets and preserves scro
 			route.fulfill({ path: `../web/dist/${file}` })
 		);
 	}
+	const steps = Array.from({ length: 30 }, () => [80, 600, 0]);
+	const { name } = heating.schedule;
 	let { temperature } = heating;
 	const requests: string[] = [];
 	await page.route(`${device}/**`, (route) => {
@@ -128,10 +146,15 @@ test("runs on a device page with only the two external assets and preserves scro
 					...heating,
 					temperature,
 					schedule: {
-						...heating.schedule,
-						steps: new Array(30).fill(heating.schedule.steps[0]),
+						name,
+						steps_hash: stepsHash(steps),
 					},
 				},
+			});
+		}
+		if (path === "/kiln/firing") {
+			return route.fulfill({
+				json: { ...recordedRunning, schedule: { name, steps } },
 			});
 		}
 		return route.abort();
@@ -146,6 +169,9 @@ test("runs on a device page with only the two external assets and preserves scro
 		"font-weight",
 		"600"
 	);
+	await expect(
+		page.getByRole("list", { name: "Schedule steps" }).getByRole("listitem")
+	).toHaveCount(steps.length);
 	await page.evaluate(() => window.scrollTo(0, 250));
 	const scroll = await page.evaluate(() => window.scrollY);
 	expect(scroll).toBeGreaterThan(0);
@@ -158,7 +184,14 @@ test("runs on a device page with only the two external assets and preserves scro
 			() => document.documentElement.scrollWidth <= window.innerWidth
 		)
 	).toBe(true);
-	expect([...new Set(requests)]).toEqual(["GET /kiln/state"]);
+	// Only compact state is polled. The 30 steps came from one record.
+	expect([...new Set(requests)]).toEqual([
+		"GET /kiln/state",
+		"GET /kiln/firing",
+	]);
+	expect(
+		requests.filter((request) => request === "GET /kiln/firing")
+	).toHaveLength(1);
 });
 
 const LAST_ENDPOINT = /Step 3 · Hold end .*700 °C/u;
@@ -166,6 +199,36 @@ const LAST_ENDPOINT = /Step 3 · Hold end .*700 °C/u;
 test.describe("active simulator firing", () => {
 	it.beforeEach(resetKiln);
 	it.afterEach(resetKiln);
+
+	it("can stop before the schedule arrives from the first firing page", async ({
+		page,
+		request,
+		statusPage,
+	}) => {
+		expect((await request.post("/kiln/schedule", { data: bisque })).ok()).toBe(
+			true
+		);
+		await page.route("**/kiln/firing?*", () => undefined);
+		const pending = page.waitForRequest("**/kiln/firing?since=0");
+		await statusPage.goto();
+		await pending;
+		await expect(
+			page.getByRole("heading", { name: bisque.name })
+		).toBeVisible();
+		await expect(
+			page.getByRole("list", { name: "Schedule steps" })
+		).toHaveCount(0);
+		await page.getByRole("button", { name: "Stop firing" }).click();
+		const stopped = page.waitForResponse("**/kiln/schedule/cancel");
+		await page
+			.getByRole("alertdialog")
+			.getByRole("button", { name: "Stop firing" })
+			.click();
+		expect((await stopped).ok()).toBe(true);
+		expect(await (await request.get("/kiln/state")).json()).toMatchObject({
+			running: false,
+		});
+	});
 
 	it("inspects the planned curve across live updates", async ({
 		request,
@@ -177,7 +240,17 @@ test.describe("active simulator firing", () => {
 			data: bisque,
 		});
 		expect(response.ok()).toBe(true);
+		const poll = page.waitForResponse("**/kiln/state");
+		const record = page.waitForResponse("**/kiln/firing?since=0");
 		await statusPage.goto();
+		expect((await (await poll).json()).schedule).toEqual({
+			name: bisque.name,
+			steps_hash: stepsHash(bisque.schedule),
+		});
+		expect((await (await record).json()).schedule).toEqual({
+			name: bisque.name,
+			steps: bisque.schedule,
+		});
 		await expect(
 			page.getByRole("heading", { name: bisque.name })
 		).toBeVisible();
@@ -227,6 +300,11 @@ test("labels overnight firings with local dates and times", async ({
 	await page.route("**/kiln/state", (route) =>
 		route.fulfill({ json: { ...heating, started_at: startedAt } })
 	);
+	await page.route("**/kiln/firing?*", (route) =>
+		route.fulfill({
+			json: { ...recordedRunning, started_at: startedAt, samples: [] },
+		})
+	);
 	await page.goto("/#/status");
 	await expect(page.getByText("Local time")).toBeVisible();
 	const chart = page.getByRole("slider", { name: "Schedule endpoints" });
@@ -250,11 +328,29 @@ test("labels overnight firings with local dates and times", async ({
 	);
 });
 
+const ADVISORY = "Advisory opening threshold · 50 °C";
+const COOL_ESTIMATE = /^Estimated to reach 50 °C ·/u;
+
 test("shows the last firing while cooling and updates at the threshold", async ({
 	page,
 	polls,
 }) => {
 	let reading = cooling;
+	await page.route("**/kiln/firing?*", (route) =>
+		route.fulfill({
+			json: {
+				...recordedRunning,
+				id: cooling.last_firing.id,
+				started_at: cooling.last_firing.started_at,
+				start_temperature: cooling.last_firing.start_temperature,
+				schedule: {
+					name: cooling.last_firing.schedule.name,
+					steps: [[200, 600, 5]],
+				},
+				samples: [],
+			},
+		})
+	);
 	await page.route("**/kiln/state", (route) =>
 		route.fulfill({ json: reading })
 	);
@@ -263,6 +359,10 @@ test("shows the last firing while cooling and updates at the threshold", async (
 	await expect(
 		page.getByText("Heater off. Keep the kiln closed.")
 	).toBeVisible();
+	// The record has no cooling samples, so there's no estimate.
+	const advisory = page.getByText(ADVISORY, { exact: true });
+	await expect(advisory).toBeVisible();
+	await expect(page.getByText(COOL_ESTIMATE)).toHaveCount(0);
 	await expect(page.getByRole("heading", { name: "Bisque" })).toBeVisible();
 	reading = {
 		...cooling,
@@ -273,4 +373,231 @@ test("shows the last firing while cooling and updates at the threshold", async (
 	await expect(
 		page.getByRole("heading", { name: "Ready to open" })
 	).toBeVisible();
+	await expect(advisory).toBeVisible();
+});
+
+const CLEARS = "Leaving or reloading this page clears the measured line.";
+const COOLING_RATE = /^Cooling (?:at|rate)/u;
+const LAST_COOLING_SAMPLE = /^Cooling · .* · 83\.2 °C$/u;
+
+const measured = (page: Page) => page.getByText("Measured", { exact: true });
+
+/**
+ * The points in each unbroken stretch of each line of this colour, as drawn. Read
+ * from the SVG because the line has no text or role: the legend and the slider
+ * would say the same without it.
+ */
+const stretches = (page: Page, line: "cooling" | "measured") =>
+	page.getByRole("slider", { name: "Schedule endpoints" }).evaluate(
+		(chart, color) =>
+			[...chart.querySelectorAll(`path[stroke="${color}"]`)].map((path) =>
+				(path.getAttribute("d") ?? "")
+					.split("M")
+					.slice(1)
+					.map((stretch) => stretch.split("L").length)
+			),
+		`var(--color-${line})`
+	);
+const measuredStretches = (page: Page) => stretches(page, "measured");
+
+test.describe("the kiln's recorded firing", () => {
+	// 310 s in, so the clock is just past the record's last sample.
+	const now = (heating.started_at + 310) * 1000;
+
+	it("draws the same line after a reload, reading it once each time", async ({
+		page,
+	}) => {
+		const reads: string[] = [];
+		await page.clock.install({ time: now });
+		await page.route("**/kiln/state", (route) =>
+			// No reading, so only the record can draw the measured line.
+			route.fulfill({ json: { ...heating, temperature: null } })
+		);
+		await page.route("**/kiln/firing?*", (route) => {
+			reads.push(new URL(route.request().url()).search);
+			return route.fulfill({ json: recordedRunning });
+		});
+		await page.goto("/#/status");
+		await expect(measured(page)).toBeVisible();
+		await expect.poll(() => measuredStretches(page)).toEqual([[6]]);
+		await page.clock.runFor(30_000);
+		await page.reload();
+		await expect(measured(page)).toBeVisible();
+		await expect.poll(() => measuredStretches(page)).toEqual([[6]]);
+		await expect(page.getByText(CLEARS)).toHaveCount(0);
+		expect(reads).toEqual(["?since=0", "?since=0"]);
+	});
+
+	it("leaves a gap in the line where the kiln has no samples", async ({
+		page,
+	}) => {
+		await page.clock.install({ time: now });
+		await page.route("**/kiln/state", (route) =>
+			route.fulfill({
+				json: { ...heating, id: recordedGap.id, temperature: null },
+			})
+		);
+		await page.route("**/kiln/firing?*", (route) =>
+			route.fulfill({ json: recordedGap })
+		);
+		await page.goto("/#/status");
+		await expect(measured(page)).toBeVisible();
+		await expect.poll(() => measuredStretches(page)).toEqual([[4, 2]]);
+	});
+
+	it("keeps live readings and Stop available when the kiln has no record", async ({
+		page,
+	}) => {
+		await page.clock.install({ time: now });
+		await page.route("**/kiln/state", (route) =>
+			route.fulfill({ json: heating })
+		);
+		await page.route("**/kiln/firing?*", (route) =>
+			route.fulfill({
+				status: 404,
+				json: { status: "error", reason: ERROR_REASONS.firingNone },
+			})
+		);
+		const missing = page.waitForResponse("**/kiln/firing?*");
+		await page.goto("/#/status");
+		expect((await missing).status()).toBe(404);
+		await expect(page.getByText("312.5", { exact: true })).toBeVisible();
+		await expect(
+			page.getByRole("list", { name: "Schedule steps" })
+		).toHaveCount(0);
+		await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+		await expect(page.getByRole("alert")).toHaveCount(0);
+		await expect(
+			page.getByRole("button", { name: "Stop firing" })
+		).toBeEnabled();
+	});
+
+	it("stops the firing while a page of its record is still on the way", async ({
+		page,
+	}) => {
+		const failed: string[] = [];
+		page.on("requestfailed", (request) => failed.push(request.url()));
+		await page.clock.install({ time: now });
+		await page.route("**/kiln/state", (route) =>
+			route.fulfill({ json: heating })
+		);
+		await page.route("**/kiln/firing?*", (route) => {
+			const first = route.request().url().endsWith("since=0");
+			// The second page never arrives.
+			return first
+				? route.fulfill({ json: { ...recordedRunning, more: true } })
+				: undefined;
+		});
+		await page.route("**/kiln/schedule/cancel", (route) =>
+			route.fulfill({ json: { status: "ok" } })
+		);
+		const second = page.waitForRequest("**/kiln/firing?since=6");
+		await page.goto("/#/status");
+		await second;
+		// Live readings and Stop remain available while the record is incomplete.
+		await expect(page.getByText("312.5", { exact: true })).toBeVisible();
+		await page.getByRole("button", { name: "Stop firing" }).click();
+		const stopped = page.waitForResponse("**/kiln/schedule/cancel");
+		await page
+			.getByRole("alertdialog")
+			.getByRole("button", { name: "Stop firing" })
+			.click();
+		expect((await stopped).ok()).toBe(true);
+		expect(failed.some((url) => url.endsWith("since=6"))).toBe(true);
+	});
+
+	it("draws the last firing's cooling", async ({ page }) => {
+		const { id, schedule, started_at } = recordedCooling;
+		await page.route("**/kiln/state", (route) =>
+			route.fulfill({
+				json: {
+					...cooling,
+					// Without a reading the line ends at the last recorded sample.
+					temperature: null,
+					opening: { ...cooling.opening, phase: "unknown", valid_for_ms: 0 },
+					last_firing: {
+						...cooling.last_firing,
+						id,
+						schedule: {
+							name: schedule.name,
+							steps_hash: stepsHash(schedule.steps),
+						},
+						started_at,
+					},
+				},
+			})
+		);
+		await page.route("**/kiln/firing?*", (route) =>
+			route.fulfill({ json: recordedCooling })
+		);
+		await page.goto("/#/status");
+		await expect(
+			page.getByRole("heading", { name: "Last firing" })
+		).toBeVisible();
+		const chart = page.getByRole("slider", { name: "Schedule endpoints" });
+		await chart.press("End");
+		await expect(chart).toHaveAttribute("aria-valuetext", LAST_COOLING_SAMPLE);
+		// The firing up to where the cooling starts, then the cooling with one
+		// sample after a gap.
+		await expect.poll(() => measuredStretches(page)).toEqual([[11]]);
+		expect(await stretches(page, "cooling")).toEqual([[4, 1]]);
+		// The gap leaves too few samples, and the sensor has no reading.
+		await expect(page.getByText(COOLING_RATE)).toHaveCount(0);
+		await expect(page.getByText(COOL_ESTIMATE)).toHaveCount(0);
+	});
+
+	it("shows the cooling rate and estimate at once, also after a reload", async ({
+		page,
+	}) => {
+		const { state, record } = coolingAt90;
+		await page.route("**/kiln/state", (route) =>
+			route.fulfill({ json: state })
+		);
+		await page.route("**/kiln/firing?*", (route) =>
+			route.fulfill({ json: record })
+		);
+		await page.goto("/#/status");
+		const rate = page.getByText("Cooling at 90 °C/h", { exact: true });
+		const estimate = page.getByText(COOL_ESTIMATE);
+		await expect(rate).toBeVisible();
+		await expect(estimate).toBeVisible();
+		await page.reload();
+		await expect(rate).toBeVisible();
+		await expect(estimate).toBeVisible();
+		await expect(
+			page.getByText("Heater off. Keep the kiln closed.")
+		).toBeVisible();
+		await expect(page.getByText(ADVISORY)).toHaveCount(0);
+	});
+});
+
+test.describe("a firing recorded by the simulator", () => {
+	it.beforeEach(resetKiln);
+	it.afterEach(resetKiln);
+
+	it("keeps its line across a reload and shows it once stopped", async ({
+		page,
+		polls,
+		request,
+	}) => {
+		const started = await request.post("/kiln/schedule", { data: bisque });
+		expect(started.ok()).toBe(true);
+		await page.goto("/#/status");
+		await expect(measured(page)).toBeVisible();
+		await page.reload();
+		await expect(measured(page)).toBeVisible();
+		await expect(page.getByText(CLEARS)).toHaveCount(0);
+
+		const cancelled = await request.post("/kiln/schedule/cancel");
+		expect(cancelled.ok()).toBe(true);
+		await polls.until((expectSoon) =>
+			expectSoon(
+				page.getByRole("heading", { name: "Last firing" })
+			).toBeVisible()
+		);
+		await expect(
+			page.getByRole("slider", { name: "Schedule endpoints" })
+		).toBeVisible();
+		await expect(measured(page)).toBeVisible();
+	});
 });

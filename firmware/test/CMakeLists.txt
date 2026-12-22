@@ -37,6 +37,8 @@ add_executable(kiln_api_tests
   unit/schedule_library_test.cpp
   unit/firing_store_test.cpp
   unit/firing_recovery_test.cpp
+  unit/firing_recorder_test.cpp
+  unit/firing_recorder_flash_test.cpp
   simulation/firing_simulation_test.cpp
   contract/contract_test.cpp
   ${COMPONENT_DIR}/schedule_runner.cpp
@@ -44,6 +46,7 @@ add_executable(kiln_api_tests
   ${COMPONENT_DIR}/schedule_library.cpp
   ${COMPONENT_DIR}/firing_store.cpp
   ${COMPONENT_DIR}/firing_recovery.cpp
+  ${COMPONENT_DIR}/firing_recorder.cpp
 )
 # tests include "support/..." from here, and component headers by name
 target_include_directories(kiln_api_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${COMPONENT_DIR})

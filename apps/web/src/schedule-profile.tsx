@@ -12,7 +12,7 @@ import {
 import { ChartContainer } from "@/components/ui/chart";
 import { localTimeFormatter } from "@/lib/local-time";
 import type { MeasuredPoint, Sample } from "@/lib/measured-trace";
-import { isolatedSamples } from "@/lib/measured-trace";
+import { isolatedSamples, splitCooling } from "@/lib/measured-trace";
 import type { Endpoint, schedulePlot } from "@/lib/schedule-plot";
 import {
 	elapsedTick,
@@ -24,7 +24,11 @@ import {
 const config = {
 	temperature: { label: "Temperature (°C)", color: "var(--primary)" },
 	measured: { label: "Measured", color: "var(--chart-measured)" },
+	cooling: { label: "Cooling", color: "var(--chart-cooling)" },
 };
+
+const MEASURED_COLOR = "var(--color-measured)";
+const COOLING_COLOR = "var(--color-cooling)";
 
 const axisWidth = 38;
 const margin = { top: 12, right: 12, left: 0, bottom: 0 };
@@ -53,6 +57,49 @@ function useWidth() {
 	return [ref, width] as const;
 }
 
+export interface FiringMarker {
+	kind: "cone" | "cristobalite" | "quartz";
+	label: string;
+	/** °C */
+	temperature: number;
+}
+
+// Dashes other than the selection line's "3 3". The label is at the end where
+// the plan usually isn't: above the cone, which can be close above quartz, and
+// above cristobalite, clear of the end of the cooling.
+const MARKER_STYLES = {
+	cone: { dashes: "10 3 2 3", position: "insideBottomLeft" },
+	cristobalite: { dashes: "8 5", position: "insideBottomRight" },
+	quartz: { dashes: "8 5", position: "insideTopRight" },
+} as const;
+
+const MARKER_HALO = {
+	stroke: "var(--card)",
+	strokeLinejoin: "round",
+	strokeWidth: 3,
+} as const;
+
+function markerLine({ kind, label, temperature }: FiringMarker) {
+	const { dashes, position } = MARKER_STYLES[kind];
+	return (
+		<ReferenceLine
+			ifOverflow="extendDomain"
+			key={kind}
+			label={{
+				fill: "var(--foreground)",
+				fontSize: 11,
+				halo: MARKER_HALO,
+				offset: 3,
+				position,
+				value: label,
+			}}
+			stroke="var(--muted-foreground)"
+			strokeDasharray={dashes}
+			y={temperature}
+		/>
+	);
+}
+
 interface Stop {
 	measured: boolean;
 	phase: string;
@@ -71,21 +118,94 @@ function Swatch({ color }: { color: string }) {
 	);
 }
 
+function sampleColor({ seconds }: Sample, coolingFrom?: number) {
+	return coolingFrom !== undefined && seconds >= coolingFrom
+		? COOLING_COLOR
+		: MEASURED_COLOR;
+}
+
+function measuredLine(points: readonly MeasuredPoint[], color: string) {
+	return (
+		<Line
+			connectNulls={false}
+			data={points as MeasuredPoint[]}
+			dataKey="measured"
+			dot={false}
+			isAnimationActive={false}
+			stroke={color}
+			strokeWidth={2.5}
+			type="linear"
+		/>
+	);
+}
+
+function Legend({
+	cooling,
+	recorded,
+}: {
+	cooling: boolean;
+	recorded: boolean;
+}) {
+	return (
+		<div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-xs">
+			<span className="flex items-center gap-1.5">
+				<Swatch color="var(--primary)" />
+				Planned
+			</span>
+			<span className="flex items-center gap-1.5">
+				<Swatch color="var(--chart-measured)" />
+				Measured
+			</span>
+			{cooling ? (
+				<span className="flex items-center gap-1.5">
+					<Swatch color="var(--chart-cooling)" />
+					Cooling
+				</span>
+			) : null}
+			{recorded ? null : (
+				<span className="basis-full">
+					Leaving or reloading this page clears the measured line.
+				</span>
+			)}
+		</div>
+	);
+}
+
 export function ScheduleProfile({
 	points,
 	durationSeconds,
 	startedAt,
+	recorded,
+	coolingFrom,
+	markers,
 	measured,
 	latest,
 }: ReturnType<typeof schedulePlot> & {
 	startedAt?: number;
-	/** Measured temperatures on the plan's time axis, with nulls at gaps. */
+	/**
+	 * Temperatures the kiln recorded, on the plan's time axis, with nulls at
+	 * gaps. Keep the array between renders: it can be long.
+	 */
+	recorded?: readonly MeasuredPoint[];
+	/**
+	 * Seconds at which the firing ended and its cooling starts. Leave out while
+	 * it runs. With it, everything in `measured` is cooling.
+	 */
+	coolingFrom?: number;
+	/** Reference lines. Keep the array between renders, like `recorded`. */
+	markers?: readonly FiringMarker[];
+	/** Temperatures measured while viewing, after any recorded ones. */
 	measured?: readonly MeasuredPoint[];
-	/** The newest reading, while it is current. */
+	/** The newest reading. */
 	latest?: Sample;
 }) {
-	// An overdue firing runs past the plan, so the axis follows the readings.
-	const end = Math.max(durationSeconds, measured?.at(-1)?.seconds ?? 0);
+	// An overdue firing and its cooling run past the plan, so the axis follows
+	// the readings.
+	const end = Math.max(
+		durationSeconds,
+		recorded?.at(-1)?.seconds ?? 0,
+		measured?.at(-1)?.seconds ?? 0
+	);
 	const localTime = useMemo(
 		() =>
 			startedAt === undefined ? undefined : localTimeFormatter(startedAt, end),
@@ -114,6 +234,10 @@ export function ScheduleProfile({
 		},
 		[localTime, ticks]
 	);
+	const liveColor = coolingFrom === undefined ? MEASURED_COLOR : COOLING_COLOR;
+	const latestColor =
+		latest && !measured ? sampleColor(latest, coolingFrom) : liveColor;
+	const latestCooling = latest !== undefined && latestColor === COOLING_COLOR;
 	// The plan's endpoints and the latest reading, in time order. Selecting
 	// by identity keeps the same stop as the reading moves past endpoints.
 	const stops = useMemo(() => {
@@ -124,14 +248,14 @@ export function ScheduleProfile({
 		if (latest) {
 			all.push({
 				measured: true,
-				phase: "Measured",
+				phase: latestCooling ? "Cooling" : "Measured",
 				seconds: latest.seconds,
 				step: 0,
 				temperature: Number(latest.measured.toFixed(1)),
 			});
 		}
 		return all.sort((a, b) => a.seconds - b.seconds);
-	}, [points, latest]);
+	}, [points, latest, latestCooling]);
 	// The latest reading, or a plan endpoint by its time.
 	const [selected, setSelected] = useState<number | "measured">(0);
 	const found = stops.findIndex((stop) =>
@@ -177,6 +301,34 @@ export function ScheduleProfile({
 		},
 		[index, stops.length, setIndex]
 	);
+	// The same elements each render, so a poll doesn't draw the record again.
+	const [firingLine, coolingLine] = useMemo(() => {
+		const { firing, cooling } = splitCooling(recorded ?? [], coolingFrom);
+		return [
+			firing.length ? measuredLine(firing, MEASURED_COLOR) : null,
+			// Recharts puts a dot on a line of one point. The firing's line already
+			// reaches that sample, or it's among the isolated ones below.
+			cooling.length > 1 ? measuredLine(cooling, COOLING_COLOR) : null,
+		];
+	}, [recorded, coolingFrom]);
+	const markerLines = useMemo(() => markers?.map(markerLine), [markers]);
+	// Found in the whole line, so splitting it isolates nothing.
+	const isolated = useMemo(
+		() =>
+			isolatedSamples(recorded ?? []).map((sample) => ({
+				...sample,
+				color: sampleColor(sample, coolingFrom),
+			})),
+		[recorded, coolingFrom]
+	);
+	const dots = [
+		// The live line carries on from the last recorded sample.
+		...isolated.filter(({ seconds }) => seconds !== measured?.[0]?.seconds),
+		...isolatedSamples(measured ?? []).map((sample) => ({
+			...sample,
+			color: liveColor,
+		})),
+	];
 	const point = stops[index];
 	if (!point) {
 		return null;
@@ -226,6 +378,7 @@ export function ScheduleProfile({
 						tickLine={false}
 						width={axisWidth}
 					/>
+					{markerLines}
 					<Line
 						data={points as Endpoint[]}
 						dataKey="temperature"
@@ -235,27 +388,18 @@ export function ScheduleProfile({
 						strokeWidth={2}
 						type="linear"
 					/>
-					{measured ? (
-						<Line
-							connectNulls={false}
-							data={measured as MeasuredPoint[]}
-							dataKey="measured"
-							dot={false}
-							isAnimationActive={false}
-							stroke="var(--color-measured)"
-							strokeWidth={2.5}
-							type="linear"
-						/>
-					) : null}
-					{isolatedSamples(measured ?? []).map((sample) =>
-						sample.seconds === latest?.seconds ? null : (
+					{firingLine}
+					{coolingLine}
+					{measured ? measuredLine(measured, liveColor) : null}
+					{dots.map(({ color, measured: value, seconds }) =>
+						seconds === latest?.seconds ? null : (
 							<ReferenceDot
-								fill="var(--color-measured)"
-								key={sample.seconds}
+								fill={color}
+								key={seconds}
 								r={3}
 								stroke="none"
-								x={sample.seconds}
-								y={sample.measured}
+								x={seconds}
+								y={value}
 							/>
 						)
 					)}
@@ -266,7 +410,7 @@ export function ScheduleProfile({
 					/>
 					{latest ? (
 						<ReferenceDot
-							fill="var(--color-measured)"
+							fill={latestColor}
 							ifOverflow="extendDomain"
 							r={5}
 							stroke="var(--background)"
@@ -276,7 +420,7 @@ export function ScheduleProfile({
 						/>
 					) : null}
 					<ReferenceDot
-						fill={point.measured ? "var(--color-measured)" : "var(--primary)"}
+						fill={point.measured ? latestColor : "var(--primary)"}
 						r={point.measured ? 7 : 5}
 						stroke={point.measured ? "var(--primary)" : "var(--background)"}
 						strokeWidth={2}
@@ -288,20 +432,8 @@ export function ScheduleProfile({
 			<p className="bg-muted rounded-md px-3 py-2 text-center text-sm tabular-nums">
 				{reading}
 			</p>
-			{measured ? (
-				<div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-xs">
-					<span className="flex items-center gap-1.5">
-						<Swatch color="var(--primary)" />
-						Planned
-					</span>
-					<span className="flex items-center gap-1.5">
-						<Swatch color="var(--chart-measured)" />
-						Measured
-					</span>
-					<span className="basis-full">
-						Leaving or reloading this page clears the measured line.
-					</span>
-				</div>
+			{recorded || measured ? (
+				<Legend cooling={latestCooling} recorded={recorded !== undefined} />
 			) : null}
 		</div>
 	);

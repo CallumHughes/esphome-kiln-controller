@@ -6,8 +6,11 @@
 #include "kiln_api.h"
 #include "esphome.h"
 #include "json_contract.h"
+#include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <esp_timer.h>
+#include <sdkconfig.h>
+#include <algorithm>
 #include <cmath>
 
 namespace esphome {
@@ -48,9 +51,13 @@ void KilnApi::setup() {
   this->kiln_->target_temperature = 0;
   this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
 
+  temperature_sensor_->add_on_raw_state_callback([this](float value) {
+    std::lock_guard<std::mutex> lock(control_mutex_);
+    reading_.receive_raw(value, esp_timer_get_time());
+  });
   temperature_sensor_->add_on_state_callback([this](float value) {
     std::lock_guard<std::mutex> lock(control_mutex_);
-    reading_ = {value, esp_timer_get_time()};
+    reading_.publish(value, esp_timer_get_time());
   });
 
   this->time_->add_on_time_sync_callback([this]() {
@@ -67,11 +74,31 @@ void KilnApi::setup() {
     ESP_LOGW(TAG, "Firing %s was interrupted (reset reason: %s). Heater off until it's resumed or discarded",
              firing->snapshot.name.c_str(), reset_reason_name(this->reset_reason_));
   }
+
+  // The heater is already off, so a slow read here only delays booting.
+  std::optional<StoredFiring> stored;
+  if (auto firing = this->firing_store_.interrupted()) {
+    stored = StoredFiring{traced(firing->snapshot), std::nullopt, std::nullopt};
+  } else if (summary_) {
+    stored = StoredFiring{traced(summary_->snapshot), summary_->end.ended_at, summary_->resumes};
+  }
+#ifdef KILN_API_MEASURE_STATE
+  const int64_t load_started = esp_timer_get_time();
+#endif
+  if (!recorder_.load(stored))
+    ESP_LOGE(TAG, "Firing trace storage unavailable: traces are kept in RAM only");
+#ifdef KILN_API_MEASURE_STATE
+  trace_load_us_ = esp_timer_get_time() - load_started;
+#endif
   base_->add_handler(this);
 }
 
 void KilnApi::dump_config() {
   ESP_LOGCONFIG(TAG, "Listening on path '/kiln'");
+#ifdef KILN_API_MEASURE_STATE
+  // here, as setup() runs before any network log client can connect
+  ESP_LOGCONFIG(TAG, "Trace: loaded in %.1f ms at boot", trace_load_us_ / 1e3f);
+#endif
 }
 
 void KilnApi::set_kiln_mode(climate::ClimateMode mode) {
@@ -82,6 +109,7 @@ void KilnApi::set_kiln_mode(climate::ClimateMode mode) {
 
 void KilnApi::reset_progress() {
   this->firing_id_ = 0;
+  this->firing_checksum_ = 0;
   this->resumes_ = 0;
   this->runner_.reset();
   this->schedule_name = "";
@@ -98,7 +126,7 @@ FiringEnd KilnApi::finish_progress_(FiringOutcome outcome) {
     end.peak_temperature = firing_peak(end.peak_temperature, current);
     summary_ = FiringSummary{
         {end.id, static_cast<uint32_t>(started_at_), runner_.start_temperature(), std::move(schedule_name),
-         runner_.take_steps()},
+         runner_.take_steps(), firing_checksum_},
         end, uptime_seconds()};
   }
   reset_progress();
@@ -107,6 +135,10 @@ FiringEnd KilnApi::finish_progress_(FiringOutcome outcome) {
 
 void KilnApi::fault_shutdown(const char *reason) {
   std::lock_guard<std::mutex> lock(control_mutex_);
+  this->fault_shutdown_(reason);
+}
+
+void KilnApi::fault_shutdown_(const char *reason) {
   FiringEnd ended;
   if (this->runner_.running()) {
     ESP_LOGW(TAG, "Fault: %s. Cancelled schedule %s, shutdown kiln", reason, this->schedule_name.c_str());
@@ -121,6 +153,18 @@ void KilnApi::fault_shutdown(const char *reason) {
     this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
   }
   this->end_firing_(ended);
+}
+
+std::optional<TracedFiring> KilnApi::interrupted_trace_() const {
+  return firing_store_.read_interrupted([](const InterruptedFiring *firing) {
+    return firing ? std::optional<TracedFiring>(traced(firing->snapshot)) : std::nullopt;
+  });
+}
+
+int64_t KilnApi::uptime_() { return esp_timer_get_time() / 1000000; }
+
+float KilnApi::fresh_reading_() const {
+  return reading_.remaining_ms(esp_timer_get_time()) ? reading_.temperature : NAN;
 }
 
 uint32_t KilnApi::now_() {
@@ -154,6 +198,8 @@ void KilnApi::checkpoint_() {
 }
 
 void KilnApi::end_firing_(const FiringEnd &end) {
+  if (end.id)
+    recorder_.end(uptime_(), fresh_reading_());
   if (end.id && !firing_store_.end(end.id, end.outcome, end.ended_at, end.peak_temperature))
     ESP_LOGE(TAG, "Couldn't invalidate firing %u. Retry cancel", (unsigned) end.id);
 }
@@ -165,13 +211,12 @@ json::SerializationBuffer<> KilnApi::get_state() {
     std::optional<RecoveryCheck> check;
     std::optional<RecoveryView> recovery;
     if (firing) {
-      check = check_recovery(*firing, this->now_(), this->kiln_->current_temperature, this->recovery_limits_);
+      check = check_recovery(*firing, this->now_(), this->fresh_reading_(), this->recovery_limits_);
       recovery.emplace(RecoveryView{*firing, *check, this->reset_reason_});
     }
-    // Apply the publication timeout only to the idle display and opening advisory.
+    // A running firing shows the PID's reading: update() ends it once that's too old.
     const uint32_t remaining_ms = reading_.remaining_ms(esp_timer_get_time());
-    const float temperature = runner_.running() || firing ? kiln_->current_temperature
-                                                         : (remaining_ms ? reading_.temperature : NAN);
+    const float temperature = runner_.running() ? kiln_->current_temperature : fresh_reading_();
     const bool recent = summary_ && summary_->recent(now_(), uptime_seconds());
     return json::build_json([&](JsonObject root) {
       write_state(root, {
@@ -194,9 +239,81 @@ json::SerializationBuffer<> KilnApi::get_state() {
   });
 }
 
-// controlloop, called every second
+KilnApi::FiringBody KilnApi::build_firing_body_(uint32_t since, Body &body, size_t &size) {
+  // Refuse rather than leave other tasks short: a failed `new` anywhere
+  // restarts the device, which would stop a firing.
+  static constexpr size_t HEAP_TO_LEAVE = 32 * 1024;
+  static_assert(SOCKET_SEND_BUFFER <= CONFIG_LWIP_TCP_SND_BUF_DEFAULT,
+                "a /kiln/firing page no longer fits the socket's send buffer: lower SOCKET_SEND_BUFFER");
+  auto build = [&](const TracedFiring &firing, const std::string &name, const std::vector<ScheduleStep> &steps,
+                   int start_temperature) {
+    FiringRecordView record{firing.id,         name, steps, firing.started_at, start_temperature,
+                            recorder_.trace(firing, since)};
+    if (!fit_firing_page(record))
+      return FiringBody::TOO_BIG;
+    const size_t bound = firing_record_bound(record);
+    if (heap_caps_get_free_size(MALLOC_CAP_8BIT) < bound + HEAP_TO_LEAVE)
+      return FiringBody::OUT_OF_MEMORY;
+    // malloc(): without exceptions, even new (std::nothrow) may abort
+    body.reset(static_cast<char *>(std::malloc(bound)));
+    if (!body)
+      return FiringBody::OUT_OF_MEMORY;
+    size = write_firing_record(record, body.get(), bound);
+    return size ? FiringBody::OK : FiringBody::OUT_OF_MEMORY;
+  };
+  if (runner_.running())
+    return build({firing_id_, static_cast<uint32_t>(started_at_), firing_checksum_}, schedule_name, runner_.steps(),
+                 runner_.start_temperature());
+  // read in place, as get_state() does
+  return firing_store_.read_interrupted([&](const InterruptedFiring *firing) {
+    if (!firing && !(summary_ && summary_->recent(now_(), uptime_seconds())))
+      return FiringBody::NONE;
+    const FiringSnapshot &snapshot = firing ? firing->snapshot : summary_->snapshot;
+    return build(traced(snapshot), snapshot.name, snapshot.steps, snapshot.start_temperature);
+  });
+}
+
+// Called every second: the control loop, then the recorder, which can't
+// change what the loop did.
 void KilnApi::update() {
   std::lock_guard<std::mutex> lock(control_mutex_);
+  // A sensor that stops responding may publish nothing at all, not even NaN.
+  // The PID then keeps its last reading and output, so the heater would stay on.
+  if ((this->runner_.running() || this->kiln_->mode != climate::CLIMATE_MODE_OFF) &&
+      reading_.lost(esp_timer_get_time()))
+    this->fault_shutdown_("no temperature reading for 30 s");
+  this->control_();
+#ifdef KILN_API_MEASURE_STATE
+  const int64_t started = esp_timer_get_time();
+  const bool used_flash = recorder_.service(uptime_(), now_(), fresh_reading_());
+  this->record_trace_service_(esp_timer_get_time() - started, used_flash);
+#else
+  recorder_.service(uptime_(), now_(), fresh_reading_());
+#endif
+}
+
+#ifdef KILN_API_MEASURE_STATE
+void KilnApi::record_trace_service_(int64_t service_us, bool used_flash) {
+  static constexpr int64_t WINDOW_US = 60 * 1000 * 1000;
+  auto &s = this->trace_stats_;
+  const int64_t now = esp_timer_get_time();
+  if (used_flash) {
+    if (s.operations == 0)
+      s.window_start = now;
+    s.operations++;
+    s.total += service_us;
+    s.max = std::max(s.max, service_us);
+    trace_flash_max_ = std::max(trace_flash_max_, service_us);
+  }
+  if (s.operations == 0 || now - s.window_start < WINDOW_US)
+    return;
+  ESP_LOGD(TAG, "Trace: %u flash operations, avg %.2f max %.2f ms, slowest since boot %.2f ms",
+           (unsigned) s.operations, s.total / 1e3f / s.operations, s.max / 1e3f, trace_flash_max_ / 1e3f);
+  s = TraceFlashStats{};
+}
+#endif
+
+void KilnApi::control_() {
   // The heater stays off while an interrupted firing awaits review, even if
   // Home Assistant asks for HEAT.
   if (this->firing_store_.has_pending_end() || this->firing_store_.has_interrupted()) {
@@ -216,6 +333,11 @@ void KilnApi::update() {
     }
     ESP_LOGI(TAG, "Applying pending mode change: mode=%d", (int)this->pending_mode_);
     this->pending_mode_change_ = false;
+    // The PID adds up its error while OFF too, against a setpoint of 0, so its
+    // integral sits at its lower limit and would hold back the heat at first.
+    // A started or resumed firing begins without it.
+    if (this->pending_mode_ == climate::CLIMATE_MODE_HEAT)
+      this->kiln_->reset_integral_term();
     this->set_kiln_mode(this->pending_mode_);
     return;
   }

@@ -163,7 +163,7 @@ test("shows reasons this UI doesn't know as the kiln sent them", async () => {
 	);
 });
 
-test("reads firmware without recovery as no interrupted firing", async () => {
+test("rejects a state missing recovery and opening fields", async () => {
 	const kiln = fakeKiln();
 	const {
 		recovery: _,
@@ -173,7 +173,7 @@ test("reads firmware without recovery as no interrupted firing", async () => {
 	} = eligible;
 	kiln.fetch.mockResolvedValue(Response.json(old));
 	renderApp("/status");
-	expect(await screen.findByText("No schedule running")).toBeDefined();
+	expect(await screen.findByText("Disconnected")).toBeDefined();
 });
 
 test("rejects a malformed interrupted firing rather than hiding it", async () => {

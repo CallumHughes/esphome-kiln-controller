@@ -4,19 +4,25 @@
 // kiln_api_http.cpp.
 import type {
 	ERROR_REASONS,
+	FiringRecord,
 	KilnState,
 	ResetReason,
 } from "@esphome-kiln-controller/contract";
+import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
+import type { TraceFlash } from "./firing-recorder";
+import { FiringRecorder } from "./firing-recorder";
 import type { RecoveryLimits } from "./firing-recovery";
 import { checkRecovery, DEFAULT_RECOVERY_LIMITS } from "./firing-recovery";
-import type { FiringOutcome } from "./firing-store";
-import { FiringStore, firingPeak } from "./firing-store";
+import type { FiringOutcome, FiringSnapshot } from "./firing-store";
+import { FiringStore, firingPeak, traced } from "./firing-store";
 import type { Step } from "./schedule-runner";
 import { Event, ScheduleRunner } from "./schedule-runner";
 import { ThermalModel } from "./thermal-model";
 
 // seconds between checkpoints while firing (CHECKPOINT_INTERVAL in kiln_api.cpp)
 export const CHECKPOINT_INTERVAL = 60;
+// seconds a reading stays usable (TemperatureReading::TIMEOUT_US)
+export const READING_TIMEOUT = 30;
 
 type ResumeRefusal =
 	| typeof ERROR_REASONS.recoveryNone
@@ -60,12 +66,19 @@ export class SimulatedKiln {
 	currentTemperature: number;
 	targetTemperature = 0;
 	mode: ClimateMode = "OFF";
+	// the sensor publishes nothing, so currentTemperature keeps its last value
+	sensorSilent: boolean = false as boolean;
+	// seconds without a usable reading
+	#readingAge = 0;
 
 	scheduleName = "";
 	startedAt = 0;
 
 	// the firing checkpoint, which survives powerCut() like flash
 	readonly store = new FiringStore();
+	// the measured trace's chunks, which survive powerCut() too
+	readonly #traceFlash: TraceFlash = new Map();
+	#recorder: FiringRecorder;
 	readonly limits: RecoveryLimits;
 	resetReason: ResetReason = "power_on";
 	// the running firing's id in the store
@@ -98,6 +111,15 @@ export class SimulatedKiln {
 		this.#now = now ?? (() => epoch);
 		this.limits = limits;
 		this.store.load();
+		this.#recorder = this.#newRecorder();
+	}
+
+	#newRecorder(): FiringRecorder {
+		return new FiringRecorder(
+			this.#traceFlash,
+			this.#readyTemperature,
+			(message) => this.log("W", message)
+		);
 	}
 
 	// unix seconds, or 0 while the clock isn't synced (now() returns 0)
@@ -121,6 +143,13 @@ export class SimulatedKiln {
 		return this.#pendingModeChange;
 	}
 
+	// KilnApi::fresh_reading_()
+	freshReading(): number {
+		return this.#readingAge < READING_TIMEOUT
+			? this.currentTemperature
+			: Number.NaN;
+	}
+
 	// what GET /kiln/state reports for an interrupted firing
 	#recovery(): KilnState["recovery"] {
 		const firing = this.store.interrupted;
@@ -130,7 +159,7 @@ export class SimulatedKiln {
 		const check = checkRecovery(
 			firing,
 			this.now(),
-			this.currentTemperature,
+			this.freshReading(),
 			this.limits
 		);
 		const { snapshot, progress } = firing;
@@ -161,45 +190,98 @@ export class SimulatedKiln {
 		return this.store.interrupted !== null;
 	}
 
-	#lastFiring(): KilnState["last_firing"] {
+	#recentSummary() {
 		const { summary } = this.store;
-		if (!summary || summary.end.outcome === "discarded") {
+		if (!summary) {
 			return null;
 		}
-		const { snapshot, end } = summary;
-		if (this.#stoppedAt === null && !end.endedAt) {
+		const { endedAt, peakTemperature, outcome } = summary.end;
+		if (outcome === "discarded" || (this.#stoppedAt === null && !endedAt)) {
 			return null;
 		}
 		const age =
 			this.#stoppedAt === null
-				? this.now() - end.endedAt
+				? this.now() - endedAt
 				: this.#clockOffset - this.#stoppedAt;
-		if (age < 0 || age >= 86_400) {
+		return age < 0 || age >= 86_400
+			? null
+			: { snapshot: summary.snapshot, endedAt, peakTemperature, outcome };
+	}
+
+	#lastFiring(): KilnState["last_firing"] {
+		const summary = this.#recentSummary();
+		if (!summary) {
 			return null;
 		}
+		const { snapshot, endedAt, peakTemperature, outcome } = summary;
 		return {
 			id: snapshot.id,
 			schedule: {
 				name: snapshot.name,
-				steps: snapshot.steps.map(([ramp, target, hold]) => [
-					ramp,
-					target,
-					hold,
-				]),
+				steps_hash: stepsHash(snapshot.steps),
 			},
 			started_at: snapshot.startedAt,
 			start_temperature: snapshot.startTemperature,
-			ended_at: end.endedAt,
-			peak_temperature: float32ForJson(end.peakTemperature),
-			outcome: summary.end.outcome,
+			ended_at: endedAt,
+			peak_temperature: float32ForJson(peakTemperature),
+			outcome,
+		};
+	}
+
+	// The firing GET /kiln/firing serves: the running one, else the interrupted
+	// one, else the last while /kiln/state reports it.
+	#recordedFiring(): FiringSnapshot | null {
+		if (this.runner.running) {
+			return {
+				id: this.#firingId,
+				name: this.scheduleName,
+				steps: [...this.runner.steps],
+				startedAt: this.startedAt,
+				startTemperature: this.runner.startTemperature,
+			};
+		}
+		return (
+			this.store.interrupted?.snapshot ??
+			this.#recentSummary()?.snapshot ??
+			null
+		);
+	}
+
+	// GET /kiln/firing, or null when no firing is recorded
+	firingRecord(since: number): FiringRecord | null {
+		const firing = this.#recordedFiring();
+		if (!firing) {
+			return null;
+		}
+		const { interval, samples, cooling, more } = this.#recorder.trace(
+			traced(firing),
+			since
+		);
+		return {
+			id: firing.id,
+			schedule: {
+				name: firing.name,
+				steps: firing.steps.map((s) => [s[0], s[1], s[2]]),
+			},
+			started_at: firing.startedAt,
+			start_temperature: firing.startTemperature,
+			interval_s: interval,
+			samples,
+			cooling: cooling && {
+				started_after_s: cooling.startedAfter,
+				interval_s: cooling.interval,
+				samples: cooling.samples,
+			},
+			more,
 		};
 	}
 
 	#openingPhase(recent: boolean) {
-		if (this.mode !== "OFF" || !Number.isFinite(this.currentTemperature)) {
+		const reading = this.freshReading();
+		if (this.mode !== "OFF" || !Number.isFinite(reading)) {
 			return "unknown";
 		}
-		if (this.currentTemperature > this.#readyTemperature) {
+		if (reading > this.#readyTemperature) {
 			return "cooling";
 		}
 		return recent ? "ready" : "idle";
@@ -210,6 +292,9 @@ export class SimulatedKiln {
 		const idle = !(this.runner.running || this.recoveryPending);
 		const last = idle ? this.#lastFiring() : null;
 		const phase = this.#openingPhase(Boolean(last));
+		const temperature = this.runner.running
+			? this.currentTemperature
+			: this.freshReading();
 		return {
 			id: this.runner.running ? this.#firingId : 0,
 			step: this.runner.currentStep,
@@ -217,21 +302,23 @@ export class SimulatedKiln {
 			started_at: this.startedAt,
 			start_temperature: this.runner.startTemperature,
 			// ArduinoJson writes NaN as null
-			temperature: Number.isNaN(this.currentTemperature)
+			temperature: Number.isNaN(temperature)
 				? null
-				: float32ForJson(this.currentTemperature),
+				: float32ForJson(temperature),
 			target_temperature: float32ForJson(this.targetTemperature),
 			schedule: {
 				name: this.scheduleName,
-				steps: this.runner.steps.map((s) => [s[0], s[1], s[2]]),
+				steps_hash: stepsHash(this.runner.steps),
 			},
 			last_firing: last,
 			opening: idle
 				? {
 						phase,
 						ready_temperature: this.#readyTemperature,
-						// The model publishes on every simulated tick.
-						valid_for_ms: phase === "unknown" ? 0 : 30_000,
+						valid_for_ms:
+							phase === "unknown"
+								? 0
+								: (READING_TIMEOUT - this.#readingAge) * 1000,
 					}
 				: null,
 			recovery: this.#recovery(),
@@ -270,6 +357,7 @@ export class SimulatedKiln {
 	#endFiring(id: number, outcome: FiringOutcome): void {
 		if (id) {
 			this.#stoppedAt = this.#clockOffset;
+			this.#recorder.end(this.#clockOffset, this.freshReading());
 			this.#peak = firingPeak(this.#peak, this.currentTemperature);
 			this.store.end(id, outcome, this.now(), this.#peak);
 		}
@@ -297,12 +385,19 @@ export class SimulatedKiln {
 		this.log("I", `Starting schedule ${name}, heating kiln`);
 		this.startedAt = this.now();
 		this.#peak = this.currentTemperature;
-		this.#firingId = this.store.begin({
+		const snapshot = {
 			name,
 			startedAt: this.startedAt,
 			startTemperature: this.runner.startTemperature,
 			steps: this.runner.steps.map((s) => [s[0], s[1], s[2]] as const),
-		});
+		};
+		this.#firingId = this.store.begin(snapshot);
+		this.#recorder.begin(
+			traced({ ...snapshot, id: this.#firingId }),
+			this.#clockOffset,
+			this.currentTemperature,
+			{ persist: this.store.recorded(this.#firingId) }
+		);
 		this.#checkpoint();
 		this.#pendingMode = "HEAT";
 		this.#pendingModeCountdown = 2;
@@ -327,6 +422,7 @@ export class SimulatedKiln {
 				this.now(),
 				firing.progress?.peakTemperature ?? 0
 			);
+			this.#recorder.discard(traced(firing.snapshot));
 		}
 	}
 
@@ -361,7 +457,7 @@ export class SimulatedKiln {
 		if (firing.snapshot.id !== id) {
 			return "interrupted firing has changed";
 		}
-		const current = this.currentTemperature;
+		const current = this.freshReading();
 		const now = this.now();
 		const check = checkRecovery(firing, now, current, this.limits);
 		if (
@@ -385,6 +481,15 @@ export class SimulatedKiln {
 		this.#firingId = id;
 		this.#resumes = progress.resumes + 1;
 		this.#peak = firingPeak(progress.peakTemperature, current);
+		this.#recorder.resume(
+			{
+				...traced(snapshot),
+				resumes: this.#resumes,
+				savedAt: progress.savedAt,
+			},
+			this.#clockOffset,
+			now
+		);
 		this.log(
 			"I",
 			`Resuming schedule ${snapshot.name} at step ${progress.step}, heating kiln`
@@ -398,7 +503,8 @@ export class SimulatedKiln {
 
 	// The power is off for `seconds`: RAM is lost, the kiln cools with the
 	// heater off and the clock runs on, then the controller boots again
-	// (KilnApi::setup()). The firing records survive, as flash does.
+	// (KilnApi::setup()). The firing records and the trace chunks survive, as
+	// flash does.
 	powerCut(seconds: number, resetReason: ResetReason = "power_on"): void {
 		this.log("W", `Power cut for ${seconds} s`);
 		if (!Number.isNaN(this.currentTemperature)) {
@@ -411,6 +517,7 @@ export class SimulatedKiln {
 			}
 		}
 		this.#clockOffset += seconds;
+		this.#readingAge = this.sensorSilent ? READING_TIMEOUT : 0;
 		this.#stoppedAt = null;
 		this.resetProgress();
 		this.runner = new ScheduleRunner();
@@ -418,6 +525,7 @@ export class SimulatedKiln {
 		this.resetReason = resetReason;
 		this.store.load();
 		const firing = this.store.interrupted;
+		this.#loadTrace(firing?.snapshot);
 		if (firing) {
 			this.log(
 				"W",
@@ -426,8 +534,38 @@ export class SimulatedKiln {
 		}
 	}
 
-	// KilnApi::update(), the 1 s control loop
+	// The recorder at boot: the interrupted firing's trace, else the last one's.
+	#loadTrace(interrupted: FiringSnapshot | undefined): void {
+		this.#recorder = this.#newRecorder();
+		const { summary } = this.store;
+		if (interrupted) {
+			this.#recorder.load({ ...traced(interrupted), resumes: null });
+		} else if (summary && summary.end.outcome !== "discarded") {
+			this.#recorder.load({
+				...traced(summary.snapshot),
+				endedAt: summary.end.endedAt,
+				resumes: summary.resumes,
+			});
+		}
+	}
+
+	// KilnApi::update(): the 1 s control loop, then the recorder, which runs
+	// whatever the loop did and can't change it. Uptime is only compared with
+	// itself, so the simulator's clock offset does. The model publishes a
+	// reading every tick unless sensorSilent is set.
 	update(): Event {
+		if (
+			this.#readingAge >= READING_TIMEOUT &&
+			(this.runner.running || this.mode !== "OFF")
+		) {
+			this.faultShutdown("no temperature reading for 30 s");
+		}
+		const event = this.#control();
+		this.#recorder.service(this.#clockOffset, this.now(), this.freshReading());
+		return event;
+	}
+
+	#control(): Event {
 		// the heater stays off while an interrupted firing awaits review
 		if (this.recoveryPending) {
 			if (this.mode !== "OFF") {
@@ -509,7 +647,11 @@ export class SimulatedKiln {
 	// One second of device time: the control loop, then the kiln's physics.
 	tick(): Event {
 		const event = this.update();
-		if (!Number.isNaN(this.currentTemperature)) {
+		const published = !(
+			this.sensorSilent || Number.isNaN(this.currentTemperature)
+		);
+		this.#readingAge = published ? 0 : this.#readingAge + 1;
+		if (published) {
 			this.currentTemperature = this.model.step(
 				this.currentTemperature,
 				this.targetTemperature,

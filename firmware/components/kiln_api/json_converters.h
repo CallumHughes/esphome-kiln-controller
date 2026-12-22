@@ -1,7 +1,7 @@
 #pragma once
 
-// ArduinoJson converters for std::vector and std::array, so write_state() can
-// write the schedule steps straight into the /kiln/state JSON.
+// ArduinoJson converters for std::vector and std::array, used to write
+// schedule steps in recovery and library responses.
 
 #include <array>
 #include <vector>

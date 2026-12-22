@@ -1,6 +1,6 @@
-// The TS ports of ScheduleRunner and check_recovery() are tested with the C++
-// tests' scenarios. This
-// checks every TEST_CASE and SUBCASE in the C++ files has a test of the same
+// The TS ports of ScheduleRunner, check_recovery() and FiringRecorder are
+// tested with the C++ tests' scenarios. firing_recorder_flash_test.cpp isn't
+// ported: the simulator has no flash faults or byte format. This checks every TEST_CASE and SUBCASE in the C++ files has a test of the same
 // name in its TS port, so a scenario added on one side shows up on the other.
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
@@ -14,6 +14,8 @@ const ports = {
 		"apps/simulator/test/firing-simulation.test.ts",
 	"firmware/test/unit/firing_recovery_test.cpp":
 		"apps/simulator/test/firing-recovery.test.ts",
+	"firmware/test/unit/firing_recorder_test.cpp":
+		"apps/simulator/test/firing-recorder.test.ts",
 };
 
 function read(path: string) {

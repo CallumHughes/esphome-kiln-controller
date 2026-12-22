@@ -27,9 +27,10 @@ safety:
 - Fit an over-temperature cut-off that works independently of this controller
   and disconnects the heater power. SSRs can fail closed, and then software
   can't turn the heater off.
-- The example config's failsafe only acts when the temperature reading is lost.
-  It won't catch a reading that is wrong but plausible, such as from a
-  thermocouple that has slipped out of the kiln.
+- The firmware and the example config's failsafe are only designed to stop a
+  firing when the temperature reading is lost. They won't catch a reading that is
+  wrong but plausible, such as from a thermocouple that has slipped out of the
+  kiln.
 - Don't leave a firing unattended, and don't rely on the web UI or Home
   Assistant to warn you or to stop the kiln.
 - Have mains wiring done or checked by a qualified electrician.

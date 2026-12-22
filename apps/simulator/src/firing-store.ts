@@ -2,6 +2,7 @@
 // minus the byte format. The records are kept as objects, in memory only, and
 // survive SimulatedKiln.powerCut() the way flash survives a reset. Writes
 // never fail here; the firmware's host tests cover failing flash.
+import type { TracedFiring } from "./firing-recorder";
 import type { Step } from "./schedule-runner";
 
 export function firingPeak(peak: number, current: number): number {
@@ -17,6 +18,20 @@ export interface FiringSnapshot {
 	startTemperature: number;
 	steps: Step[];
 }
+
+// The firing as the recorder knows it. `snapshot` tells apart firings given the
+// same id: the firmware uses the CRC of the snapshot's record.
+export const traced = ({
+	id,
+	startedAt,
+	startTemperature,
+	name,
+	steps,
+}: FiringSnapshot): TracedFiring => ({
+	id,
+	startedAt,
+	snapshot: JSON.stringify([id, startedAt, startTemperature, name, steps]),
+});
 
 export interface FiringProgress {
 	// seconds of hold still to run, 0 while ramping
@@ -111,7 +126,12 @@ export class FiringStore {
 		if (!snapshot || snapshot.id !== this.#end?.id) {
 			return null;
 		}
-		return { snapshot, end: this.#end };
+		return {
+			snapshot,
+			end: this.#end,
+			// which run of the firing ended it, null if no checkpoint survived
+			resumes: this.#latestProgress(snapshot.id)?.resumes ?? null,
+		};
 	}
 
 	get lastEnd(): FiringEnd | undefined {

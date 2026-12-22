@@ -7,11 +7,13 @@ import {
 	ERROR_REASONS,
 	LIBRARY_ERRORS,
 } from "@esphome-kiln-controller/contract";
+import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import type { Mock } from "vitest";
 import { vi } from "vitest";
+import recorded from "../../../packages/contract/fixtures/firing/running.json";
 import heating from "../../../packages/contract/fixtures/state/heating-ramp.json";
 import idle from "../../../packages/contract/fixtures/state/idle.json";
 import { routes } from "./app";
@@ -58,7 +60,13 @@ function stateResponse(kiln: FakeKiln) {
 	return Response.json({
 		...(running ? heating : idle),
 		...(firing
-			? { step: 0, schedule: { name: firing.name, steps: firing.schedule } }
+			? {
+					step: 0,
+					schedule: {
+						name: firing.name,
+						steps_hash: stepsHash(firing.schedule),
+					},
+				}
 			: {}),
 		opening:
 			running || kiln.recovery
@@ -215,6 +223,18 @@ export function fakeKiln(
 			}
 			if (url === "/kiln/recovery/resume") {
 				return Promise.resolve(resumeRequest(kiln, init));
+			}
+			if (url.startsWith("/kiln/firing")) {
+				const { firing } = kiln;
+				return Promise.resolve(
+					Response.json({
+						...recorded,
+						samples: [],
+						schedule: firing
+							? { name: firing.name, steps: firing.schedule }
+							: recorded.schedule,
+					})
+				);
 			}
 			const { id, remove } = LIBRARY_PATH.exec(url)?.groups ?? {};
 			if (method === "GET") {

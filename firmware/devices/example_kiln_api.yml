@@ -166,9 +166,11 @@ climate:
 # feedback. The firing ends: /kiln/state shows it stopped, and it has to be
 # started again once the reading is back. Leaving the schedule loaded with the
 # heater off would stall it silently at the current step.
-# This covers only a lost reading, not one that is wrong but plausible, and it
-# can't stop an SSR that has failed closed. It doesn't replace an independent
-# over-temperature cut-off.
+# This only sees a sensor that reports NaN. The KMeter-ISO publishes nothing when
+# it stops responding: kiln_api itself ends the firing after 30 s of that.
+# Neither check catches a reading that is wrong but plausible, or can stop an SSR
+# that has failed closed. They don't replace an independent over-temperature
+# cut-off.
 interval:
   - interval: 5s
     then:
@@ -187,7 +189,7 @@ kiln_api:
   id: kiln_controller  # the thermocouple failsafe calls it by this id
   time_id: sntp_time
   # ready_temperature: 50  # advisory opening threshold in °C
-  # measure_state_requests: false  # log /kiln/state timings and free heap each minute (#104); test builds only
+  # measure_state_requests: false  # log /kiln/state, /kiln/firing and trace flash timings (#104, #105); test builds only
   # After a reset or power cut, an interrupted firing waits, heater off, for
   # the operator to resume or discard it. Resuming is refused outside these
   # limits (the defaults are shown). See "Firing recovery" in firmware/README.md.

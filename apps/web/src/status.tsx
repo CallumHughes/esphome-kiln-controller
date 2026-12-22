@@ -1,4 +1,7 @@
-import type { KilnState } from "@esphome-kiln-controller/contract";
+import type {
+	KilnState,
+	ScheduleStep,
+} from "@esphome-kiln-controller/contract";
 import {
 	Crosshair,
 	Info,
@@ -15,6 +18,7 @@ import {
 	useCallback,
 	useEffect,
 	useId,
+	useMemo,
 	useRef,
 	useState,
 	useSyncExternalStore,
@@ -30,28 +34,41 @@ import {
 	CardTitle,
 } from "@/components/ui/card";
 import { useArrival } from "@/lib/arrival";
-import { firingIdentity, isPlannable, useKilnState } from "@/lib/kiln-state";
-import type { Sample } from "@/lib/measured-trace";
-import { useMeasuredTrace } from "@/lib/measured-trace";
+import {
+	coolingFinish,
+	coolingRate,
+	describeCoolingRate,
+} from "@/lib/cooling-rate";
+import {
+	COOLING_STALE,
+	RECORD_LIMITS,
+	useFiringRecord,
+} from "@/lib/firing-record";
+import { chartIdentity, useKilnState } from "@/lib/kiln-state";
+import type { MeasuredPoint, RecordedLine, Sample } from "@/lib/measured-trace";
+import { liveTail, useMeasuredTrace } from "@/lib/measured-trace";
 import { describeCheckpoint, describeResetReason } from "@/lib/recovery";
 import {
 	formatDuration,
 	remainingSeconds,
 	schedulePlot,
 } from "@/lib/schedule-plot";
+import { ChartBoundary } from "./chart-boundary";
 import {
 	DiscardFiringDialog,
 	RecoveryReasons,
 	ResumeFiringDialog,
 	StopFiringDialog,
 } from "./firing-dialogs";
+import { MarkedScheduleProfile } from "./marked-schedule-profile";
 import { touch } from "./schedule-dialogs";
-import { ScheduleProfile } from "./schedule-profile";
 
 function Temperature({
+	note,
 	value,
 	target = false,
 }: {
+	note?: string;
 	value?: number | null;
 	target?: boolean;
 }) {
@@ -81,6 +98,10 @@ function Temperature({
 						</span>
 					)}
 				</div>
+				{/* Not a live region: it changes every few minutes. */}
+				{note ? (
+					<p className="text-muted-foreground text-sm tabular-nums">{note}</p>
+				) : null}
 			</CardContent>
 		</Card>
 	);
@@ -144,40 +165,52 @@ function FinishEstimate({
 
 function FiringPlan({
 	confirmed,
+	recorded,
+	steps,
 	state,
 	updatedAt,
 }: {
 	confirmed: boolean;
+	recorded?: RecordedLine;
+	steps: ScheduleStep[];
 	state: KilnState;
 	updatedAt: number;
 }) {
-	const { schedule, start_temperature, started_at, step } = state;
-	const plot = schedulePlot(schedule.steps, start_temperature);
+	const { start_temperature, started_at, step } = state;
+	// The same plan and markers across polls.
+	const plot = useMemo(
+		() => schedulePlot(steps, start_temperature),
+		[steps, start_temperature]
+	);
 	const duration = plot.durationSeconds;
-	const finished = step === schedule.steps.length;
+	const finished = step === steps.length;
 	const finish = new Date((started_at + duration) * 1000);
 	const timed = started_at > 0 && Number.isFinite(finish.getTime());
 	// A successful poll updates elapsed time. Failed
 	// requests leave both the reading and its timestamp unchanged. A cached
 	// reading from an earlier visit is too old to time the firing by.
-	const live = confirmed && !finished;
+	const current = confirmed && !finished;
 	const elapsed = Math.max(0, (updatedAt - started_at * 1000) / 1000);
 	// The reading is placed at the time this browser received it. Elapsed time
 	// and the finish estimate already compare the two clocks the same way.
 	const latest: Sample | undefined =
-		timed && live && typeof state.temperature === "number"
+		timed && current && typeof state.temperature === "number"
 			? { seconds: elapsed, measured: state.temperature }
 			: undefined;
-	const measured = useMeasuredTrace(latest, duration);
+	const live = useMeasuredTrace(latest, duration);
+	// Without a start time the record can't be placed in time or told apart
+	// from an earlier firing with the same identity.
+	const line = timed ? recorded : undefined;
+	const measured = liveTail(line, live);
 	return (
 		<div className="grid min-w-0 gap-3">
 			<div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-sm tabular-nums">
 				<span>Estimated duration · {formatDuration(duration)}</span>
-				{live && duration > 0 ? (
+				{current && duration > 0 ? (
 					<FinishEstimate
 						planned={timed ? finish : null}
 						remaining={remainingSeconds(
-							schedule.steps,
+							steps,
 							step,
 							start_temperature,
 							state.target_temperature
@@ -188,17 +221,20 @@ function FiringPlan({
 			</div>
 			{duration > 0 ? (
 				<>
-					{timed && live ? (
+					{timed && current ? (
 						<span className="text-sm tabular-nums">
 							Elapsed · {formatDuration(elapsed)}
 						</span>
 					) : null}
-					<ScheduleProfile
-						{...plot}
-						latest={latest}
-						measured={measured.length ? measured : undefined}
-						startedAt={timed ? started_at : undefined}
-					/>
+					<ChartBoundary>
+						<MarkedScheduleProfile
+							{...plot}
+							latest={latest}
+							measured={measured.length ? measured : undefined}
+							recorded={line?.points}
+							startedAt={timed ? started_at : undefined}
+						/>
+					</ChartBoundary>
 				</>
 			) : (
 				<p>Already at the target temperature with no hold.</p>
@@ -212,7 +248,7 @@ function StepList({
 	steps,
 }: {
 	current?: number;
-	steps: KilnState["schedule"]["steps"];
+	steps: ScheduleStep[];
 }) {
 	return (
 		<ol aria-label="Schedule steps" className="divide-y border-t">
@@ -376,13 +412,13 @@ function offersStop(connection: Connection, state?: KilnState) {
 	return !state || state.running;
 }
 
-function Opening({
-	opening,
-	expiresAt,
-}: {
-	opening: NonNullable<KilnState["opening"]>;
-	expiresAt: number;
-}) {
+type OpeningState = NonNullable<KilnState["opening"]>;
+
+/** The opening advisory's phase, "unknown" once its reading has expired. */
+function useOpeningPhase(
+	opening: KilnState["opening"] | undefined,
+	expiresAt: number
+) {
 	// Check the original deadline on mount too, including returns from another page.
 	const subscribe = useCallback(
 		(notify: () => void) => {
@@ -396,6 +432,19 @@ function Opening({
 		[expiresAt]
 	);
 	const fresh = useSyncExternalStore(subscribe, () => Date.now() < expiresAt);
+	return fresh ? opening?.phase : opening && "unknown";
+}
+
+function Opening({
+	coolAt,
+	opening,
+	phase,
+}: {
+	/** A rough estimate, for information only: the phase never depends on it. */
+	coolAt?: Date;
+	opening: OpeningState;
+	phase: OpeningState["phase"];
+}) {
 	const messages = {
 		cooling: ["Cooling", "Heater off. Keep the kiln closed."],
 		ready: [
@@ -408,7 +457,6 @@ function Opening({
 		],
 		idle: ["Idle", "Heater off."],
 	};
-	const phase = fresh ? opening.phase : "unknown";
 	const [title, detail] = messages[phase];
 	const cooling = phase === "cooling";
 	return (
@@ -425,15 +473,165 @@ function Opening({
 			</CardHeader>
 			<CardContent className="grid gap-1">
 				<p>{detail}</p>
-				<p className={cooling ? undefined : "text-muted-foreground"}>
-					Advisory opening threshold · {opening.ready_temperature} °C
-				</p>
+				{/* The estimate names the threshold too, so only one of them shows. Not
+				a live region: it can change every few minutes. */}
+				{cooling && coolAt ? (
+					<p className="tabular-nums">
+						Estimated to reach {opening.ready_temperature} °C ·{" "}
+						<FinishTime at={coolAt} />
+					</p>
+				) : (
+					<p className={cooling ? undefined : "text-muted-foreground"}>
+						Advisory opening threshold · {opening.ready_temperature} °C
+					</p>
+				)}
 			</CardContent>
 		</Card>
 	);
 }
 
-function LastFiring({ last }: { last: NonNullable<KilnState["last_firing"]> }) {
+type LastFiringSummary = NonNullable<KilnState["last_firing"]>;
+
+const { cooling: COOLING } = RECORD_LIMITS;
+
+/**
+ * The last firing's plan with what the kiln recorded: the firing, then its
+ * cooling. Draws nothing without a record.
+ */
+function LastFiringChart({
+	last,
+	live,
+	final,
+	recorded,
+	steps,
+}: {
+	/** Whether the kiln has finished recording the cooling. */
+	final: boolean;
+	last: LastFiringSummary;
+	live: readonly MeasuredPoint[];
+	recorded?: RecordedLine;
+	steps: ScheduleStep[];
+}) {
+	const { start_temperature, started_at } = last;
+	const plot = useMemo(
+		() => schedulePlot(steps, start_temperature),
+		[steps, start_temperature]
+	);
+	const end = recorded?.points.at(-1);
+	if (!(recorded && end)) {
+		return null;
+	}
+	// Readings from after the kiln stopped recording, maybe hours later, say
+	// nothing about the cooling.
+	const measured = final ? [] : liveTail(recorded, live);
+	const newest = measured.at(-1) ?? end;
+	// The kiln can be cooling before the record says the firing ended.
+	const coolingFrom =
+		recorded.coolingFrom ??
+		measured.find(({ seconds }) => seconds > end.seconds)?.seconds;
+	return (
+		<MarkedScheduleProfile
+			{...plot}
+			coolingFrom={coolingFrom}
+			latest={newest.measured === null ? undefined : newest}
+			measured={measured.length ? measured : undefined}
+			recorded={recorded.points}
+			startedAt={started_at > 0 ? started_at : undefined}
+		/>
+	);
+}
+
+type PlanRecord = ReturnType<typeof useFiringRecord>;
+
+/**
+ * The recorded cooling while it's recent enough to say how the kiln is cooling
+ * now, else null. The rate and the estimated time both come from it. They're
+ * informational only: nothing else on the page depends on them.
+ */
+function currentCooling(
+	{ cooling, final, readAt }: PlanRecord,
+	connected: boolean,
+	{ started_at }: LastFiringSummary,
+	updatedAt: number
+) {
+	const current =
+		connected &&
+		!final &&
+		started_at > 0 &&
+		// Either way, in case the browser's clock was set back.
+		Math.abs(updatedAt - readAt) <= COOLING_STALE;
+	return current ? (cooling ?? null) : null;
+}
+
+function MissingPlan({
+	onRetry,
+	record,
+}: {
+	onRetry: () => void;
+	record: PlanRecord;
+}) {
+	const { retry } = record;
+	const handleRetry = useCallback(() => {
+		retry?.();
+		onRetry();
+	}, [onRetry, retry]);
+	if (record.loading) {
+		return (
+			<p className="text-muted-foreground text-sm">Loading schedule steps…</p>
+		);
+	}
+	return (
+		<div className="flex flex-wrap items-center gap-3">
+			<p className="text-muted-foreground text-sm">
+				Schedule steps unavailable.
+			</p>
+			{retry ? (
+				<Button className={touch} onClick={handleRetry} variant="outline">
+					Retry loading steps
+				</Button>
+			) : null}
+		</div>
+	);
+}
+
+/** Key it by the firing and its end: the live readings belong to one cooling. */
+function LastFiring({
+	connected,
+	last,
+	onRetry,
+	record,
+	state,
+	updatedAt,
+}: {
+	connected: boolean;
+	last: LastFiringSummary;
+	onRetry: () => void;
+	record: PlanRecord;
+	state: KilnState;
+	updatedAt: number;
+}) {
+	// The record is only polled every 2 minutes, so live readings carry the
+	// line on while the kiln cools, up to the first at or below the opening
+	// threshold. They can only be placed on it if the start is known. Kept here
+	// rather than in the chart, so none are missed while the record is on its
+	// way.
+	const { opening } = state;
+	const threshold = opening?.ready_temperature;
+	const reading: Sample | undefined =
+		connected &&
+		last.started_at > 0 &&
+		(opening?.phase === "cooling" || opening?.phase === "ready") &&
+		typeof state.temperature === "number"
+			? {
+					seconds: Math.max(0, updatedAt / 1000 - last.started_at),
+					measured: state.temperature,
+				}
+			: undefined;
+	const live = useMeasuredTrace(
+		reading,
+		COOLING.samples * COOLING.interval,
+		threshold
+	);
 	const outcomes = {
 		completed: "Completed",
 		cancelled: "Cancelled",
@@ -484,31 +682,113 @@ function LastFiring({ last }: { last: NonNullable<KilnState["last_firing"]> }) {
 						</div>
 					))}
 				</dl>
-				<StepList steps={last.schedule.steps} />
+				{record.steps ? (
+					<>
+						<ChartBoundary>
+							<LastFiringChart
+								final={record.final}
+								last={last}
+								live={live}
+								recorded={record.line}
+								steps={record.steps}
+							/>
+						</ChartBoundary>
+						<StepList steps={record.steps} />
+					</>
+				) : (
+					<MissingPlan onRetry={onRetry} record={record} />
+				)}
 			</CardContent>
 		</Card>
 	);
 }
 
+function StopControl({
+	connection,
+	onStop,
+	state,
+}: {
+	connection: Connection;
+	onStop: () => void;
+	state?: KilnState;
+}) {
+	const note = UNCONFIRMED_STOP_NOTES[connection];
+	const noteId = useId();
+	return (
+		<div className="grid gap-2">
+			<div className="flex flex-wrap items-center justify-between gap-3">
+				<h3 className="text-2xl font-semibold wrap-anywhere">
+					{state
+						? state.schedule.name || "Unnamed schedule"
+						: "Firing status unknown"}
+				</h3>
+				{/* Never disabled: a stale page must never block a stop. */}
+				<Button
+					aria-describedby={note ? noteId : undefined}
+					className={touch}
+					onClick={onStop}
+					variant="destructive"
+				>
+					<Square aria-hidden data-icon="inline-start" />
+					Stop firing
+				</Button>
+			</div>
+			{note ? (
+				<p className="text-muted-foreground text-sm" id={noteId}>
+					{note}
+				</p>
+			) : null}
+		</div>
+	);
+}
+
+function progress(
+	state: KilnState | undefined,
+	steps: ScheduleStep[] | undefined
+) {
+	if (
+		!(state?.running && steps) ||
+		state.step < 0 ||
+		state.step > steps.length
+	) {
+		return null;
+	}
+	return state.step === steps.length
+		? "Finished"
+		: `Step ${state.step + 1} of ${steps.length}`;
+}
+
 function Firing({
 	confirmed,
 	connection,
+	onRetry,
 	onStop,
+	record,
 	state,
 	updatedAt,
 }: {
 	confirmed: boolean;
 	connection: Connection;
+	onRetry: () => void;
 	onStop: () => void;
+	record: PlanRecord;
 	state?: KilnState;
 	updatedAt: number;
 }) {
-	const count = state?.schedule.steps.length ?? 0;
-	const finished = state?.running && state.step >= count;
-	const note = UNCONFIRMED_STOP_NOTES[connection];
-	const noteId = useId();
+	const { steps } = record;
+	const badge = progress(state, steps);
 	if (state?.last_firing) {
-		return <LastFiring last={state.last_firing} />;
+		return (
+			<LastFiring
+				connected={connection === "connected"}
+				key={`${chartIdentity(state.last_firing)} ${state.last_firing.ended_at}`}
+				last={state.last_firing}
+				onRetry={onRetry}
+				record={record}
+				state={state}
+				updatedAt={updatedAt}
+			/>
+		);
 	}
 	return (
 		<Card className="min-w-0">
@@ -519,40 +799,15 @@ function Firing({
 						Firing schedule
 					</h2>
 				</CardTitle>
-				{state?.running ? (
+				{badge ? (
 					<CardAction>
-						<Badge variant="secondary">
-							{finished ? "Finished" : `Step ${state.step + 1} of ${count}`}
-						</Badge>
+						<Badge variant="secondary">{badge}</Badge>
 					</CardAction>
 				) : null}
 			</CardHeader>
 			<CardContent className="grid gap-4">
 				{offersStop(connection, state) ? (
-					<div className="grid gap-2">
-						<div className="flex flex-wrap items-center justify-between gap-3">
-							<h3 className="text-2xl font-semibold wrap-anywhere">
-								{state
-									? state.schedule.name || "Unnamed schedule"
-									: "Firing status unknown"}
-							</h3>
-							{/* Never disabled: a stale page must never block a stop. */}
-							<Button
-								aria-describedby={note ? noteId : undefined}
-								className={touch}
-								onClick={onStop}
-								variant="destructive"
-							>
-								<Square aria-hidden data-icon="inline-start" />
-								Stop firing
-							</Button>
-						</div>
-						{note ? (
-							<p className="text-muted-foreground text-sm" id={noteId}>
-								{note}
-							</p>
-						) : null}
-					</div>
+					<StopControl connection={connection} onStop={onStop} state={state} />
 				) : null}
 				{connection === "connecting" ? (
 					<p className="text-xl font-semibold">Waiting for the kiln…</p>
@@ -560,13 +815,18 @@ function Firing({
 				{state && !state.running ? (
 					<p className="text-xl font-semibold">No schedule running</p>
 				) : null}
-				{state?.running ? (
+				{state?.running && !steps ? (
+					<MissingPlan onRetry={onRetry} record={record} />
+				) : null}
+				{state?.running && steps ? (
 					<>
-						{isPlannable(state) ? (
+						{badge ? (
 							<FiringPlan
 								confirmed={confirmed}
-								key={firingIdentity(state)}
+								key={chartIdentity(state)}
+								recorded={record.line}
 								state={state}
+								steps={steps}
 								updatedAt={updatedAt}
 							/>
 						) : (
@@ -575,7 +835,7 @@ function Firing({
 								values outside the limits it knows.
 							</p>
 						)}
-						<StepList current={state.step} steps={state.schedule.steps} />
+						<StepList current={state.step} steps={steps} />
 					</>
 				) : null}
 			</CardContent>
@@ -625,7 +885,49 @@ function useStatusReading() {
 	};
 }
 
+/**
+ * The firing's record, the opening phase, what to say about the cooling rate
+ * and when the kiln should be cool enough to open. One read of the record
+ * serves every card.
+ */
+function useStatusRecord({
+	connected,
+	dataUpdatedAt,
+	firing,
+	openingExpiresAt,
+	state,
+}: ReturnType<typeof useStatusReading>) {
+	const phase = useOpeningPhase(state?.opening, openingExpiresAt);
+	// Undefined while an interrupted firing is shown: its card has its own steps.
+	const recorded = firing?.running ? firing : firing?.last_firing;
+	const record = useFiringRecord(recorded ?? undefined, {
+		connected,
+		recording: Boolean(firing?.running) || phase === "cooling",
+		endedAt: firing?.last_firing?.ended_at,
+		threshold: firing?.opening?.ready_temperature,
+		updatedAt: dataUpdatedAt,
+	});
+	// From the last known state, so a lost connection says the rate is
+	// unavailable for as long as the kiln still counts as cooling.
+	const last = state?.last_firing;
+	const opening = state?.opening;
+	if (!(last && opening && phase === "cooling")) {
+		return { phase, record };
+	}
+	const cooling = currentCooling(record, connected, last, dataUpdatedAt);
+	return {
+		coolAt: coolingFinish(cooling, last.started_at, {
+			startTemperature: last.start_temperature,
+			threshold: opening.ready_temperature,
+		}),
+		cooling: describeCoolingRate(coolingRate(cooling)),
+		phase,
+		record,
+	};
+}
+
 export function Status() {
+	const reading = useStatusReading();
 	const {
 		connected,
 		confirmed,
@@ -633,17 +935,16 @@ export function Status() {
 		dataUpdatedAt,
 		disconnected,
 		firing,
-		openingExpiresAt,
 		state,
-	} = useStatusReading();
+	} = reading;
 	const [confirm, setConfirm] = useState<Confirm | null>(null);
 	const openStop = useCallback(() => setConfirm("stop"), []);
 	const openResume = useCallback(() => setConfirm("resume"), []);
 	const openDiscard = useCallback(() => setConfirm("discard"), []);
 	const closeConfirm = useCallback(() => setConfirm(null), []);
 	// Starting a firing on a schedule's page, or stopping, resuming or
-	// discarding it here, removes the button that had focus, so focus the
-	// page's heading instead.
+	// discarding it here, or retrying its steps, removes the button that had
+	// focus, so focus the page's heading instead.
 	const heading = useRef<HTMLHeadingElement>(null);
 	const focusHeading = useCallback(() => heading.current?.focus(), []);
 	const started = useArrival("started");
@@ -653,6 +954,7 @@ export function Status() {
 		}
 	}, [focusHeading, started]);
 	const interrupted = firing && !firing.running ? firing.recovery : null;
+	const { coolAt, cooling, phase, record } = useStatusRecord(reading);
 	return (
 		<>
 			<div className="flex items-center justify-between gap-2">
@@ -689,9 +991,9 @@ export function Status() {
 				</Alert>
 			) : null}
 			<div className="grid gap-4 sm:grid-cols-2 sm:gap-6">
-				<Temperature value={state?.temperature} />
-				{firing?.opening && firing.opening.phase !== "idle" ? (
-					<Opening expiresAt={openingExpiresAt} opening={firing.opening} />
+				<Temperature note={cooling} value={state?.temperature} />
+				{firing?.opening && phase && firing.opening.phase !== "idle" ? (
+					<Opening coolAt={coolAt} opening={firing.opening} phase={phase} />
 				) : (
 					<Temperature
 						target
@@ -710,7 +1012,9 @@ export function Status() {
 				<Firing
 					confirmed={confirmed}
 					connection={connection}
+					onRetry={focusHeading}
 					onStop={openStop}
+					record={record}
 					state={firing}
 					updatedAt={dataUpdatedAt}
 				/>

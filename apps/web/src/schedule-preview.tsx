@@ -1,4 +1,4 @@
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import {
 	Card,
 	CardContent,
@@ -9,7 +9,7 @@ import {
 import { formatDuration, schedulePlot } from "@/lib/schedule-plot";
 import type { DraftErrors, DraftStep } from "@/lib/step-draft";
 import { toSchedule } from "@/lib/step-draft";
-import { ScheduleProfile } from "./schedule-profile";
+import { MarkedScheduleProfile } from "./marked-schedule-profile";
 
 // Room temperature, used when the kiln gives no usable reading.
 const ASSUMED_START_TEMPERATURE = 20;
@@ -27,9 +27,18 @@ export function SchedulePreview({
 		(step) => Object.keys(errors[step.key] ?? {}).length > 0
 	);
 	const valid = invalid < 0 ? steps : steps.slice(0, invalid);
-	const schedule = toSchedule(valid);
 	const startTemperature = reading ?? ASSUMED_START_TEMPERATURE;
-	const plot = schedulePlot(schedule, startTemperature);
+	// The same plot until the steps change, so typing the name draws nothing.
+	const schedule = useMemo(
+		() => toSchedule(invalid < 0 ? steps : steps.slice(0, invalid)),
+		[invalid, steps]
+	);
+	const plot = useMemo(
+		() => schedulePlot(schedule, startTemperature),
+		[schedule, startTemperature]
+	);
+	// Kept here because clearing a field can take the chart away for a moment.
+	const [detailsOpen, setDetailsOpen] = useState(false);
 	const expanded = plot.durationSeconds > 0;
 	// Completing or clearing the first step changes the height above the keypad.
 	useLayoutEffect(() => {
@@ -66,9 +75,11 @@ export function SchedulePreview({
 			{valid.length ? (
 				<CardContent className="min-w-0">
 					{expanded ? (
-						<ScheduleProfile
-							key={JSON.stringify([startTemperature, schedule])}
+						<MarkedScheduleProfile
 							{...plot}
+							detailsOpen={detailsOpen}
+							onDetailsOpenChange={setDetailsOpen}
+							profileKey={JSON.stringify([startTemperature, schedule])}
 						/>
 					) : (
 						<p>Already at the target temperature with no hold.</p>

@@ -1,8 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import { Ajv } from "ajv";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import operations from "../fixtures/library/operations.json" with {
+	type: "json",
+};
+import bisque from "../fixtures/schedule-request/bisque.json" with {
 	type: "json",
 };
 import { jsonSchemas } from "../scripts/json-schema.ts";
@@ -10,6 +14,8 @@ import type { RECOVERY_REASONS } from "../src/index.ts";
 import {
 	ERROR_REASONS,
 	ErrorResponse,
+	FIRING_RECORD_LIMITS,
+	FiringRecord,
 	KilnState,
 	OkResponse,
 	ResumeRequest,
@@ -50,6 +56,14 @@ function validateFixture(schema: z.ZodType, name: string, value: unknown) {
 	}
 }
 
+describe("stepsHash", () => {
+	it("mixes whole integers in order and returns an unsigned result", () => {
+		expect(stepsHash([])).toBe(0);
+		expect(stepsHash([[9999, 100, 1]] as const)).toBe(3_481_937_853);
+		expect(stepsHash(bisque.schedule)).toBe(1_642_742_282);
+	});
+});
+
 describe("state fixtures", () => {
 	const all = fixtures("state");
 	it("covers idle, heating, holding, cooling and recovery", () => {
@@ -71,7 +85,19 @@ describe("state fixtures", () => {
 	});
 	it.each(all)("%s is a KilnState", (_, value) => {
 		validateFixture(KilnState, "KilnState", value);
+		const state = KilnState.parse(value);
+		expect(state.schedule.steps_hash).toBe(
+			stepsHash(state.running ? bisque.schedule : [])
+		);
 	});
+	it.each(all.filter(([name]) => name.startsWith("last-")))(
+		"%s identifies the last firing's steps",
+		(_, value) => {
+			expect(KilnState.parse(value).last_firing?.schedule.steps_hash).toBe(
+				stepsHash([[200, 600, 5]])
+			);
+		}
+	);
 });
 
 describe("schedule request fixtures", () => {
@@ -101,6 +127,8 @@ describe("schedule error fixtures", () => {
 			recoveryChanged,
 			recoveryUnavailable,
 			endFailed,
+			firingNone,
+			firingSince,
 			...validation
 		} = ERROR_REASONS;
 		expect([...reasons].sort()).toEqual(Object.values(validation).sort());
@@ -153,8 +181,49 @@ describe("KilnState", () => {
 			KilnState.safeParse({ ...idle, temperature: Number.NaN }).success
 		).toBe(false);
 	});
-	it("rejects running with no steps", () => {
-		expect(KilnState.safeParse({ ...idle, running: true }).success).toBe(false);
+	it("requires zero step and hash when idle", () => {
+		expect(KilnState.safeParse({ ...idle, step: 1 }).success).toBe(false);
+		expect(
+			KilnState.safeParse({
+				...idle,
+				schedule: { name: "", steps_hash: 1 },
+			}).success
+		).toBe(false);
+	});
+	it("allows the full unsigned range while running", () => {
+		const holding = KilnState.parse(
+			fixtures("state").find(([name]) => name === "holding.json")?.[1]
+		);
+		for (const hash of [0, 4_294_967_295]) {
+			const state = {
+				...holding,
+				schedule: { ...holding.schedule, steps_hash: hash },
+			};
+			expect(KilnState.safeParse(state).success).toBe(true);
+			expect(jsonSchema.KilnState?.(state)).toBe(true);
+		}
+	});
+	it("requires only a name and uint32 hash in both summaries", () => {
+		const ready = KilnState.parse(
+			fixtures("state").find(([name]) => name === "last-ready.json")?.[1]
+		);
+		for (const schedule of [
+			{ steps_hash: 0 },
+			{ name: "" },
+			{ name: "", steps: bisque.schedule },
+			{ name: "", steps_hash: 0, steps: bisque.schedule },
+			{ name: "", steps_hash: -1 },
+			{ name: "", steps_hash: 1.5 },
+			{ name: "", steps_hash: 4_294_967_296 },
+		]) {
+			for (const state of [
+				{ ...ready, schedule },
+				{ ...ready, last_firing: { ...ready.last_firing, schedule } },
+			]) {
+				expect(KilnState.safeParse(state).success).toBe(false);
+				expect(jsonSchema.KilnState?.(state)).toBe(false);
+			}
+		}
 	});
 	it("rejects unknown fields", () => {
 		expect(KilnState.safeParse({ ...idle, extra: 1 }).success).toBe(false);
@@ -188,7 +257,10 @@ describe("Recovery", () => {
 			([f]) => f === "resumed-hold.json"
 		) as [[string, KilnState]];
 		expect(resumed.id).toBe(recovery.id);
-		expect(resumed.schedule).toEqual(recovery.schedule);
+		expect(resumed.schedule).toEqual({
+			name: recovery.schedule.name,
+			steps_hash: stepsHash(recovery.schedule.steps),
+		});
 		expect(resumed.started_at).toBe(recovery.started_at);
 	});
 	it("is only reported while no schedule runs", () => {
@@ -235,6 +307,83 @@ describe("Recovery", () => {
 				})
 			).success
 		).toBe(false);
+	});
+});
+
+describe("FiringRecord", () => {
+	const all = fixtures("firing") as [string, FiringRecord][];
+	const named = (name: string) => {
+		const found = all.find(([f]) => f === `${name}.json`);
+		if (!found) {
+			throw new Error(`Missing fixtures/firing/${name}.json`);
+		}
+		return found[1];
+	};
+	const running = named("running");
+	const cooling = named("cooling");
+	const accepts = (change: object) =>
+		FiringRecord.safeParse({ ...running, ...change }).success;
+
+	it.each(all)("%s is a FiringRecord", (_, value) => {
+		validateFixture(FiringRecord, "FiringRecord", value);
+	});
+	it("fixtures cover a gap while running", () => {
+		expect(named("running-gap").samples).toContain(null);
+		expect(named("running-gap").cooling).toBeNull();
+	});
+	it.each([8, 12])("cooling-since-%i leaves out that many samples", (since) => {
+		const { samples } = cooling;
+		expect(named(`cooling-since-${since}`)).toEqual({
+			...cooling,
+			samples: samples.slice(since),
+			cooling: cooling.cooling && {
+				...cooling.cooling,
+				samples: cooling.cooling.samples.slice(
+					Math.max(0, since - samples.length)
+				),
+			},
+		});
+	});
+	it("only takes 60 s doubled as the firing's interval", () => {
+		for (const interval_s of [60, 120, 1920]) {
+			expect(accepts({ interval_s })).toBe(true);
+		}
+		for (const interval_s of [0, 30, 90, 180]) {
+			expect(accepts({ interval_s })).toBe(false);
+		}
+	});
+	it("only takes 120 s as the cooling's interval", () => {
+		expect(accepts({ cooling: { ...cooling.cooling, interval_s: 240 } })).toBe(
+			false
+		);
+	});
+	it("caps a page's samples, firing and cooling together", () => {
+		const { samples: max } = FIRING_RECORD_LIMITS.page;
+		const page = (firing: number, cool: number) =>
+			accepts({
+				samples: Array.from({ length: firing }, () => 20),
+				cooling: {
+					...cooling.cooling,
+					samples: Array.from({ length: cool }, () => 20),
+				},
+			});
+		expect(page(max, 0)).toBe(true);
+		expect(page(0, max)).toBe(true);
+		expect(page(max - 10, 10)).toBe(true);
+		expect(page(max + 1, 0)).toBe(false);
+		expect(page(0, max + 1)).toBe(false);
+		expect(page(max, 1)).toBe(false);
+	});
+	it("fixtures cover a full page before the cooling's turn", () => {
+		const more = named("more");
+		expect(more.more).toBe(true);
+		expect(more.samples).toHaveLength(FIRING_RECORD_LIMITS.page.samples);
+		expect(more.cooling?.samples).toEqual([]);
+	});
+	it("rejects unknown and missing fields", () => {
+		expect(accepts({ extra: 1 })).toBe(false);
+		expect(accepts({ cooling: undefined })).toBe(false);
+		expect(accepts({ more: undefined })).toBe(false);
 	});
 });
 

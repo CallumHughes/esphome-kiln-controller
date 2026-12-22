@@ -10,21 +10,31 @@ export interface Reading {
 	state: KilnState;
 }
 
-// A running firing's id identifies it. Firmware from before ids (#55) sends
-// none, so these fields, which stay fixed as it progresses, stand in. An
-// interrupted firing keeps its id when resumed and interrupted again, so its
-// checkpoint is part of its identity, and it differs from the running firing
-// it becomes.
+export type RecordedFiring = Pick<
+	KilnState,
+	"id" | "schedule" | "start_temperature" | "started_at"
+>;
+
+// An id can repeat after a failed save, and a clock that never synced
+// reports zero. Include every fixed field in the cache and confirmation keys.
+export function chartIdentity({
+	id,
+	schedule,
+	start_temperature,
+	started_at,
+}: RecordedFiring) {
+	return JSON.stringify([
+		id,
+		started_at,
+		start_temperature,
+		schedule.name,
+		schedule.steps_hash,
+	]);
+}
+
 export function firingIdentity(state: KilnState) {
 	if (state.running) {
-		return state.id > 0
-			? `firing ${state.id}`
-			: JSON.stringify([
-					state.started_at,
-					state.start_temperature,
-					state.schedule.name,
-					state.schedule.steps,
-				]);
+		return chartIdentity(state);
 	}
 	const { recovery } = state;
 	return recovery
@@ -42,7 +52,7 @@ function inRange(value: unknown, { min, max }: { min: number; max: number }) {
 	);
 }
 
-function validStep(step: unknown) {
+export function validStep(step: unknown) {
 	return (
 		Array.isArray(step) &&
 		step.length === 3 &&
@@ -97,11 +107,19 @@ function isRecovery(value: unknown) {
 	);
 }
 
+function isSummary(value: unknown) {
+	return (
+		isObject(value) &&
+		typeof value.name === "string" &&
+		inRange(value.steps_hash, { min: 0, max: 4_294_967_295 })
+	);
+}
+
 function isLastFiring(value: unknown) {
 	return (
 		isObject(value) &&
 		Number.isSafeInteger(value.id) &&
-		isSchedule(value.schedule) &&
+		isSummary(value.schedule) &&
 		isNumber(value.started_at) &&
 		isNumber(value.ended_at) &&
 		isNumber(value.start_temperature) &&
@@ -114,10 +132,6 @@ function isLastFiring(value: unknown) {
 
 function validOpening(state: Record<string, unknown>) {
 	const { opening, last_firing, temperature } = state;
-	// Older firmware has neither field.
-	if (opening === undefined && last_firing === undefined) {
-		return true;
-	}
 	if (state.running || state.recovery) {
 		return opening === null && last_firing === null;
 	}
@@ -146,47 +160,21 @@ function validOpening(state: Record<string, unknown>) {
 
 // ESPHome answers HTTP 200 with `{}` when the state JSON overflows its buffer.
 // Check the fields the UI reads by hand so zod stays out of the bundle.
-// Only the fields for the live readings and step list are required, so a
-// firmware that drifts from this UI's copy of the limits still shows the
-// temperature. isPlannable() decides whether the firing plan can be drawn.
-// Firmware older than firing recovery (#55) sends no `id` or `recovery`,
-// which read as 0 and null. A recovery that is sent must be whole: a firing
-// awaiting review is never hidden.
+// A bad start time or start temperature prevents a record match but must
+// never hide live readings or Stop.
 function isKilnState(value: unknown): value is KilnState {
 	if (!isObject(value)) {
 		return false;
 	}
 	return (
 		validOpening(value) &&
-		(value.id === undefined || Number.isSafeInteger(value.id)) &&
+		Number.isSafeInteger(value.id) &&
 		typeof value.running === "boolean" &&
 		Number.isSafeInteger(value.step) &&
 		(value.temperature === null || isNumber(value.temperature)) &&
 		isNumber(value.target_temperature) &&
-		isSchedule(value.schedule) &&
-		(value.recovery === undefined ||
-			value.recovery === null ||
-			isRecovery(value.recovery))
-	);
-}
-
-/** Whether the firing's fields are complete and in range, so its plan, duration and finish can be worked out. */
-export function isPlannable({
-	running,
-	schedule,
-	start_temperature,
-	started_at,
-	step,
-}: KilnState) {
-	return (
-		running &&
-		schedule.steps.length > 0 &&
-		step >= 0 &&
-		step <= schedule.steps.length &&
-		Number.isSafeInteger(started_at) &&
-		started_at >= 0 &&
-		Number.isSafeInteger(start_temperature) &&
-		schedule.steps.every(validStep)
+		isSummary(value.schedule) &&
+		(value.recovery === null || isRecovery(value.recovery))
 	);
 }
 
@@ -206,7 +194,7 @@ async function readState(signal: AbortSignal): Promise<Reading> {
 		throw new Error("Kiln sent an incomplete state");
 	}
 	return {
-		state: { ...state, id: state.id ?? 0, recovery: state.recovery ?? null },
+		state,
 		openingExpiresAt: requestedAt + (state.opening?.valid_for_ms ?? 0),
 	};
 }

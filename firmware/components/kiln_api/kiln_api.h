@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdlib>
+#include <memory>
 #include <mutex>
 // KILN_API_MEASURE_STATE comes from here: every file that includes this one
 // must see the same members
@@ -10,6 +12,7 @@
 #include "esphome/components/web_server_base/web_server_base.h"
 #include "esphome/components/pid/pid_climate.h"
 #include "esphome/components/time/real_time_clock.h"
+#include "firing_recorder.h"
 #include "firing_recovery.h"
 #include "firing_store.h"
 #include "record_nvs.h"
@@ -38,7 +41,10 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   // it restores before any loop runs, and before WiFi holds up setup.
   float get_setup_priority() const override { return setup_priority::DATA - 1.0f; }
 
-  void set_ready_temperature(int value) { ready_temperature_ = value; }
+  void set_ready_temperature(int value) {
+    ready_temperature_ = value;
+    recorder_.set_ready_temperature(value);
+  }
 
   void set_recovery_limits(uint32_t max_outage, float max_temperature_drop, float max_temperature_rise,
                            uint8_t max_resumes) {
@@ -63,15 +69,40 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   // handle /state request (replaces SSE - clients poll this)
   void handle_state_request(AsyncWebServerRequest *request);
 
+  // handle /firing request
+  void handle_firing_request(AsyncWebServerRequest *request);
+
   // safety stop from the main loop (e.g. a YAML failsafe lambda): end any
   // running schedule and switch the heater off now, not through pending_mode_
   void fault_shutdown(const char *reason);
 
  protected:
+  // fault_shutdown() with control_mutex_ already held
+  void fault_shutdown_(const char *reason);
+
   // Hold across runner and store transitions, including shutdown through
   // end persistence. Always acquire before the store lock. Never send HTTP
   // responses while holding it.
   std::mutex control_mutex_;
+
+  // The control work of update(), with control_mutex_ held. It returns early
+  // in most states; update() runs the recorder after it whichever way it went.
+  void control_();
+
+  // seconds since boot
+  static int64_t uptime_();
+  // the sensor's reading, or NaN without a recent one. Needs control_mutex_.
+  float fresh_reading_() const;
+
+  // The firing GET /kiln/firing serves, less its first `since` samples, as
+  // a page of JSON in one malloc()ed block. `body` is null unless OK.
+  // TOO_BIG: the schedule leaves too little room (see fit_firing_page()).
+  enum class FiringBody { OK, NONE, TOO_BIG, OUT_OF_MEMORY };
+  struct Free {
+    void operator()(void *block) const { std::free(block); }
+  };
+  using Body = std::unique_ptr<char, Free>;
+  FiringBody build_firing_body_(uint32_t since, Body &body, size_t &size);
 
   // Called with control_mutex_ held. Send the buffer itself, as
   // handle_state_request() does: converting it to std::string copies it.
@@ -89,6 +120,8 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
 
   // route a request to the matching /kiln endpoint handler
   void dispatch_request_(AsyncWebServerRequest *request);
+  // the interrupted firing's trace, if there is one awaiting review
+  std::optional<TracedFiring> interrupted_trace_() const;
   // unix seconds, or 0 while the clock isn't synced
   uint32_t now_();
   // save the running firing's progress (see "Firing recovery" in README.md)
@@ -111,11 +144,18 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   // never grow into the space reserved for other NVS users.
   RecordNvs firing_storage_{"kiln_firing", false};
   FiringStore firing_store_{firing_storage_};
+  // The measured trace (#105). `reserve` keeps it from taking the space the
+  // firing records and other NVS users need. Use it only with control_mutex_
+  // held: update() and the HTTP task both do.
+  RecordNvs trace_storage_{"kiln_trace", true};
+  FiringRecorder recorder_{trace_storage_, [](const char *message) { ESP_LOGW(TAG, "%s", message); }};
   RecoveryLimits recovery_limits_;
   ResetReason reset_reason_ = ResetReason::UNKNOWN;
   // the running firing's id from firing_store_, 0 when idle. Set even when
   // the firing couldn't be recorded (see FiringStore::recorded()).
   uint32_t firing_id_ = 0;
+  // the running firing's FiringSnapshot::checksum
+  uint32_t firing_checksum_ = 0;
   // times the running firing has been resumed
   uint8_t resumes_ = 0;
   // highest reading while firing
@@ -160,6 +200,21 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   StateRequestStats state_stats_;
   // add one request, and log and reset the window once it spans 60 s
   void record_state_request_(int64_t build_us, int64_t send_us, size_t body_size, size_t free_heap);
+
+  // The trace's flash work (#105), logged and reset once a minute if there
+  // was any. Used only by update().
+  struct TraceFlashStats {
+    uint32_t operations = 0;
+    int64_t total = 0;
+    int64_t max = 0;
+    int64_t window_start = 0;
+  };
+  TraceFlashStats trace_stats_;
+  // slowest since boot
+  int64_t trace_flash_max_ = 0;
+  int64_t trace_load_us_ = 0;
+  // add one service() call, and log the window once it spans 60 s
+  void record_trace_service_(int64_t service_us, bool used_flash);
 #endif
 };
 

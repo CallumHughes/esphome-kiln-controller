@@ -37,6 +37,9 @@ export const ERROR_REASONS = {
 	recoveryNone: "no interrupted firing",
 	recoveryChanged: "interrupted firing has changed",
 	recoveryUnavailable: "recovery not available",
+	// GET /kiln/firing
+	firingNone: "no firing recorded",
+	firingSince: "since must be a whole number",
 } as const;
 
 export type ErrorReason = (typeof ERROR_REASONS)[keyof typeof ERROR_REASONS];
@@ -130,6 +133,17 @@ export type ResetReason = (typeof RESET_REASONS)[number];
 
 const unixSeconds = z.int().min(0).max(4_294_967_295);
 
+const firingSchedule = z.strictObject({
+	name: z.string(),
+	steps: z.array(ScheduleStep).min(1),
+});
+
+// State polls carry a fingerprint of the steps available from /kiln/firing.
+const scheduleSummary = z.strictObject({
+	name: z.string(),
+	steps_hash: z.int().min(0).max(4_294_967_295),
+});
+
 // A firing a reset or power cut interrupted, awaiting the operator's review.
 // The heater stays off until it's resumed (POST /kiln/recovery/resume) or
 // discarded (POST /kiln/schedule/cancel).
@@ -138,10 +152,7 @@ export const Recovery = z
 		// the firing's id, sent back to resume it
 		id: z.int().min(1).max(4_294_967_295),
 		// copied when the firing started; library edits don't change it
-		schedule: z.strictObject({
-			name: z.string(),
-			steps: z.array(ScheduleStep).min(1),
-		}),
+		schedule: firingSchedule,
 		// as in KilnState: 0 when NTP wasn't synced
 		started_at: unixSeconds,
 		start_temperature: z.int(),
@@ -200,14 +211,11 @@ export const ResumeRequest = z.object(
 );
 export type ResumeRequest = z.infer<typeof ResumeRequest>;
 
-// Snapshot and end record of a firing stopped less than 24 hours ago.
+// Summary and end record of a firing stopped less than 24 hours ago.
 // A zero timestamp means the clock had not synced.
 export const LastFiring = z.strictObject({
 	id: z.int().min(1).max(4_294_967_295),
-	schedule: z.strictObject({
-		name: z.string(),
-		steps: z.array(ScheduleStep).min(1),
-	}),
+	schedule: scheduleSummary,
 	started_at: z.int().nonnegative(),
 	start_temperature: z.int(),
 	ended_at: z.int().nonnegative(),
@@ -215,6 +223,82 @@ export const LastFiring = z.strictObject({
 	outcome: z.enum(["completed", "cancelled", "fault"]),
 });
 export type LastFiring = z.infer<typeof LastFiring>;
+
+// The recorder's fixed buffers and starting intervals (firing_recorder.h).
+export const FIRING_RECORD_LIMITS = {
+	// `interval` in seconds. It doubles each time the samples fill up.
+	firing: { samples: 1800, interval: 60 },
+	// 24 hours, at an interval that never changes
+	cooling: { samples: 720, interval: 120 },
+	// Most samples in one reply, firing and cooling together. The device's HTTP
+	// server has one task, and a body too big for its socket buffer blocks it on
+	// a stalled client, so a longer reply could delay Stop.
+	page: { samples: 480 },
+} as const;
+
+// Measured °C to 0.1. null: no fresh reading, power off or lost in a reset.
+const recordedSamples = z
+	.array(z.number().nullable())
+	.max(FIRING_RECORD_LIMITS.page.samples);
+
+// Response of GET /kiln/firing?since=<index>: the measured temperature of the
+// running firing, else the interrupted one awaiting review, else the last
+// firing while /kiln/state still reports it. `since` counts through `samples`
+// and then `cooling.samples`, and the reply leaves out that many: past the end
+// both are empty. The reply doesn't repeat `since`.
+//
+// A reply holds at most FIRING_RECORD_LIMITS.page samples, and at least 60
+// while `more` is true, so a whole record (2,520 samples) takes at most 42
+// replies. If a long schedule leaves no room for 60, the device answers 500.
+// While `more` is true, ask again with `since` plus the number of samples
+// received. An
+// `interval_s` other than the client's copy, or the previous page's, means the
+// samples were thinned: start again from 0.
+export const FiringRecord = z
+	.strictObject({
+		id: LastFiring.shape.id,
+		schedule: firingSchedule,
+		started_at: LastFiring.shape.started_at,
+		start_temperature: LastFiring.shape.start_temperature,
+		// 60 × 2^n seconds
+		interval_s: z
+			.int()
+			.min(FIRING_RECORD_LIMITS.firing.interval)
+			.refine(
+				(s) =>
+					Number.isInteger(Math.log2(s / FIRING_RECORD_LIMITS.firing.interval)),
+				{ error: "interval_s must be 60 doubled any number of times" }
+			),
+		// sample i is from i × interval_s after the start
+		samples: recordedSamples,
+		// null while firing or awaiting review, or if when it ended is unknown.
+		// Otherwise on every page, its samples empty until the firing's are done.
+		cooling: z
+			.strictObject({
+				// seconds from the firing's start to its end, when sample 0 was taken
+				started_after_s: z.int().min(0),
+				// always 120. Bounds, as a JSON Schema `const` isn't checked by
+				// firmware/test/contract.
+				interval_s: z
+					.int()
+					.min(FIRING_RECORD_LIMITS.cooling.interval)
+					.max(FIRING_RECORD_LIMITS.cooling.interval),
+				samples: recordedSamples,
+			})
+			.nullable(),
+		// whether samples remain after these
+		more: z.boolean(),
+	})
+	.refine(
+		({ samples, cooling }) =>
+			samples.length + (cooling?.samples.length ?? 0) <=
+			FIRING_RECORD_LIMITS.page.samples,
+		{
+			error:
+				"a page must hold at most 480 samples, firing and cooling together",
+		}
+	);
+export type FiringRecord = z.infer<typeof FiringRecord>;
 
 // Response of GET /kiln/state, as built by write_state() in json_contract.cpp.
 // Strict: an unknown field is a contract change, not something to ignore.
@@ -227,8 +311,8 @@ export const KilnState = z
 		id: z.int().min(0).max(4_294_967_295),
 		// true while a schedule is loaded
 		running: z.boolean(),
-		// index into schedule.steps; equals steps.length for the one tick between
-		// finishing the last step and the reset
+		// Index into the firing record's steps. Equals the step count for one
+		// tick between finishing the last step and the reset.
 		step: z.number().int().nonnegative(),
 		// unix seconds when the schedule started; 0 when idle or NTP not synced
 		started_at: z.number().int().nonnegative(),
@@ -242,12 +326,8 @@ export const KilnState = z
 		// restores a saved value through a call that drops NaN, or uses
 		// default_target_temperature (see packages/contract/AGENTS.md).
 		target_temperature: z.number(),
-		schedule: z.strictObject({
-			// "" when idle
-			name: z.string(),
-			// [] when idle
-			steps: z.array(ScheduleStep),
-		}),
+		// Empty name and zero hash when idle.
+		schedule: scheduleSummary,
 		// an interrupted firing awaiting review, or null
 		recovery: Recovery.nullable(),
 		last_firing: LastFiring.nullable(),
@@ -288,11 +368,8 @@ export const KilnState = z
 	.refine((s) => s.recovery === null || !s.running, {
 		error: "recovery must be null while a schedule runs",
 	})
-	.refine((s) => s.running === s.schedule.steps.length > 0, {
-		error: "running must be true exactly when schedule.steps is not empty",
-	})
-	.refine((s) => s.step <= s.schedule.steps.length, {
-		error: "step must not be past the end of schedule.steps",
+	.refine((s) => s.running || (s.schedule.steps_hash === 0 && s.step === 0), {
+		error: "steps_hash and step must be zero when idle",
 	});
 export type KilnState = z.infer<typeof KilnState>;
 
@@ -304,7 +381,8 @@ export type OkResponse = z.infer<typeof OkResponse>;
 // Sent with HTTP 409 (sensor not ready, a schedule already running, an
 // interrupted firing awaiting review, or a resume refused), 400 (body not
 // delivered whole), 422 (invalid schedule or resume request) or 500 (could
-// not persist a stop). `reason` is one of ERROR_REASONS today, but clients
+// not persist a stop). GET /kiln/firing sends 404 (no firing recorded) and 422
+// (invalid `since`). `reason` is one of ERROR_REASONS today, but clients
 // should show any string they get, whatever the status.
 export const ErrorResponse = z.strictObject({
 	status: z.literal("error"),
@@ -391,6 +469,7 @@ export const schemas = {
 	LibraryDeleteRequest,
 	ScheduleLibrary,
 	SavedSchedule,
+	FiringRecord,
 	KilnState,
 	ScheduleRequest,
 	ScheduleStep,
