@@ -13,6 +13,29 @@ a web UI served from the device's own page.
 Start with the [firmware README](firmware/README.md) to flash a device, and the
 [web UI section](#web-ui) below for how the UI is built and deployed.
 
+## Safety
+
+**This software controls mains-powered heating equipment. A fault can cause
+fire, electric shock, serious injury or death.** It's a hobby project, not a
+certified safety device. It comes with no warranty, and you use it at your own
+risk. You're responsible for making sure your installation is safe and meets
+local regulations.
+
+These precautions aren't a complete list, and following them doesn't guarantee
+safety:
+
+- Fit an over-temperature cut-off that works independently of this controller
+  and disconnects the heater power. SSRs can fail closed, and then software
+  can't turn the heater off.
+- The example config's failsafe only acts when the temperature reading is lost.
+  It won't catch a reading that is wrong but plausible, such as from a
+  thermocouple that has slipped out of the kiln.
+- Don't leave a firing unattended, and don't rely on the web UI or Home
+  Assistant to warn you or to stop the kiln.
+- Have mains wiring done or checked by a qualified electrician.
+- Test with the heater disconnected first, then with a short supervised firing.
+  Repeat after changing the hardware, config or firmware.
+
 ## Browser support
 
 The web UI works in Chrome, Edge, Firefox and Safari if you've updated to a
