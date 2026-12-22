@@ -29,14 +29,26 @@ jobs:
       - name: Changed files
         id: filter
         run: |
-          files=$(git -c core.quotepath=off diff --name-only --no-renames HEAD^1 HEAD)
-          echo "$files"
-          # The firmware tests also read the contract's fixtures and JSON Schema.
+          # A failed diff fails this job, and then nothing is skipped.
+          git diff -z --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/files"
           firmware=false
-          if grep -qE '^(firmware|packages/contract)/|^\.github/workflows/ci\.yml$' <<< "$files"; then firmware=true; fi
-          # e2e runs unless every file is docs or firmware.
           e2e=false
-          if grep -qvE '^(docs|firmware)/|\.md$' <<< "$files"; then e2e=true; fi
+          while IFS= read -r -d '' file; do
+            echo "$file"
+            # The firmware tests also read the contract's fixtures and JSON
+            # Schema, and run through pnpm.
+            case "$file" in
+              firmware/* | packages/contract/* | .github/workflows/ci.yml) firmware=true ;;
+              package.json | pnpm-lock.yaml | pnpm-workspace.yaml | .npmrc | .nvmrc) firmware=true ;;
+            esac
+            # e2e runs unless every file is docs or firmware. Tailwind reads
+            # class names from Markdown in apps/web, so that counts.
+            case "$file" in
+              apps/web/*) e2e=true ;;
+              docs/* | firmware/* | *.md) ;;
+              *) e2e=true ;;
+            esac
+          done < "$RUNNER_TEMP/files"
           echo "firmware=$firmware" | tee -a "$GITHUB_OUTPUT"
           echo "e2e=$e2e" | tee -a "$GITHUB_OUTPUT"
 
@@ -82,11 +94,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Test
-        run: pnpm --filter firmware test
+        run: pnpm --filter firmware --fail-if-no-match test
 
   check:
-    # The one check main requires, so it must fail if either of these does.
-    needs: [ js, firmware-test ]
+    # The one check main requires, so it must fail if the JS or firmware tests
+    # do, or if the firmware tests were skipped for any reason but the filter.
+    needs: [ changes, js, firmware-test ]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -94,10 +107,17 @@ jobs:
         env:
           JS: ${{ needs.js.result }}
           FIRMWARE: ${{ needs.firmware-test.result }}
+          CHANGES: ${{ needs.changes.result }}
+          FIRMWARE_CHANGED: ${{ needs.changes.outputs.firmware }}
         run: |
-          echo "js: $JS, firmware-test: $FIRMWARE"
+          echo "js: $JS, firmware-test: $FIRMWARE, changes: $CHANGES, firmware changed: $FIRMWARE_CHANGED"
           test "$JS" = success
-          test "$FIRMWARE" = success || test "$FIRMWARE" = skipped
+          if [ "$FIRMWARE" = skipped ]; then
+            test "$CHANGES" = success
+            test "$FIRMWARE_CHANGED" = false
+          else
+            test "$FIRMWARE" = success
+          fi
 
   e2e:
     needs: changes

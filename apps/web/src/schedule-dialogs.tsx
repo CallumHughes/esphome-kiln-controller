@@ -306,9 +306,11 @@ function DuplicateForm({
 		copyName(schedule.name, existing)
 	);
 	const [checked, setChecked] = useState(false);
-	// Once saved, the library lists the copy while the dialog closes.
+	// The list can include the copy as soon as the kiln stores it, so the name
+	// isn't checked against the list from then until the dialog has closed.
+	const saving = create.isPending || create.isSuccess;
 	const error =
-		nameError(name, existing, create.data?.id) ?? kilnNameError(create, name);
+		nameError(name, saving ? [] : existing) ?? kilnNameError(create, name);
 	const { mutate } = create;
 	const submit = useCallback(() => {
 		setChecked(true);

@@ -2,6 +2,7 @@ import type {
 	SavedSchedule,
 	ScheduleStep,
 } from "@esphome-kiln-controller/contract";
+import type { QueryClient } from "@tanstack/react-query";
 import {
 	act,
 	cleanup,
@@ -131,25 +132,84 @@ test("confirms a new or duplicated schedule and focuses its heading", async () =
 	expect(screen.getByText("Saved to the kiln.")).toBeDefined();
 });
 
-test("doesn't report a new schedule as its own duplicate before its page opens", async () => {
+const DUPLICATE = "A schedule with this name already exists.";
+
+// Reads the list again and lets the page render it: React Query tells
+// components about new data on the next tick.
+const rereadLibrary = (client: QueryClient) =>
+	act(async () => {
+		await client.refetchQueries({ queryKey: libraryKey, exact: true });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+
+// The kiln stores the schedule, but its answer waits for `answer()`. Reading
+// the list in between already includes the new schedule.
+function holdCreate(kiln: FakeKiln, name: string) {
+	const saved: SavedSchedule = {
+		id: "2-1",
+		revision: 1,
+		name,
+		schedule: [[100, 600, 0]],
+	};
+	const answer = Promise.withResolvers<Response>();
+	kiln.fetch.mockImplementationOnce(() => {
+		kiln.entries.set(saved.id, saved);
+		return answer.promise;
+	});
+	return { answer: () => answer.resolve(Response.json(saved)) };
+}
+
+test("a new schedule isn't its own duplicate, or saved twice, before its page opens", async () => {
 	const kiln = fakeKiln([bisque]);
 	const { client, router } = renderApp("/new");
 	await waitFor(() => expect(client.isFetching()).toBe(0));
 	type("Schedule name", "Glaze");
 	type("Step 1 Ramp (°C/h)", "100");
 	type("Step 1 Target (°C)", "600");
-	// Hold the navigation, as a slow device does, until the list has been read
-	// again and includes the new schedule.
+	const { answer } = holdCreate(kiln, "Glaze");
+	// Hold the navigation too, as a slow device does.
 	const navigate = vi.spyOn(router, "navigate").mockResolvedValue();
 	press("Save schedule");
+	await screen.findByText("Saving…");
+	const noProblems = () => {
+		expect(screen.queryByText("Fix 1 problem before saving.")).toBeNull();
+		expect(screen.queryByText(DUPLICATE)).toBeNull();
+	};
+
+	await rereadLibrary(client);
+	expect(client.getQueryData(libraryKey)).toHaveLength(2);
+	noProblems();
+
+	answer();
 	await waitFor(() => expect(navigate).toHaveBeenCalled());
-	await waitFor(() => expect(client.getQueryData(libraryKey)).toHaveLength(2));
 	await waitFor(() => expect(client.isFetching()).toBe(0));
+	noProblems();
+	fireEvent.submit(screen.getByRole("form", { name: "Schedule" }));
+	await rereadLibrary(client);
 	expect(writes(kiln)).toHaveLength(1);
-	expect(screen.queryByText("Fix 1 problem before saving.")).toBeNull();
-	expect(
-		screen.queryByText("A schedule with this name already exists.")
-	).toBeNull();
+});
+
+test("a copy isn't its own duplicate while it saves", async () => {
+	const kiln = fakeKiln([bisque]);
+	const { client } = await openSchedule();
+	await waitFor(() => expect(client.isFetching()).toBe(0));
+	press("Duplicate");
+	const dialog = await screen.findByRole("dialog");
+	const write = Promise.withResolvers<Response>();
+	const send = kiln.fetch.getMockImplementation();
+	kiln.fetch.mockImplementation(async (url, init) => {
+		const response = await (send as typeof fetch)(url, init);
+		return init?.method === "POST"
+			? write.promise.then(() => response)
+			: response;
+	});
+	fireEvent.click(within(dialog).getByRole("button", { name: "Duplicate" }));
+	await waitFor(() => expect(kiln.entries.size).toBe(2));
+	await rereadLibrary(client);
+	expect(client.getQueryData(libraryKey)).toHaveLength(2);
+	expect(screen.queryByText(DUPLICATE)).toBeNull();
+	write.resolve(new Response());
+	await screen.findByRole("heading", { name: "Bisque copy", level: 1 });
 });
 
 test("protects a pending creation and still opens the saved schedule", async () => {
