@@ -321,6 +321,11 @@ void KilnApi::control_() {
     }
     ESP_LOGI(TAG, "Applying pending mode change: mode=%d", (int)this->pending_mode_);
     this->pending_mode_change_ = false;
+    // The PID adds up its error while OFF too, against a setpoint of 0. A hot
+    // kiln soon builds a negative integral that would hold back the heat for
+    // hours, so a started or resumed firing begins without it.
+    if (this->pending_mode_ == climate::CLIMATE_MODE_HEAT)
+      this->kiln_->reset_integral_term();
     this->set_kiln_mode(this->pending_mode_);
     return;
   }

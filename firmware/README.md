@@ -425,6 +425,11 @@ current reading, as a new firing does:
 `id` and `started_at` keep their values, so the UI shows the firing behind its
 plan by the time it was off.
 
+ESPHome's PID keeps adding up its error while the climate is OFF, against a
+setpoint of 0. On a hot kiln that total soon grows negative enough to hold back
+the heat for hours. So `kiln_api` resets the PID's integral term as it switches
+the climate to HEAT, for a new firing as well as a resumed one.
+
 ### Storage and checkpoints
 
 The `kiln_firing` NVS namespace holds five records, each framed like the
