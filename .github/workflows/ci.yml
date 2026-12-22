@@ -12,8 +12,37 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Separate runners, so the jobs can't slow each other's tests down. A pull
+# request skips the jobs its files can't affect. Pushes to main run everything.
 jobs:
-  check:
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      firmware: ${{ steps.filter.outputs.firmware }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the merge commit and its parents: the diff from main is the PR's
+          fetch-depth: 2
+      - name: Changed files
+        id: filter
+        run: |
+          files=$(git -c core.quotepath=off diff --name-only --no-renames HEAD^1 HEAD)
+          echo "$files"
+          # The firmware tests also read the contract's fixtures and JSON Schema.
+          firmware=false
+          if grep -qE '^(firmware|packages/contract)/|^\.github/workflows/ci\.yml$' <<< "$files"; then firmware=true; fi
+          # e2e runs unless every file is docs or firmware.
+          e2e=false
+          if grep -qvE '^(docs|firmware)/|\.md$' <<< "$files"; then e2e=true; fi
+          echo "firmware=$firmware" | tee -a "$GITHUB_OUTPUT"
+          echo "e2e=$e2e" | tee -a "$GITHUB_OUTPUT"
+
+  js:
+    # Always runs: the simulator's parity test reads the firmware's test names,
+    # and Ultracite checks Markdown.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,7 +57,7 @@ jobs:
       - name: Type check
         run: pnpm -r --if-present check-types
       - name: Test
-        run: pnpm test
+        run: pnpm -r --workspace-concurrency=1 --filter '!firmware' --if-present test
       - name: Build
         run: pnpm build
       - name: UI output shape
@@ -39,7 +68,40 @@ jobs:
           test -s index.css
           test -z "$(find . -type f ! -name '*.map' ! -path ./index.html ! -path ./index.js ! -path ./index.css -print)"
 
+  firmware-test:
+    needs: changes
+    # Runs unless the filter says to skip, so also if `changes` fails.
+    if: ${{ !cancelled() && needs.changes.outputs.firmware != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Test
+        run: pnpm --filter firmware test
+
+  check:
+    # The one check main requires, so it must fail if either of these does.
+    needs: [ js, firmware-test ]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Required jobs passed
+        env:
+          JS: ${{ needs.js.result }}
+          FIRMWARE: ${{ needs.firmware-test.result }}
+        run: |
+          echo "js: $JS, firmware-test: $FIRMWARE"
+          test "$JS" = success
+          test "$FIRMWARE" = success || test "$FIRMWARE" = skipped
+
   e2e:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.e2e != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
