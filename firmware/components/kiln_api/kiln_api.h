@@ -77,6 +77,9 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   void fault_shutdown(const char *reason);
 
  protected:
+  // fault_shutdown() with control_mutex_ already held
+  void fault_shutdown_(const char *reason);
+
   // Hold across runner and store transitions, including shutdown through
   // end persistence. Always acquire before the store lock. Never send HTTP
   // responses while holding it.

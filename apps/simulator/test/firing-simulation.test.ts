@@ -4,7 +4,11 @@
 import { describe, expect, it, test } from "vitest";
 import { DEFAULT_RECOVERY_LIMITS } from "../src/firing-recovery";
 import type { FiringOutcome } from "../src/firing-store";
-import { CHECKPOINT_INTERVAL, SimulatedKiln } from "../src/kiln";
+import {
+	CHECKPOINT_INTERVAL,
+	READING_TIMEOUT,
+	SimulatedKiln,
+} from "../src/kiln";
 import type { Step } from "./support/harness";
 import { Event, Kiln, ThermalModel } from "./support/harness";
 
@@ -479,6 +483,75 @@ test("the heater stays off while a firing awaits review", () => {
 	expect(kiln.mode).toBe("OFF");
 	expect(kiln.currentTemperature).toBeLessThan(afterBoot);
 	expect(kiln.runner.running).toBe(false);
+});
+
+test("a firing ends as a fault when the sensor goes silent", () => {
+	const kiln = recoverable();
+	runUntil(kiln, () => kiln.targetTemperature >= 100);
+	expect(kiln.mode).toBe("HEAT");
+	kiln.sensorSilent = true;
+	for (let t = 0; t < READING_TIMEOUT; t += 1) {
+		kiln.tick();
+		expect(kiln.runner.running).toBe(true);
+		expect(kiln.mode).toBe("HEAT");
+	}
+	kiln.tick();
+	expect(kiln.runner.running).toBe(false);
+	expect(kiln.mode).toBe("OFF");
+	expect(kiln.state().last_firing?.outcome).toBe("fault");
+	expect(kiln.state().temperature).toBeNull();
+	// the reading coming back doesn't start it again
+	kiln.sensorSilent = false;
+	for (let t = 0; t < 60; t += 1) {
+		kiln.tick();
+	}
+	expect(kiln.mode).toBe("OFF");
+	kiln.powerCut(10);
+	expect(kiln.recoveryPending).toBe(false);
+});
+
+test("a short gap in the readings doesn't end a firing", () => {
+	const kiln = recoverable();
+	runUntil(kiln, () => kiln.targetTemperature >= 100);
+	for (let gap = 0; gap < 3; gap += 1) {
+		kiln.sensorSilent = true;
+		for (let t = 0; t < READING_TIMEOUT - 1; t += 1) {
+			kiln.tick();
+		}
+		kiln.sensorSilent = false;
+		kiln.tick();
+	}
+	expect(kiln.runner.running).toBe(true);
+	expect(kiln.mode).toBe("HEAT");
+});
+
+test("heat asked for without a firing stops when the sensor is silent", () => {
+	const kiln = new SimulatedKiln();
+	kiln.mode = "HEAT";
+	kiln.sensorSilent = true;
+	for (let t = 0; t <= READING_TIMEOUT; t += 1) {
+		kiln.tick();
+	}
+	expect(kiln.mode).toBe("OFF");
+});
+
+test("nothing starts or resumes on an old reading", () => {
+	const kiln = recoverable();
+	runUntil(kiln, () => kiln.targetTemperature >= 100);
+	kiln.powerCut(10);
+	kiln.sensorSilent = true;
+	for (let t = 0; t < READING_TIMEOUT; t += 1) {
+		kiln.tick();
+	}
+	const { recovery } = kiln.state();
+	expect(recovery?.reasons).toEqual(["sensor_not_ready"]);
+	expect(kiln.resume(recovery?.id ?? 0)).toBe("recovery not available");
+	kiln.cancel();
+	// createApp() refuses a start without a reading
+	expect(kiln.freshReading()).toBeNaN();
+	kiln.sensorSilent = false;
+	kiln.tick();
+	expect(kiln.freshReading()).not.toBeNaN();
 });
 
 test("a new firing is refused until the interrupted one is resumed or discarded", () => {

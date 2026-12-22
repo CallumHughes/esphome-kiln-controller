@@ -23,6 +23,8 @@ using namespace esphome::kiln_api;
 struct Controller {
   // KilnApi's CHECKPOINT_INTERVAL
   static constexpr int CHECKPOINT_INTERVAL = 60;
+  // TemperatureReading::TIMEOUT_US, in seconds
+  static constexpr int READING_TIMEOUT = 30;
 
   MemoryStorage storage;
   std::unique_ptr<FiringStore> store;
@@ -46,10 +48,17 @@ struct Controller {
   std::optional<FiringSummary> summary;
   float peak = 0;
   int countdown = 0;
+  // the sensor publishes nothing, so current_temperature keeps its last value
+  bool sensor_silent = false;
+  // seconds without a usable reading
+  int reading_age = 0;
 
   Controller() { boot(); }
 
   uint32_t clock() const { return clock_synced ? now : 0; }
+
+  // KilnApi::fresh_reading_()
+  float fresh_reading() const { return reading_age < READING_TIMEOUT ? kiln.current_temperature : NAN; }
 
   // KilnApi::setup(): heater off, the store read back unless its flash fails
   void boot(bool readable = true) {
@@ -61,6 +70,7 @@ struct Controller {
     resumes = 0;
     store = std::make_unique<FiringStore>(storage);
     uptime = 0;
+    reading_age = sensor_silent ? READING_TIMEOUT : 0;
     REQUIRE(store->load(&summary) == readable);
     std::optional<StoredFiring> stored;
     if (auto firing = store->interrupted())
@@ -73,7 +83,7 @@ struct Controller {
 
   // POST /kiln/schedule once the request is valid; false for a 409
   bool start(std::vector<ScheduleStep> steps, std::string schedule = "test") {
-    if (kiln.runner.running() || store->has_pending_end() || store->has_interrupted())
+    if (std::isnan(fresh_reading()) || kiln.runner.running() || store->has_pending_end() || store->has_interrupted())
       return false;
     summary.reset();
     started_at = clock();
@@ -127,16 +137,18 @@ struct Controller {
     const uint32_t id = firing_id;
     finish_progress(outcome);
     if (id) {
-      recorder->end(uptime, kiln.current_temperature);
+      recorder->end(uptime, fresh_reading());
       store->end(id, outcome, clock(), peak);
     }
   }
 
-  // KilnApi::update(). The model publishes a reading every tick, so it's
-  // always fresh unless NaN.
+  // KilnApi::update(). The model publishes a reading every tick unless
+  // sensor_silent is set.
   Event update() {
+    if (reading_age >= READING_TIMEOUT && (kiln.runner.running() || heating))
+      fault();
     const Event event = control();
-    recorder->service(uptime, clock(), kiln.current_temperature);
+    recorder->service(uptime, clock(), fresh_reading());
     return event;
   }
 
@@ -169,7 +181,7 @@ struct Controller {
     const uint32_t id = firing_id;
     finish_progress(FiringOutcome::CANCELLED);
     if (id)
-      recorder->end(uptime, kiln.current_temperature);
+      recorder->end(uptime, fresh_reading());
     const auto reviewed = store->interrupted();
     const bool stopped = store->cancel(id, clock(), peak);
     if (!stopped) {
@@ -189,7 +201,7 @@ struct Controller {
     auto firing = store->interrupted();
     if (!firing)
       return std::nullopt;
-    return check_recovery(*firing, clock(), kiln.current_temperature, limits);
+    return check_recovery(*firing, clock(), fresh_reading(), limits);
   }
 
   // POST /kiln/recovery/resume: nullptr when accepted, else the refusal
@@ -199,7 +211,7 @@ struct Controller {
       return "no interrupted firing";
     if (firing->snapshot.id != id)
       return "interrupted firing has changed";
-    if (!check_recovery(*firing, clock(), kiln.current_temperature, limits).eligible() ||
+    if (!check_recovery(*firing, clock(), fresh_reading(), limits).eligible() ||
         !store->resume(id, clock(), kiln.current_temperature))
       return "recovery not available";
     const FiringProgress &progress = *firing->progress;
@@ -241,7 +253,9 @@ struct Controller {
   // on only in HEAT
   Event tick(const ThermalModel &model) {
     const Event event = update();
-    kiln.current_temperature = model.step(kiln.current_temperature, heating ? kiln.target_temperature : 0.0f);
+    if (!sensor_silent)
+      kiln.current_temperature = model.step(kiln.current_temperature, heating ? kiln.target_temperature : 0.0f);
+    reading_age = sensor_silent || std::isnan(kiln.current_temperature) ? reading_age + 1 : 0;
     ++uptime;
     ++now;
     return event;

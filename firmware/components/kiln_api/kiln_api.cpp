@@ -53,7 +53,7 @@ void KilnApi::setup() {
 
   temperature_sensor_->add_on_state_callback([this](float value) {
     std::lock_guard<std::mutex> lock(control_mutex_);
-    reading_ = {value, esp_timer_get_time()};
+    reading_.publish(value, esp_timer_get_time());
   });
 
   this->time_->add_on_time_sync_callback([this]() {
@@ -131,6 +131,10 @@ FiringEnd KilnApi::finish_progress_(FiringOutcome outcome) {
 
 void KilnApi::fault_shutdown(const char *reason) {
   std::lock_guard<std::mutex> lock(control_mutex_);
+  this->fault_shutdown_(reason);
+}
+
+void KilnApi::fault_shutdown_(const char *reason) {
   FiringEnd ended;
   if (this->runner_.running()) {
     ESP_LOGW(TAG, "Fault: %s. Cancelled schedule %s, shutdown kiln", reason, this->schedule_name.c_str());
@@ -203,13 +207,12 @@ json::SerializationBuffer<> KilnApi::get_state() {
     std::optional<RecoveryCheck> check;
     std::optional<RecoveryView> recovery;
     if (firing) {
-      check = check_recovery(*firing, this->now_(), this->kiln_->current_temperature, this->recovery_limits_);
+      check = check_recovery(*firing, this->now_(), this->fresh_reading_(), this->recovery_limits_);
       recovery.emplace(RecoveryView{*firing, *check, this->reset_reason_});
     }
-    // Apply the publication timeout only to the idle display and opening advisory.
+    // A running firing shows the PID's reading: update() ends it once that's too old.
     const uint32_t remaining_ms = reading_.remaining_ms(esp_timer_get_time());
-    const float temperature = runner_.running() || firing ? kiln_->current_temperature
-                                                         : (remaining_ms ? reading_.temperature : NAN);
+    const float temperature = runner_.running() ? kiln_->current_temperature : fresh_reading_();
     const bool recent = summary_ && summary_->recent(now_(), uptime_seconds());
     return json::build_json([&](JsonObject root) {
       write_state(root, {
@@ -270,6 +273,11 @@ KilnApi::FiringBody KilnApi::build_firing_body_(uint32_t since, Body &body, size
 // change what the loop did.
 void KilnApi::update() {
   std::lock_guard<std::mutex> lock(control_mutex_);
+  // A sensor that stops responding may publish nothing at all, not even NaN.
+  // The PID then keeps its last reading and output, so the heater would stay on.
+  if ((this->runner_.running() || this->kiln_->mode != climate::CLIMATE_MODE_OFF) &&
+      reading_.lost(esp_timer_get_time()))
+    this->fault_shutdown_("no temperature reading for 30 s");
   this->control_();
 #ifdef KILN_API_MEASURE_STATE
   const int64_t started = esp_timer_get_time();

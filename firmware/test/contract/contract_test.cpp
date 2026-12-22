@@ -496,6 +496,18 @@ TEST_CASE("opening needs the heater off and a valid reading, even with a recent 
   check(reading.temperature, true, "ready", reading.remaining_ms(32000000));
   check(44, false, "unknown");
   check(NAN, true, "unknown");
+  // A NaN withdraws the advisory at once, but only 30 s without a finite
+  // value counts as a lost sensor. Repeated NaNs don't put that off.
+  reading = {};
+  reading.publish(45, 1000000);
+  reading.publish(NAN, 2000000);
+  CHECK(reading.remaining_ms(2000000) == 0);
+  CHECK_FALSE(reading.lost(2000000));
+  reading.publish(NAN, 30000000);
+  CHECK_FALSE(reading.lost(30999999));
+  CHECK(reading.lost(31000000));
+  reading.publish(45, 31000000);
+  CHECK_FALSE(reading.lost(31000000));
   c.uptime = 86400;
   check(51, true, "cooling");
   check(45, true, "idle");

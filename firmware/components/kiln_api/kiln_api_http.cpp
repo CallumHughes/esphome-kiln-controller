@@ -197,8 +197,13 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     request->send(response);
 
   } else if (request->method() == HTTP_POST) {
-    // reject if temperature sensor is not reporting valid data
-    if (std::isnan(kiln_->current_temperature)) {
+    // reject if temperature sensor is not reporting valid data: the PID keeps
+    // its last reading when the sensor goes silent, so that alone isn't enough
+    const bool sensor_ready = [this] {
+      std::lock_guard<std::mutex> lock(control_mutex_);
+      return !std::isnan(kiln_->current_temperature) && !std::isnan(this->fresh_reading_());
+    }();
+    if (!sensor_ready) {
       AsyncWebServerResponse *err =
           request->beginResponse(409, "application/json", error_response(SENSOR_NOT_READY_REASON));
       request->send(err);
@@ -331,7 +336,7 @@ void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
     refuse(409, RECOVERY_CHANGED_REASON);
     return;
   }
-  const float current = kiln_->current_temperature;
+  const float current = this->fresh_reading_();
   const uint32_t now = this->now_();
   if (!check_recovery(*firing, now, current, this->recovery_limits_).eligible() ||
       !this->firing_store_.resume(id, now, current)) {

@@ -162,6 +162,8 @@ climate:
 # feedback. The firing ends: /kiln/state shows it stopped, and it has to be
 # started again once the reading is back. Leaving the schedule loaded with the
 # heater off would stall it silently at the current step.
+# This only sees a sensor that reports NaN. The KMeter-ISO publishes nothing when
+# it stops responding: kiln_api itself ends the firing after 30 s of that.
 interval:
   - interval: 5s
     then:

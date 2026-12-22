@@ -210,6 +210,28 @@ It cannot verify that the ware has cooled throughout or that power is
 isolated. Follow the kiln manufacturer's instructions. The advisory
 never changes heater control.
 
+## Losing the thermocouple reading
+
+A sensor that stops responding may publish nothing at all. The KMeter-ISO driver
+only logs a warning. The PID then keeps its last reading and its last output, so
+the heater would stay on however hot the kiln got. A YAML failsafe that checks
+for NaN never sees it.
+
+So `kiln_api` ends the firing as a fault and switches the climate OFF once 30
+seconds pass without a usable reading. It does the same when Home Assistant has
+set HEAT with no firing. The firing can't be resumed, even once the reading is
+back. Starting or resuming is refused without a reading from the last 30
+seconds.
+
+- The sensor must publish at least every 30 seconds, even if the value hasn't
+  changed. Don't put a `delta` filter on it without a `heartbeat`.
+- One NaN doesn't end a firing by itself. Keep the example's failsafe, which acts
+  sooner on a sensor that does report NaN.
+- This doesn't detect a wrong reading, such as from a broken thermocouple on an
+  amplifier that still answers.
+- It can't switch off an SSR that has failed closed. Use an independent
+  over-temperature cut-off.
+
 ## Firing trace
 
 The controller records the measured temperature of a firing and of the cooling
@@ -401,7 +423,7 @@ kiln_api:
 | Reason | When |
 | --- | --- |
 | `checkpoint_damaged` | No checkpoint of the firing survived intact |
-| `sensor_not_ready` | No thermocouple reading |
+| `sensor_not_ready` | No thermocouple reading in the last 30 seconds |
 | `time_unavailable` | The clock isn't synced yet, or wasn't when the checkpoint was saved. Without a time the outage can't be measured. |
 | `outage_too_long` | Offline longer than `max_outage` |
 | `temperature_dropped` | Cooled more than `max_temperature_drop` |
