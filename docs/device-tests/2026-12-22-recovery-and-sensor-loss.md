@@ -205,6 +205,14 @@ with the climate `HEATING`. The climate was `OFF` within 0.5 s and the firing
 and was 87.3 °C three minutes later. Nobody reported watching the SSR's LED, so the
 evidence that the heater went off is the climate and the falling reading.
 
+### Ready to open (build B)
+
+After firing 2 the kiln was left to cool from 90.5 °C, polled every 5 seconds.
+`opening.phase` was `cooling` in every poll until 13:37:06, when it became
+`ready` at 50 °C, the threshold. The last poll before that read 50.25 °C. It
+stayed `ready` at 49.5–50 °C in 51 polls over the next minute. The climate was
+`OFF` throughout, and the reading fell steadily.
+
 ### Requests, heap and flash
 
 | Build A, idle, with a 630-sample trace | Body   | Build  | Send   |
@@ -237,5 +245,4 @@ Control is loose at low temperature: up to 15 °C over a 100 °C target and abou
 **Not covered:** a cancel during a fault shutdown, a power cut within a second of
 a cancel, a checkpoint with no time, losing the sensor with the heater connected,
 a broken thermocouple on a KMeter that still answers, a real stalled client during
-a long firing, the 40-step `/kiln/state` procedure, and "Ready to open" appearing
-as the threshold was crossed.
+a long firing, and the 40-step `/kiln/state` procedure.

@@ -17,11 +17,6 @@ ramp, hold or cancel behaviour changes. No release has been tagged yet. The
 `129c10a`, which covers the ramps, holds, completion and last-firing summary.
 This is still owed:
 
-- **Ready to open**
-  ([#69](https://github.com/CallumHughes/esphome-kiln-controller/issues/69)).
-  Watch a cooling kiln cross the configured threshold. Check that the heater
-  stays off, and that Ready to open appears only at or below the threshold.
-
 - **Recovery with the heater disconnected**
   ([#55](https://github.com/CallumHughes/esphome-kiln-controller/issues/55)),
   the cases the [2026-12-22 tests](2026-12-22-recovery-and-sensor-loss.md) left:
