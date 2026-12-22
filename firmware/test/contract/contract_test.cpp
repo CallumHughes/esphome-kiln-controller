@@ -524,6 +524,26 @@ TEST_CASE("opening needs the heater off and a valid reading, even with a recent 
   reading.publish(45, 61000000);
   reading.receive_raw(2000, 91000000);
   CHECK(reading.lost(91000000));
+  // When the sensor comes back, a value repeated from before the loss isn't
+  // used: it has to be published again.
+  reading = {};
+  reading.receive_raw(900, 1000000);
+  reading.publish(900, 1000000);
+  reading.publish(900, 95000000);
+  reading.receive_raw(600, 100000000);
+  CHECK(reading.remaining_ms(100000000) == 0);
+  CHECK(reading.lost(100000000));
+  reading.publish(600, 100000000);
+  CHECK(reading.temperature == 600);
+  CHECK(reading.remaining_ms(100000000) == 30000);
+  CHECK_FALSE(reading.lost(100000000));
+  // After a boot, a filter that turns NaN into a number isn't a reading.
+  reading = {};
+  CHECK(reading.lost(0));
+  reading.receive_raw(NAN, 1000000);
+  reading.publish(20, 1000000);
+  CHECK(reading.remaining_ms(1000000) == 0);
+  CHECK(reading.lost(1000000));
   c.uptime = 86400;
   check(51, true, "cooling");
   check(45, true, "idle");
