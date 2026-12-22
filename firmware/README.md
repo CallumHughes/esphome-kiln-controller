@@ -223,10 +223,14 @@ set HEAT with no firing. The firing can't be resumed, even once the reading is
 back. Starting or resuming is refused without a reading from the last 30
 seconds.
 
-- The sensor must publish at least every 30 seconds, even if the value hasn't
-  changed. Don't put a `delta` filter on it without a `heartbeat`.
-- One NaN doesn't end a firing by itself. Keep the example's failsafe, which acts
-  sooner on a sensor that does report NaN.
+- The sensor must read and publish at least every 30 seconds, even if the value
+  hasn't changed. A `delta` filter alone can end a healthy firing.
+- Both the sensor's raw reading and its filtered value must be recent. A
+  `heartbeat` filter repeats the last value after the sensor stops, but that
+  doesn't count as a raw reading. A `copy` or `template` sensor that repeats old
+  values does, so give the climate the thermocouple's own sensor.
+- `kiln_api` doesn't end a firing over one NaN. The example's YAML failsafe does if
+  it sees one at its 5 s check. Keep it: it acts sooner.
 - This doesn't detect a wrong reading, such as from a broken thermocouple on an
   amplifier that still answers.
 - It can't switch off an SSR that has failed closed. Use an independent
@@ -448,8 +452,9 @@ current reading, as a new firing does:
 plan by the time it was off.
 
 ESPHome's PID keeps adding up its error while the climate is OFF, against a
-setpoint of 0. On a hot kiln that total soon grows negative enough to hold back
-the heat for hours. So `kiln_api` resets the PID's integral term as it switches
+setpoint of 0. The total falls to its lower limit (`min_integral`, −1 by default,
+or full power) and would hold back the heat, for minutes if the kiln is only
+just below its target. So `kiln_api` resets the PID's integral term as it switches
 the climate to HEAT, for a new firing as well as a resumed one.
 
 ### Storage and checkpoints

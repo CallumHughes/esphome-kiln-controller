@@ -486,12 +486,14 @@ TEST_CASE("opening needs the heater off and a valid reading, even with a recent 
   check(46, true, "cooling");
   TemperatureReading reading;
   CHECK(reading.remaining_ms(0) == 0);
-  reading = {45, 1000000};
+  reading.receive_raw(45, 1000000);
+  reading.publish(45, 1000000);
   CHECK(reading.remaining_ms(30998999) == 1);
   check(reading.temperature, true, "ready", reading.remaining_ms(30998999));
   CHECK(reading.remaining_ms(30999999) == 0);
   check(reading.temperature, true, "unknown", reading.remaining_ms(31000000));
-  reading = {45, 32000000};
+  reading.receive_raw(45, 32000000);
+  reading.publish(45, 32000000);
   CHECK(reading.remaining_ms(32000000) == 30000);
   check(reading.temperature, true, "ready", reading.remaining_ms(32000000));
   check(44, false, "unknown");
@@ -499,15 +501,29 @@ TEST_CASE("opening needs the heater off and a valid reading, even with a recent 
   // A NaN withdraws the advisory at once, but only 30 s without a finite
   // value counts as a lost sensor. Repeated NaNs don't put that off.
   reading = {};
+  reading.receive_raw(45, 1000000);
   reading.publish(45, 1000000);
+  reading.receive_raw(NAN, 2000000);
   reading.publish(NAN, 2000000);
   CHECK(reading.remaining_ms(2000000) == 0);
   CHECK_FALSE(reading.lost(2000000));
+  reading.receive_raw(NAN, 30000000);
   reading.publish(NAN, 30000000);
   CHECK_FALSE(reading.lost(30999999));
   CHECK(reading.lost(31000000));
+  reading.receive_raw(45, 31000000);
   reading.publish(45, 31000000);
   CHECK_FALSE(reading.lost(31000000));
+  // a heartbeat filter repeating the last value doesn't stand in for the sensor
+  reading.publish(45, 60000000);
+  CHECK(reading.remaining_ms(60000000) == 1000);
+  CHECK(reading.lost(61000000));
+  CHECK(reading.remaining_ms(61000000) == 0);
+  // nor do raw readings a filter drops, as the PID never sees them
+  reading.receive_raw(2000, 61000000);
+  reading.publish(45, 61000000);
+  reading.receive_raw(2000, 91000000);
+  CHECK(reading.lost(91000000));
   c.uptime = 86400;
   check(51, true, "cooling");
   check(45, true, "idle");

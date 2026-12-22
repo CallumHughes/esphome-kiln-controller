@@ -51,6 +51,10 @@ void KilnApi::setup() {
   this->kiln_->target_temperature = 0;
   this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
 
+  temperature_sensor_->add_on_raw_state_callback([this](float value) {
+    std::lock_guard<std::mutex> lock(control_mutex_);
+    reading_.receive_raw(value, esp_timer_get_time());
+  });
   temperature_sensor_->add_on_state_callback([this](float value) {
     std::lock_guard<std::mutex> lock(control_mutex_);
     reading_.publish(value, esp_timer_get_time());
@@ -329,9 +333,9 @@ void KilnApi::control_() {
     }
     ESP_LOGI(TAG, "Applying pending mode change: mode=%d", (int)this->pending_mode_);
     this->pending_mode_change_ = false;
-    // The PID adds up its error while OFF too, against a setpoint of 0. A hot
-    // kiln soon builds a negative integral that would hold back the heat for
-    // hours, so a started or resumed firing begins without it.
+    // The PID adds up its error while OFF too, against a setpoint of 0, so its
+    // integral sits at its lower limit and would hold back the heat at first.
+    // A started or resumed firing begins without it.
     if (this->pending_mode_ == climate::CLIMATE_MODE_HEAT)
       this->kiln_->reset_integral_term();
     this->set_kiln_mode(this->pending_mode_);
