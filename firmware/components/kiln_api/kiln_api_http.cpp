@@ -197,8 +197,13 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     request->send(response);
 
   } else if (request->method() == HTTP_POST) {
-    // reject if temperature sensor is not reporting valid data
-    if (std::isnan(kiln_->current_temperature)) {
+    // reject if temperature sensor is not reporting valid data: the PID keeps
+    // its last reading when the sensor goes silent, so that alone isn't enough
+    const bool sensor_ready = [this] {
+      std::lock_guard<std::mutex> lock(control_mutex_);
+      return !std::isnan(this->fresh_reading_());
+    }();
+    if (!sensor_ready) {
       AsyncWebServerResponse *err =
           request->beginResponse(409, "application/json", error_response(SENSOR_NOT_READY_REASON));
       request->send(err);
@@ -254,18 +259,26 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
       return;
     }
 
+    // The reading may have gone since the check above. Use this one throughout.
+    const float current = this->fresh_reading_();
+    if (std::isnan(current)) {
+      lock.unlock();
+      request->send(request->beginResponse(409, "application/json", error_response(SENSOR_NOT_READY_REASON)));
+      return;
+    }
+
     // request is valid and the kiln is idle: start the new schedule
     summary_.reset();
     this->reset_progress();
     // set the target temperature to the current temperature for the update loop to start at the right temp
-    kiln_->target_temperature = kiln_->current_temperature;
+    kiln_->target_temperature = current;
     // the first step ramps from the current temperature (rounded to nearest degree)
-    this->runner_.start(std::move(parsed.steps), kiln_->target_temperature);
+    this->runner_.start(std::move(parsed.steps), current);
     this->schedule_name = std::move(parsed.name);
 
     ESP_LOGI(TAG, "Starting schedule %s, heating kiln", this->schedule_name.c_str());
     this->started_at_ = this->now_();
-    this->peak_temperature_ = kiln_->current_temperature;
+    this->peak_temperature_ = current;
     this->firing_id_ = this->firing_store_.begin({0, static_cast<uint32_t>(this->started_at_),
                                                   this->runner_.start_temperature(), this->schedule_name,
                                                   this->runner_.steps()});
@@ -331,7 +344,7 @@ void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
     refuse(409, RECOVERY_CHANGED_REASON);
     return;
   }
-  const float current = kiln_->current_temperature;
+  const float current = this->fresh_reading_();
   const uint32_t now = this->now_();
   if (!check_recovery(*firing, now, current, this->recovery_limits_).eligible() ||
       !this->firing_store_.resume(id, now, current)) {

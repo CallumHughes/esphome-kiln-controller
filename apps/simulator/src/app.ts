@@ -176,7 +176,7 @@ export function createApp(
 		if (c.req.method !== "POST") {
 			return methodNotAllowed(c);
 		}
-		if (Number.isNaN(kiln.currentTemperature)) {
+		if (Number.isNaN(kiln.freshReading())) {
 			return json(c, errorResponse(ERROR_REASONS.sensorNotReady), 409);
 		}
 

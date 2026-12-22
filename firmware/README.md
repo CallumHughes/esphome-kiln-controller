@@ -210,6 +210,32 @@ It cannot verify that the ware has cooled throughout or that power is
 isolated. Follow the kiln manufacturer's instructions. The advisory
 never changes heater control.
 
+## Losing the thermocouple reading
+
+A sensor that stops responding may publish nothing at all. The KMeter-ISO driver
+only logs a warning. The PID then keeps its last reading and its last output, so
+the heater would stay on however hot the kiln got. A YAML failsafe that checks
+for NaN never sees it.
+
+So `kiln_api` ends the firing as a fault and switches the climate OFF once 30
+seconds pass without a usable reading. It does the same when Home Assistant has
+set HEAT with no firing. The firing can't be resumed, even once the reading is
+back. Starting or resuming is refused without a reading from the last 30
+seconds.
+
+- The sensor must read and publish at least every 30 seconds, even if the value
+  hasn't changed. A `delta` filter alone can end a healthy firing.
+- Both the sensor's raw reading and its filtered value must be recent. A
+  `heartbeat` filter repeats the last value after the sensor stops, but that
+  doesn't count as a raw reading. A `copy` or `template` sensor that repeats old
+  values does, so give the climate the thermocouple's own sensor.
+- `kiln_api` doesn't end a firing over one NaN. The example's YAML failsafe does if
+  it sees one at its 5 s check. Keep it: it acts sooner.
+- This doesn't detect a wrong reading, such as from a broken thermocouple on an
+  amplifier that still answers.
+- It can't switch off an SSR that has failed closed. Use an independent
+  over-temperature cut-off.
+
 ## Firing trace
 
 The controller records the measured temperature of a firing and of the cooling
@@ -401,7 +427,7 @@ kiln_api:
 | Reason | When |
 | --- | --- |
 | `checkpoint_damaged` | No checkpoint of the firing survived intact |
-| `sensor_not_ready` | No thermocouple reading |
+| `sensor_not_ready` | No thermocouple reading in the last 30 seconds |
 | `time_unavailable` | The clock isn't synced yet, or wasn't when the checkpoint was saved. Without a time the outage can't be measured. |
 | `outage_too_long` | Offline longer than `max_outage` |
 | `temperature_dropped` | Cooled more than `max_temperature_drop` |
@@ -424,6 +450,12 @@ current reading, as a new firing does:
 
 `id` and `started_at` keep their values, so the UI shows the firing behind its
 plan by the time it was off.
+
+ESPHome's PID keeps adding up its error while the climate is OFF, against a
+setpoint of 0. The total falls to its lower limit (`min_integral`, −1 by default,
+or full power) and would hold back the heat, for minutes if the kiln is only
+just below its target. So `kiln_api` resets the PID's integral term as it switches
+the climate to HEAT, for a new firing as well as a resumed one.
 
 ### Storage and checkpoints
 

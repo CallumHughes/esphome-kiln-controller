@@ -12,7 +12,7 @@ import {
 import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
-import { SimulatedKiln } from "../src/kiln";
+import { READING_TIMEOUT, SimulatedKiln } from "../src/kiln";
 import { Event } from "../src/schedule-runner";
 
 const fixtureDir = new URL(
@@ -100,6 +100,27 @@ describe("GET /kiln/state", () => {
 	it("reports a sensor with no reading as null", async () => {
 		const { getState } = setup({ temperature: Number.NaN });
 		expect((await getState()).temperature).toBeNull();
+	});
+
+	it("refuses a start on an old reading from a silent sensor", async () => {
+		const { getState, kiln, post } = setup();
+		kiln.sensorSilent = true;
+		for (let i = 0; i < READING_TIMEOUT; i += 1) {
+			kiln.tick();
+		}
+		expect(await getState()).toMatchObject({
+			opening: { phase: "unknown", valid_for_ms: 0 },
+			temperature: null,
+		});
+		const res = await post("/kiln/schedule", {
+			name: "Test",
+			schedule: [[100, 600, 0]],
+		});
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			reason: "temperature sensor not ready",
+		});
+		expect(kiln.runner.running).toBe(false);
 	});
 
 	it("sends other methods a 500, as web_server_idf does for the firmware's 405", async () => {

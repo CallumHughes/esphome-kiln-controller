@@ -402,6 +402,75 @@ TEST_CASE("the heater stays off while a firing awaits review") {
   CHECK_FALSE(c.kiln.runner.running());
 }
 
+TEST_CASE("a firing ends as a fault when the sensor goes silent") {
+  Controller c;
+  ThermalModel model;
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  run_until(c, model, [&] { return c.kiln.target_temperature >= 100.0f; });
+  REQUIRE(c.heating);
+  c.sensor_silent = true;
+  for (int t = 0; t < Controller::READING_TIMEOUT; t++) {
+    c.tick(model);
+    REQUIRE(c.kiln.runner.running());
+    REQUIRE(c.heating);
+  }
+  c.tick(model);
+  CHECK_FALSE(c.kiln.runner.running());
+  CHECK_FALSE(c.heating);
+  CHECK(c.store->last_end()->outcome == FiringOutcome::FAULT);
+  // the reading coming back doesn't start it again
+  c.sensor_silent = false;
+  for (int t = 0; t < 60; t++)
+    c.tick(model);
+  CHECK_FALSE(c.heating);
+  c.power_cut(10, model);
+  CHECK_FALSE(c.review());
+}
+
+TEST_CASE("a short gap in the readings doesn't end a firing") {
+  Controller c;
+  ThermalModel model;
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  run_until(c, model, [&] { return c.kiln.target_temperature >= 100.0f; });
+  for (int gap = 0; gap < 3; gap++) {
+    c.sensor_silent = true;
+    for (int t = 0; t < Controller::READING_TIMEOUT - 1; t++)
+      c.tick(model);
+    c.sensor_silent = false;
+    c.tick(model);
+  }
+  CHECK(c.kiln.runner.running());
+  CHECK(c.heating);
+}
+
+TEST_CASE("heat asked for without a firing stops when the sensor is silent") {
+  Controller c;
+  ThermalModel model;
+  c.heating = true;
+  c.sensor_silent = true;
+  for (int t = 0; t <= Controller::READING_TIMEOUT; t++)
+    c.tick(model);
+  CHECK_FALSE(c.heating);
+}
+
+TEST_CASE("nothing starts or resumes on an old reading") {
+  Controller c;
+  ThermalModel model;
+  REQUIRE(c.start(RECOVERY_SCHEDULE));
+  run_until(c, model, [&] { return c.kiln.target_temperature >= 100.0f; });
+  c.power_cut(10, model);
+  c.sensor_silent = true;
+  for (int t = 0; t < Controller::READING_TIMEOUT; t++)
+    c.tick(model);
+  CHECK(c.review()->reasons == std::vector<const char *>{SENSOR_NOT_READY});
+  CHECK(std::string(c.resume(c.interrupted_id())) == "recovery not available");
+  c.cancel();
+  CHECK_FALSE(c.start({{100, 100, 0}}));
+  c.sensor_silent = false;
+  c.tick(model);
+  CHECK(c.start({{100, 100, 0}}));
+}
+
 TEST_CASE("a new firing is refused until the interrupted one is resumed or discarded") {
   Controller c;
   ThermalModel model;
