@@ -1,0 +1,39 @@
+name: Build GitHub Pages site
+
+# pages.yml deploys what this builds. ci.yml also calls it, so a PR that breaks
+# it fails the required `check` job.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter web build
+      # Devices load the site root. react/ keeps serving the same build for
+      # devices that opted in to React before the cutover.
+      - name: Assemble site
+        run: |
+          cp -R apps/web/dist _site
+          cp -R apps/web/dist _site/react
+          for dir in _site _site/react; do
+            test -s "$dir/index.js"
+            test -s "$dir/index.css"
+          done
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site

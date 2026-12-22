@@ -12,8 +12,63 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Separate runners, so the jobs can't slow each other's tests down. A pull
+# request skips the jobs its files can't affect. Pushes to main run everything.
 jobs:
-  check:
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      firmware: ${{ steps.filter.outputs.firmware }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+      compile: ${{ steps.filter.outputs.compile }}
+      pages: ${{ steps.filter.outputs.pages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the merge commit and its parents: the diff from main is the PR's
+          fetch-depth: 2
+      - name: Changed files
+        id: filter
+        run: |
+          # A failed diff fails this job, and then nothing is skipped.
+          git diff -z --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/files"
+          firmware=false
+          compile=false
+          e2e=false
+          pages=false
+          while IFS= read -r -d '' file; do
+            echo "$file"
+            # What every job runs through.
+            case "$file" in
+              package.json | pnpm-lock.yaml | pnpm-workspace.yaml | .npmrc | .nvmrc | .github/workflows/ci.yml)
+                firmware=true compile=true e2e=true pages=true ;;
+            esac
+            # The firmware tests also read the contract's fixtures and JSON Schema.
+            case "$file" in
+              firmware/* | packages/contract/*) firmware=true ;;
+            esac
+            case "$file" in
+              firmware/test/* | firmware/*.md) ;;
+              firmware/* | .github/workflows/firmware.yml) compile=true ;;
+            esac
+            # e2e runs unless every file is docs or firmware. Tailwind reads
+            # class names from Markdown in apps/web, so that counts.
+            case "$file" in
+              apps/web/*) e2e=true ;;
+              docs/* | firmware/* | *.md) ;;
+              *) e2e=true ;;
+            esac
+            # The site is the UI's build, which includes NOTICE.
+            case "$file" in
+              apps/web/* | packages/* | NOTICE | .github/workflows/pages*.yml) pages=true ;;
+            esac
+          done < "$RUNNER_TEMP/files"
+          printf '%s\n' "firmware=$firmware" "compile=$compile" "e2e=$e2e" "pages=$pages" | tee -a "$GITHUB_OUTPUT"
+
+  js:
+    # Always runs: the simulator's parity test reads the firmware's test names,
+    # and Ultracite checks Markdown.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,7 +83,7 @@ jobs:
       - name: Type check
         run: pnpm -r --if-present check-types
       - name: Test
-        run: pnpm -r --if-present test
+        run: pnpm -r --workspace-concurrency=1 --filter '!firmware' --if-present test
       - name: Build
         run: pnpm build
       - name: UI output shape
@@ -39,7 +94,35 @@ jobs:
           test -s index.css
           test -z "$(find . -type f ! -name '*.map' ! -path ./index.html ! -path ./index.js ! -path ./index.css -print)"
 
+  firmware-test:
+    needs: changes
+    # Runs unless the filter says to skip, so also if `changes` fails.
+    if: ${{ !cancelled() && needs.changes.outputs.firmware != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Test
+        run: pnpm --filter firmware --fail-if-no-match test
+
+  firmware-compile:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.compile != 'false' }}
+    uses: ./.github/workflows/firmware.yml
+
+  pages-build:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.pages != 'false' }}
+    uses: ./.github/workflows/pages-build.yml
+
   e2e:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.e2e != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,3 +157,39 @@ jobs:
             apps/e2e/playwright-report
             apps/e2e/test-results
           retention-days: 14
+
+  check:
+    # The one check main requires, and what auto-merge waits for. It fails if any
+    # job here does, or if one was skipped for any reason but the filter. Add
+    # every new job to `needs` and to the script.
+    needs: [ changes, js, firmware-test, firmware-compile, pages-build, e2e ]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Required jobs passed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          JS: ${{ needs.js.result }}
+          FIRMWARE_TEST: ${{ needs.firmware-test.result }}
+          FIRMWARE_TEST_APPLIES: ${{ needs.changes.outputs.firmware }}
+          FIRMWARE_COMPILE: ${{ needs.firmware-compile.result }}
+          FIRMWARE_COMPILE_APPLIES: ${{ needs.changes.outputs.compile }}
+          PAGES_BUILD: ${{ needs.pages-build.result }}
+          PAGES_BUILD_APPLIES: ${{ needs.changes.outputs.pages }}
+          E2E: ${{ needs.e2e.result }}
+          E2E_APPLIES: ${{ needs.changes.outputs.e2e }}
+        run: |
+          failed=0
+          require() { # name, result, what the filter said
+            echo "$1: $2"
+            if [ "$2" = success ]; then return; fi
+            if [ "$2" = skipped ] && [ "$CHANGES" = success ] && [ "$3" = false ]; then return; fi
+            echo "::error::$1 is required and was: $2"
+            failed=1
+          }
+          require js "$JS" true
+          require firmware-test "$FIRMWARE_TEST" "$FIRMWARE_TEST_APPLIES"
+          require firmware-compile "$FIRMWARE_COMPILE" "$FIRMWARE_COMPILE_APPLIES"
+          require pages-build "$PAGES_BUILD" "$PAGES_BUILD_APPLIES"
+          require e2e "$E2E" "$E2E_APPLIES"
+          exit "$failed"

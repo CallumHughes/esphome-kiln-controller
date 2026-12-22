@@ -78,8 +78,13 @@ interface SaveInput {
 interface EditorMutation {
 	error: unknown;
 	isPending: boolean;
+	isSuccess: boolean;
 	variables?: { name: string };
 }
+
+// A new schedule stays locked once saved, until its page opens.
+const isSaving = (mutation: EditorMutation, mode: "create" | "edit") =>
+	mutation.isPending || (mode === "create" && mutation.isSuccess);
 
 // Number inputs blank out imported text that isn't an HTML floating-point number.
 const INPUT_NUMBER = /^-?(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/u;
@@ -392,9 +397,12 @@ export function ScheduleEditor({
 	useEffect(() => {
 		onDirtyChange(dirty);
 	}, [dirty, onDirtyChange]);
-	const errors = draftErrors(name, steps, existing, ownId);
+	// The list can include a new schedule as soon as the kiln stores it, so it
+	// isn't checked against the list while saving.
+	const saving = isSaving(mutation, mode);
+	const errors = draftErrors(name, steps, saving ? [] : existing, ownId);
 	const nameMessage = errors.name ?? kilnNameError(mutation, name);
-	const pending = mutation.isPending || loadingLatest;
+	const pending = saving || loadingLatest;
 
 	useEffect(() => {
 		const id = focusNext.current;
@@ -525,7 +533,7 @@ export function ScheduleEditor({
 		[errors, idPrefix, name, nameMessage, onSave, pending, saveDisabled, steps]
 	);
 
-	const saveLabel = mutation.isPending ? "Saving…" : submitLabel;
+	const saveLabel = saving ? "Saving…" : submitLabel;
 	const problems = errors.count + (errors.name || !nameMessage ? 0 : 1);
 	const full = !canAdd(steps);
 	return (

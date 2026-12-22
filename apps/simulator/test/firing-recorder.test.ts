@@ -1,14 +1,14 @@
 // The firing recorder on its own, with a Map as the flash. Nothing here uses
 // SimulatedKiln, so each case can be a C++ TEST_CASE of the same name.
 import { FIRING_RECORD_LIMITS } from "@esphome-kiln-controller/contract";
-import { describe, expect, it, test, vi } from "vitest";
+import { describe, expect, it, test } from "vitest";
 import type {
 	FiringTrace,
 	StoredFiring,
 	TracedFiring,
-	TraceFlash,
 } from "../src/firing-recorder";
 import { FiringRecorder, toTenths } from "../src/firing-recorder";
+import { CountingFlash } from "./support/counting-flash";
 
 const NOW = 1_797_600_000;
 const READY = 50;
@@ -18,9 +18,7 @@ const DAY = 24 * HOUR;
 
 // A clock around the recorder: service() once a second, then time moves on.
 class Rig {
-	readonly flash: TraceFlash = new Map();
-	readonly #writes = vi.spyOn(this.flash, "set");
-	readonly #erases = vi.spyOn(this.flash, "delete");
+	readonly flash = new CountingFlash();
 	readonly warnings: string[] = [];
 	recorder = this.#recorder();
 	uptime = 1000;
@@ -38,14 +36,11 @@ class Rig {
 		this.read = () => 500;
 	}
 
-	// slots erased, in order
-	get erased(): number[] {
-		return this.#erases.mock.calls
-			.filter((_, i) => this.#erases.mock.results[i]?.value)
-			.map(([slot]) => slot);
+	get erased(): readonly number[] {
+		return this.flash.erased;
 	}
 	get operations(): number {
-		return this.#writes.mock.calls.length + this.erased.length;
+		return this.flash.writes + this.erased.length;
 	}
 	#recorder(): FiringRecorder {
 		return new FiringRecorder(this.flash, READY, (message) =>
