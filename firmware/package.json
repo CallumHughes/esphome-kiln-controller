@@ -3,8 +3,8 @@
 	"private": true,
 	"description": "ESPHome kiln_api external component (C++). Not a JS package: scripts wrap the ESPHome CLI, pinned and run through uvx.",
 	"scripts": {
-		"compile": "uvx --from esphome==2026.12.1 esphome compile devices/example_kiln_api.yml",
-		"compile:local": "node scripts/write-local-config.mjs && uvx --from esphome==2026.12.1 esphome compile build/example_kiln_api.local.yml",
+		"compile": "uvx --from esphome==2026.12.2 esphome compile devices/example_kiln_api.yml",
+		"compile:local": "node scripts/write-local-config.mjs && uvx --from esphome==2026.12.2 esphome compile build/example_kiln_api.local.yml",
 		"test": "cmake -S test -B test/build && cmake --build test/build --parallel 4 && ctest --test-dir test/build --output-on-failure"
 	}
 }
