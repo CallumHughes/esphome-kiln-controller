@@ -28,7 +28,7 @@ jobs:
       - name: Type check
         run: pnpm -r --if-present check-types
       - name: Test
-        run: pnpm -r --if-present test
+        run: pnpm test
       - name: Build
         run: pnpm build
       - name: UI output shape

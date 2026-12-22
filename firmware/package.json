@@ -5,6 +5,6 @@
 	"scripts": {
 		"compile": "uvx --from esphome==2026.12.1 esphome compile devices/example_kiln_api.yml",
 		"compile:local": "node scripts/write-local-config.mjs && uvx --from esphome==2026.12.1 esphome compile build/example_kiln_api.local.yml",
-		"test": "cmake -S test -B test/build && cmake --build test/build --parallel && ctest --test-dir test/build --output-on-failure"
+		"test": "cmake -S test -B test/build && cmake --build test/build --parallel 4 && ctest --test-dir test/build --output-on-failure"
 	}
 }

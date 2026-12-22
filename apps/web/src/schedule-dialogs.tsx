@@ -306,7 +306,9 @@ function DuplicateForm({
 		copyName(schedule.name, existing)
 	);
 	const [checked, setChecked] = useState(false);
-	const error = nameError(name, existing) ?? kilnNameError(create, name);
+	// Once saved, the library lists the copy while the dialog closes.
+	const error =
+		nameError(name, existing, create.data?.id) ?? kilnNameError(create, name);
 	const { mutate } = create;
 	const submit = useCallback(() => {
 		setChecked(true);

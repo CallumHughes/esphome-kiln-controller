@@ -10,8 +10,12 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
-import { LIBRARY_LIMITS, scheduleKey } from "./lib/schedule-library";
+import { afterEach, expect, test, vi } from "vitest";
+import {
+	LIBRARY_LIMITS,
+	libraryKey,
+	scheduleKey,
+} from "./lib/schedule-library";
 import type { FakeKiln } from "./test-kiln";
 import { fakeKiln, renderApp } from "./test-kiln";
 
@@ -125,6 +129,27 @@ test("confirms a new or duplicated schedule and focuses its heading", async () =
 	});
 	await waitFor(() => expect(document.activeElement).toBe(copy));
 	expect(screen.getByText("Saved to the kiln.")).toBeDefined();
+});
+
+test("doesn't report a new schedule as its own duplicate before its page opens", async () => {
+	const kiln = fakeKiln([bisque]);
+	const { client, router } = renderApp("/new");
+	await waitFor(() => expect(client.isFetching()).toBe(0));
+	type("Schedule name", "Glaze");
+	type("Step 1 Ramp (°C/h)", "100");
+	type("Step 1 Target (°C)", "600");
+	// Hold the navigation, as a slow device does, until the list has been read
+	// again and includes the new schedule.
+	const navigate = vi.spyOn(router, "navigate").mockResolvedValue();
+	press("Save schedule");
+	await waitFor(() => expect(navigate).toHaveBeenCalled());
+	await waitFor(() => expect(client.getQueryData(libraryKey)).toHaveLength(2));
+	await waitFor(() => expect(client.isFetching()).toBe(0));
+	expect(writes(kiln)).toHaveLength(1);
+	expect(screen.queryByText("Fix 1 problem before saving.")).toBeNull();
+	expect(
+		screen.queryByText("A schedule with this name already exists.")
+	).toBeNull();
 });
 
 test("protects a pending creation and still opens the saved schedule", async () => {

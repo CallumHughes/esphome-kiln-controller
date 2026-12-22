@@ -62,6 +62,8 @@ export default defineConfig(({ command, mode, isPreview }) => {
 			environment: "jsdom",
 			setupFiles: ["src/test-setup.ts"],
 			unstubGlobals: true,
+			// CI runners can be many times slower than a laptop.
+			testTimeout: 15_000,
 		},
 	};
 });

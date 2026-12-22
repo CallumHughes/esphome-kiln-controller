@@ -20,7 +20,7 @@
 		"fix": "ultracite fix",
 		"postinstall": "varlock codegen --path ./apps/simulator/",
 		"prepare": "husky",
-		"test": "pnpm -r --if-present test"
+		"test": "pnpm -r --workspace-concurrency=1 --if-present test"
 	},
 	"lint-staged": {
 		"*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,json,jsonc,css,scss,less,vue,astro,html,md,mdx,yaml,yml,graphql,gql}": [

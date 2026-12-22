@@ -4,7 +4,7 @@ name: Firmware
 # component (compile:local), not the copy on GitHub main that
 # devices/example_kiln_api.yml pulls. A separate workflow so its path filter skips it
 # for UI-only changes. The host tests in firmware/test run in ci.yml, through
-# `pnpm -r test`.
+# `pnpm test`.
 on:
   push:
     branches: [ main ]

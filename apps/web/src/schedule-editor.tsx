@@ -750,6 +750,8 @@ export function NewSchedule() {
 				mutation={create}
 				onDirtyChange={setDirty}
 				onSave={save}
+				// Once saved, the library lists this schedule until its page opens.
+				ownId={create.data?.id}
 				saveDisabled={full}
 				startTemperature={startTemperature}
 				submitLabel="Save schedule"
