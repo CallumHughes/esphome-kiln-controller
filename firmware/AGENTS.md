@@ -56,6 +56,7 @@ It targets ESP32 with ESP-IDF only: the HTTP code uses `web_server_idf`'s reques
 - `GET /kiln/state`, `/kiln/schedules` and `/kiln/firing` responses aren't copied: `send_json()` in `kiln_api_http.cpp` passes `beginResponse()` a pointer to the body, which works because `send()` writes it with `httpd_resp_send()` before it returns. Recheck both on every ESPHome bump. `get_state()` returns ESPHome's `SerializationBuffer`. Converting it to `std::string` copies it.
 - `measure_state_requests: true` defines `KILN_API_MEASURE_STATE`, which compiles in per-minute DEBUG logs of `GET /kiln/state` build and send time and free heap (#104). It also logs each `GET /kiln/firing`, the trace's flash operations per minute, and its boot load time in `dump_config()` (#105). It's for device test builds only and is off by default. Keep its build/send split and the `State:` line if `handle_state_request()` changes, so later runs compare with `docs/device-tests/`.
 - Mode changes go through `pending_mode_` plus a countdown in `update()`, so the HTTP response can flush first. Keep that pattern.
+- Log events, not ticks: nothing that prints every second of a firing, as `GET /kiln/firing` has the temperatures. One line per event, with steps counted from 1 as in the UI. `apps/simulator/src/kiln.ts` copies the messages: change both.
 - `update()` runs every second (`PollingComponent(1000)`). `ScheduleRunner::tick()` ramp maths assumes that 1 s tick.
 
 ## Building

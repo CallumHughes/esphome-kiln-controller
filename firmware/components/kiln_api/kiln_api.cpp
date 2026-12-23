@@ -60,10 +60,6 @@ void KilnApi::setup() {
     reading_.publish(value, esp_timer_get_time());
   });
 
-  this->time_->add_on_time_sync_callback([this]() {
-    ESP_LOGI(TAG, "Clock synchronized via NTP");
-  });
-
   if (!library_.load())
     ESP_LOGE(TAG, "Schedule library unavailable");
 
@@ -140,8 +136,9 @@ void KilnApi::fault_shutdown(const char *reason) {
 
 void KilnApi::fault_shutdown_(const char *reason) {
   FiringEnd ended;
-  if (this->runner_.running()) {
-    ESP_LOGW(TAG, "Fault: %s. Cancelled schedule %s, shutdown kiln", reason, this->schedule_name.c_str());
+  const bool was_running = this->runner_.running();
+  if (was_running) {
+    ESP_LOGW(TAG, "Fault: %s. Cancelled schedule %s, heater off", reason, this->schedule_name.c_str());
     ended = finish_progress_(FiringOutcome::FAULT);
   } else if (this->pending_mode_change_) {
     // a just-posted schedule's HEAT must not land after the shutdown
@@ -149,7 +146,8 @@ void KilnApi::fault_shutdown_(const char *reason) {
     this->pending_mode_countdown_ = 0;
   }
   if (this->kiln_->mode != climate::CLIMATE_MODE_OFF) {
-    ESP_LOGW(TAG, "Fault: %s. Heater off", reason);
+    if (!was_running)
+      ESP_LOGW(TAG, "Fault: %s. Heater off", reason);
     this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
   }
   this->end_firing_(ended);
@@ -331,7 +329,6 @@ void KilnApi::control_() {
       this->pending_mode_countdown_--;
       return;
     }
-    ESP_LOGI(TAG, "Applying pending mode change: mode=%d", (int)this->pending_mode_);
     this->pending_mode_change_ = false;
     // The PID adds up its error while OFF too, against a setpoint of 0, so its
     // integral sits at its lower limit and would hold back the heat at first.
@@ -346,45 +343,31 @@ void KilnApi::control_() {
   }
 
   const int step = this->runner_.current_step();
+  const int steps = this->runner_.steps().size();
   float target = kiln_->target_temperature;
   const ScheduleRunner::Event event = this->runner_.tick(current, target);
 
   // shutdown kiln when last step done
   if (event == ScheduleRunner::Event::FINISHED) {
-    ESP_LOGI(TAG, "Shutdown kiln: current_step=%d schedule_size=%d", step, (int) this->runner_.steps().size());
+    ESP_LOGI(TAG, "Schedule %s finished at %.1f °C, heater off", this->schedule_name.c_str(), current);
     const auto ended = finish_progress_(FiringOutcome::COMPLETED);
     this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
     this->end_firing_(ended);
     return;
   }
 
-  switch (event) {
-    case ScheduleRunner::Event::HOLD_STARTED: {
-      // the tick that starts a hold also counts its first second
-      int hold = this->runner_.remaining_hold() + 1;
-      ESP_LOGI(TAG, "Target reached: step=%d current_temp=%.2f", step, current);
-      ESP_LOGI(TAG, "Hold started, duration: %ih %im %is", hold / 3600, (hold % 3600) / 60, hold % 60);
-      break;
-    }
-    case ScheduleRunner::Event::STEP_ADVANCED:
-      if (this->runner_.current_step() >= (int) this->runner_.steps().size()) {
-        ESP_LOGI(TAG, "Step %d done, schedule complete", step);
-      } else {
-        ESP_LOGI(TAG, "Step %d done, moving to step %d", step, this->runner_.current_step());
-      }
-      break;
-    default:
-      if (this->runner_.remaining_hold() > 0) {
-        int hold = this->runner_.remaining_hold();
-        ESP_LOGD(TAG, "Hold time remaining: %ih %im %is", hold / 3600, (hold % 3600) / 60, hold % 60);
-      }
-      break;
+  if (event == ScheduleRunner::Event::HOLD_STARTED) {
+    // the tick that starts a hold also counts its first second
+    const int hold = this->runner_.remaining_hold() + 1;
+    ESP_LOGI(TAG, "Step %d/%d reached %.1f °C, holding for %dh %dm %ds", step + 1, steps, current, hold / 3600,
+             (hold % 3600) / 60, hold % 60);
+  } else if (event == ScheduleRunner::Event::STEP_ADVANCED && this->runner_.current_step() < steps) {
+    // the last step is left to FINISHED, on the next tick
+    ESP_LOGI(TAG, "Step %d/%d done at %.1f °C", step + 1, steps, current);
   }
 
-  if (target != kiln_->target_temperature) {
-    ESP_LOGD(TAG, "Ramp: step=%d new_target=%.2f current=%.2f", step, target, current);
+  if (target != kiln_->target_temperature)
     kiln_->target_temperature = target;
-  }
 
   if (event != ScheduleRunner::Event::NONE || --this->checkpoint_countdown_ <= 0)
     this->checkpoint_();

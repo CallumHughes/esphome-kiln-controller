@@ -157,7 +157,10 @@ void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
     request->send(response);
   } else if (request->method() == HTTP_POST) {
     std::unique_lock<std::mutex> lock(control_mutex_);
-    ESP_LOGI(TAG, "Cancelled schedule %s, shutdown kiln", this->schedule_name.c_str());
+    if (this->runner_.running())
+      ESP_LOGI(TAG, "Cancelled schedule %s, turning heater off", this->schedule_name.c_str());
+    else
+      ESP_LOGI(TAG, "Cancel requested with no firing running, turning heater off");
     const auto ended = finish_progress_(FiringOutcome::CANCELLED);
     this->pending_mode_ = climate::CLIMATE_MODE_OFF;
     this->pending_mode_change_ = true;
@@ -172,6 +175,7 @@ void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
       if (const auto offered = this->interrupted_trace_())
         recorder_.offer(*offered);
     } else if (reviewed) {
+      ESP_LOGI(TAG, "Discarded interrupted firing %u", (unsigned) reviewed->id);
       recorder_.discard(*reviewed);
     }
     lock.unlock();
@@ -216,7 +220,6 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
       request->send(err);
       return;
     }
-    ESP_LOGD(TAG, "Received body: %s", this->body_.c_str());
 
     // parse and validate into locals first, so a rejected request leaves any
     // running schedule untouched. Body that isn't JSON at all gets the
@@ -276,7 +279,8 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     this->runner_.start(std::move(parsed.steps), current);
     this->schedule_name = std::move(parsed.name);
 
-    ESP_LOGI(TAG, "Starting schedule %s, heating kiln", this->schedule_name.c_str());
+    ESP_LOGI(TAG, "Starting schedule %s: %u steps, from %.1f °C", this->schedule_name.c_str(),
+             (unsigned) this->runner_.steps().size(), current);
     this->started_at_ = this->now_();
     this->peak_temperature_ = current;
     this->firing_id_ = this->firing_store_.begin({0, static_cast<uint32_t>(this->started_at_),
@@ -366,7 +370,8 @@ void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
   this->resumes_ = progress.resumes + 1;
   this->peak_temperature_ = firing_peak(progress.peak_temperature, current);
   recorder_.resume({traced(firing->snapshot), this->resumes_, progress.saved_at}, uptime_(), now);
-  ESP_LOGI(TAG, "Resuming schedule %s at step %d, heating kiln", this->schedule_name.c_str(), progress.step);
+  ESP_LOGI(TAG, "Resuming schedule %s at step %d/%u, from %.1f °C", this->schedule_name.c_str(), progress.step + 1,
+           (unsigned) this->runner_.steps().size(), current);
   this->checkpoint_countdown_ = CHECKPOINT_INTERVAL;
   this->pending_mode_ = climate::CLIMATE_MODE_HEAT;
   this->pending_mode_countdown_ = 2;

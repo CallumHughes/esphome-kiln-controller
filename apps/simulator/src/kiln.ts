@@ -382,7 +382,10 @@ export class SimulatedKiln {
 		this.targetTemperature = this.currentTemperature;
 		this.runner.start(steps, this.targetTemperature);
 		this.scheduleName = name;
-		this.log("I", `Starting schedule ${name}, heating kiln`);
+		this.log(
+			"I",
+			`Starting schedule ${name}: ${steps.length} steps, from ${this.currentTemperature.toFixed(1)} °C`
+		);
 		this.startedAt = this.now();
 		this.#peak = this.currentTemperature;
 		const snapshot = {
@@ -407,7 +410,12 @@ export class SimulatedKiln {
 	// POST /kiln/schedule/cancel (handle_cancel_request). Also discards an
 	// interrupted firing awaiting review.
 	cancel(): void {
-		this.log("I", `Cancelled schedule ${this.scheduleName}, shutdown kiln`);
+		this.log(
+			"I",
+			this.runner.running
+				? `Cancelled schedule ${this.scheduleName}, turning heater off`
+				: "Cancel requested with no firing running, turning heater off"
+		);
 		const ended = this.#firingId;
 		this.resetProgress();
 		this.#pendingMode = "OFF";
@@ -415,7 +423,7 @@ export class SimulatedKiln {
 		this.#endFiring(ended, "cancelled");
 		const firing = this.store.interrupted;
 		if (firing) {
-			this.log("I", `Discarded interrupted firing ${firing.snapshot.name}`);
+			this.log("I", `Discarded interrupted firing ${firing.snapshot.id}`);
 			this.store.end(
 				firing.snapshot.id,
 				"discarded",
@@ -429,10 +437,11 @@ export class SimulatedKiln {
 	// KilnApi::fault_shutdown()
 	faultShutdown(reason: string): void {
 		let ended = 0;
-		if (this.runner.running) {
+		const wasRunning = this.runner.running;
+		if (wasRunning) {
 			this.log(
 				"W",
-				`Fault: ${reason}. Cancelled schedule ${this.scheduleName}, shutdown kiln`
+				`Fault: ${reason}. Cancelled schedule ${this.scheduleName}, heater off`
 			);
 			ended = this.#firingId;
 			this.resetProgress();
@@ -441,7 +450,9 @@ export class SimulatedKiln {
 			this.#pendingModeCountdown = 0;
 		}
 		if (this.mode !== "OFF") {
-			this.log("W", `Fault: ${reason}. Heater off`);
+			if (!wasRunning) {
+				this.log("W", `Fault: ${reason}. Heater off`);
+			}
 			this.mode = "OFF";
 		}
 		this.#endFiring(ended, "fault");
@@ -492,7 +503,7 @@ export class SimulatedKiln {
 		);
 		this.log(
 			"I",
-			`Resuming schedule ${snapshot.name} at step ${progress.step}, heating kiln`
+			`Resuming schedule ${snapshot.name} at step ${progress.step + 1}/${snapshot.steps.length}, from ${this.currentTemperature.toFixed(1)} °C`
 		);
 		this.#checkpointCountdown = CHECKPOINT_INTERVAL;
 		this.#pendingMode = "HEAT";
@@ -569,7 +580,7 @@ export class SimulatedKiln {
 		// the heater stays off while an interrupted firing awaits review
 		if (this.recoveryPending) {
 			if (this.mode !== "OFF") {
-				this.log("W", "Heater kept off: an interrupted firing awaits review");
+				this.log("W", "Heater kept off: firing end or recovery pending");
 				this.mode = "OFF";
 			}
 			return Event.NONE;
@@ -583,7 +594,6 @@ export class SimulatedKiln {
 				this.#pendingModeCountdown -= 1;
 				return Event.NONE;
 			}
-			this.log("I", `Applying pending mode change: mode=${this.#pendingMode}`);
 			this.#pendingModeChange = false;
 			this.mode = this.#pendingMode;
 			return Event.NONE;
@@ -593,12 +603,13 @@ export class SimulatedKiln {
 		}
 
 		const step = this.runner.currentStep;
+		const steps = this.runner.steps.length;
 		const { event, target } = this.runner.tick(current, this.targetTemperature);
 
 		if (event === Event.FINISHED) {
 			this.log(
 				"I",
-				`Shutdown kiln: current_step=${step} schedule_size=${this.runner.steps.length}`
+				`Schedule ${this.scheduleName} finished at ${current.toFixed(1)} °C, heater off`
 			);
 			const ended = this.#firingId;
 			this.resetProgress();
@@ -607,28 +618,22 @@ export class SimulatedKiln {
 			return event;
 		}
 
-		// The device also logs the ramp and the hold countdown at debug level
-		// every tick. They're left out here: at SIM_SPEED they'd flood the console.
 		if (event === Event.HOLD_STARTED) {
 			// the tick that starts a hold also counts its first second
 			const hold = this.runner.remainingHold + 1;
 			this.log(
 				"I",
-				`Target reached: step=${step} current_temp=${current.toFixed(2)}`
+				`Step ${step + 1}/${steps} reached ${current.toFixed(1)} °C, holding for ${Math.floor(hold / 3600)}h ${Math.floor((hold % 3600) / 60)}m ${hold % 60}s`
 			);
+		} else if (
+			event === Event.STEP_ADVANCED &&
+			this.runner.currentStep < steps
+		) {
+			// the last step is left to FINISHED, on the next tick
 			this.log(
 				"I",
-				`Hold started, duration: ${Math.floor(hold / 3600)}h ${Math.floor((hold % 3600) / 60)}m ${hold % 60}s`
+				`Step ${step + 1}/${steps} done at ${current.toFixed(1)} °C`
 			);
-		} else if (event === Event.STEP_ADVANCED) {
-			if (this.runner.currentStep >= this.runner.steps.length) {
-				this.log("I", `Step ${step} done, schedule complete`);
-			} else {
-				this.log(
-					"I",
-					`Step ${step} done, moving to step ${this.runner.currentStep}`
-				);
-			}
 		}
 
 		if (target !== this.targetTemperature) {

@@ -47,16 +47,10 @@ external_components:
 logger:
   level: DEBUG
   logs:
-    sensor: INFO
-    climate: INFO
-    pid.climate: INFO
-    slow_pwm: INFO
-    kmeteriso: INFO
-    i2c: INFO
-    wifi: INFO
+    wifi: INFO  # hides the regular roaming scans
 
-# Optional: ship every log line to a syslog server, so there's a record of a
-# firing after the fact. UDP, fire-and-forget: nothing is buffered here, so a
+# Optional: ship every log line to a syslog server, so there's a record of
+# a firing's events after the fact (its temperatures are in GET /kiln/firing). UDP, fire-and-forget: nothing is buffered here, so a
 # receiver that is down costs the kiln nothing (those lines are just lost).
 # udp:
 #   addresses:
@@ -114,8 +108,8 @@ sensor:
       name: "Heap Free"
 
 # Diagnostics: the reset reason is published on every boot, so an unexplained
-# restart names its own cause (brownout, task watchdog, panic, software reset)
-# in the logs next to the temperature at the time.
+# restart names its own cause (brownout, task watchdog, panic, software reset).
+# It's also in the boot logs, at DEBUG level.
 debug:
   update_interval: 60s
 

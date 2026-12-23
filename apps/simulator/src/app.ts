@@ -186,7 +186,6 @@ export function createApp(
 		if (body === "" || Buffer.byteLength(body) >= MAX_BODY_SIZE) {
 			return json(c, errorResponse(ERROR_REASONS.invalidBody), 400);
 		}
-		kiln.log("D", `Received body: ${body}`);
 
 		let parsed: unknown;
 		try {
