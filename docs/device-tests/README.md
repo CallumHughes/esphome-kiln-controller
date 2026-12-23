@@ -44,6 +44,10 @@ This is still owed:
     good from about 200 °C down, but opening the kiln at 60 °C
     spoiled the comparison for 50 °C. Record the room temperature too.
 
+- **Log tidy-up**: read the device log of a short firing with a hold. It should
+  have one line each for the start, the hold, each step but the last, and the
+  finish, and nothing every second.
+
 Add an item whenever a merged change needs a firing. Remove it once a log
 covers it, and list that log below.
 
