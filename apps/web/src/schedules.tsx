@@ -7,7 +7,7 @@ import {
 	Plus,
 	Trash2,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -66,12 +66,12 @@ function ActionItem({
 }
 
 function ScheduleItem({
+	focusOnDeleted,
 	full,
-	onDeleted,
 	schedule,
 }: {
+	focusOnDeleted: RefObject<HTMLElement | null>;
 	full: boolean;
-	onDeleted: () => void;
 	schedule: ScheduleSummary;
 }) {
 	const [action, setAction] = useState<ScheduleAction | null>(null);
@@ -121,8 +121,8 @@ function ScheduleItem({
 			{action ? (
 				<ScheduleActionDialogs
 					action={action}
+					focusOnDeleted={focusOnDeleted}
 					onClose={close}
-					onDeleted={onDeleted}
 					schedule={schedule}
 				/>
 			) : null}
@@ -151,13 +151,12 @@ export function Schedules() {
 	const full = (data?.length ?? 0) >= LIBRARY_LIMITS.schedules;
 	// A deleted schedule's row or page had focus, so focus the heading.
 	const heading = useRef<HTMLHeadingElement>(null);
-	const focusHeading = useCallback(() => heading.current?.focus(), []);
 	const deleted = useArrival("deleted");
 	useEffect(() => {
 		if (deleted) {
-			focusHeading();
+			heading.current?.focus();
 		}
-	}, [deleted, focusHeading]);
+	}, [deleted]);
 	// The empty state has its own Create button.
 	const empty = data?.length === 0;
 	// A link can't be disabled, so show a disabled button instead while the
@@ -199,9 +198,9 @@ export function Schedules() {
 			<ul aria-label="Saved schedules" className="grid gap-3">
 				{data.map((schedule) => (
 					<ScheduleItem
+						focusOnDeleted={heading}
 						full={full}
 						key={schedule.id}
-						onDeleted={focusHeading}
 						schedule={schedule}
 					/>
 				))}
