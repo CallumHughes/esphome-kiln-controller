@@ -89,6 +89,40 @@ test("creates, renames, duplicates and deletes saved schedules", async ({
 	).toBe(true);
 });
 
+test("deleting from the end of a long list shows and focuses the heading", async ({
+	page,
+	request,
+	scheduleLibrary: _library,
+}) => {
+	const names = Array.from(
+		{ length: LIBRARY_LIMITS.schedules },
+		(_, index) => `Schedule ${index + 1}`
+	);
+	for (const name of names) {
+		// biome-ignore lint/performance/noAwaitInLoops: the kiln answers one request at a time
+		const response = await request.post("/kiln/schedules", {
+			data: { name, schedule: [[100, 950, 15]] },
+		});
+		expect(response.ok()).toBe(true);
+	}
+	await page.goto("/#/");
+	const rows = page
+		.getByRole("list", { name: "Saved schedules" })
+		.getByRole("listitem");
+	await expect(rows).toHaveCount(names.length);
+	const heading = page.getByRole("heading", { name: "Schedules", level: 1 });
+	const actions = rows.last().getByRole("button");
+	await actions.scrollIntoViewIfNeeded();
+	await expect(heading).not.toBeInViewport();
+
+	await actions.click();
+	await page.getByRole("menuitem", { name: "Delete" }).click();
+	await page.getByRole("button", { name: "Delete schedule" }).click();
+	await expect(rows).toHaveCount(names.length - 1);
+	await expect(heading).toBeFocused();
+	await expect(heading).toBeInViewport();
+});
+
 async function expectDialogFits(dialog: Locator) {
 	await expect(dialog).toBeVisible();
 	expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(

@@ -377,12 +377,22 @@ function DeleteDialog({
 				{
 					onSuccess: () => {
 						markDone();
+						// The closing dialog focuses this without scrolling to it.
+						focusOnDeleted?.current?.scrollIntoView?.({ block: "nearest" });
 						onOpenChange(false);
 						onDeleted?.();
 					},
 				}
 			),
-		[markDone, mutate, onDeleted, onOpenChange, schedule.id, schedule.revision]
+		[
+			focusOnDeleted,
+			markDone,
+			mutate,
+			onDeleted,
+			onOpenChange,
+			schedule.id,
+			schedule.revision,
+		]
 	);
 	return (
 		<AlertDialog

@@ -158,6 +158,13 @@ test("deletes from the list and moves focus to its heading", async () => {
 	const kiln = fakeKiln([bisque, { ...bisque, name: "Glaze" }]);
 	renderApp();
 	await screen.findByRole("list", { name: "Saved schedules" });
+	const heading = screen.getByRole("heading", { name: "Schedules", level: 1 });
+	// An open dialog hides the page and can take focus back, so the heading
+	// must get focus only once it has closed.
+	const hiddenOnFocus: boolean[] = [];
+	heading.addEventListener("focus", () =>
+		hiddenOnFocus.push(heading.closest('[aria-hidden="true"]') !== null)
+	);
 	openMenu("Bisque", "Delete");
 	fireEvent.click(
 		within(await screen.findByRole("alertdialog")).getByRole("button", {
@@ -166,11 +173,8 @@ test("deletes from the list and moves focus to its heading", async () => {
 	);
 	await waitFor(() => expect(screen.queryByText("Bisque")).toBeNull());
 	expect(kiln.entries.size).toBe(1);
-	await waitFor(() =>
-		expect(document.activeElement).toBe(
-			screen.getByRole("heading", { name: "Schedules", level: 1 })
-		)
-	);
+	await waitFor(() => expect(document.activeElement).toBe(heading));
+	expect(hiddenOnFocus).toEqual([false]);
 });
 
 test("keeps the form and explains a refusal while the kiln is firing", async () => {
