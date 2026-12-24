@@ -164,8 +164,10 @@ void KilnApi::handle_cancel_request(AsyncWebServerRequest *request) {
     const auto ended = finish_progress_(FiringOutcome::CANCELLED);
     this->pending_mode_ = climate::CLIMATE_MODE_OFF;
     this->pending_mode_change_ = true;
-    if (ended.id)
+    if (ended.id) {
+      events_.ended(FiringOutcome::CANCELLED);
       recorder_.end(uptime_(), fresh_reading_());
+    }
     const auto reviewed = this->interrupted_trace_();
     // Stop even if flash fails, but acknowledge only a durable stop.
     const bool stopped = this->firing_store_.cancel(ended.id, ended.ended_at, ended.peak_temperature);
@@ -298,6 +300,7 @@ void KilnApi::handle_schedule_request(AsyncWebServerRequest *request) {
     this->pending_mode_ = climate::CLIMATE_MODE_HEAT;
     this->pending_mode_countdown_ = 2;
     this->pending_mode_change_ = true;
+    events_.started();
     lock.unlock();
     AsyncWebServerResponse *response = request->beginResponse(200, "application/json", OK_RESPONSE);
     request->send(response);
@@ -376,6 +379,7 @@ void KilnApi::handle_resume_request(AsyncWebServerRequest *request) {
   this->pending_mode_ = climate::CLIMATE_MODE_HEAT;
   this->pending_mode_countdown_ = 2;
   this->pending_mode_change_ = true;
+  events_.resumed();
   lock.unlock();
   request->send(request->beginResponse(200, "application/json", OK_RESPONSE));
 }

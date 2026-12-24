@@ -48,6 +48,17 @@ This is still owed:
   have one line each for the start, the hold, each step but the last, and the
   finish, and nothing every second.
 
+- **Home Assistant events**, on a config with the `event` entity. Check in Home
+  Assistant that each event arrives once:
+  - A short firing with a hold, left to cool: `started`, `hold_started`,
+    `completed`, `ready_to_open`. Then `cancelled` for one that is stopped.
+  - With the heater disconnected, unplug the thermocouple mid-firing: `fault`.
+  - With the heater disconnected, cut the power mid-firing, then resume:
+    `resumed`.
+  - Disconnect Home Assistant, stop a firing, wait a few seconds, then
+    reconnect: no `cancelled`. Repeat with the thermocouple unplugged and the
+    heater disconnected: no `fault`, and the example automation doesn't run.
+
 Add an item whenever a merged change needs a firing. Remove it once a log
 covers it, and list that log below.
 

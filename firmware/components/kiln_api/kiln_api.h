@@ -12,6 +12,10 @@
 #include "esphome/components/web_server_base/web_server_base.h"
 #include "esphome/components/pid/pid_climate.h"
 #include "esphome/components/time/real_time_clock.h"
+#ifdef USE_EVENT
+#include "esphome/components/event/event.h"
+#endif
+#include "firing_events.h"
 #include "firing_recorder.h"
 #include "firing_recovery.h"
 #include "firing_store.h"
@@ -51,6 +55,10 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
     recovery_limits_ = {max_outage, max_temperature_drop, max_temperature_rise, max_resumes};
   }
 
+#ifdef USE_EVENT
+  void set_firing_event(event::Event *event) { firing_event_ = event; }
+#endif
+
   void set_request_handler(RequestHandler *handler) { handler_ = handler; };
   bool canHandle(AsyncWebServerRequest *request) const override;
   void handleRequest(AsyncWebServerRequest *request) override;
@@ -88,6 +96,15 @@ class KilnApi : public PollingComponent, public AsyncWebHandler {
   // The control work of update(), with control_mutex_ held. It returns early
   // in most states; update() runs the recorder after it whichever way it went.
   void control_();
+
+#ifdef USE_EVENT
+  // Trigger the recorded events. Main loop only, and without control_mutex_:
+  // an on_event automation may call fault_shutdown().
+  void send_events_(const FiringEvents::Batch &batch);
+  event::Event *firing_event_{nullptr};
+#endif
+  // Record with control_mutex_ held, from any task. update() sends them.
+  FiringEvents events_;
 
   // seconds since boot
   static int64_t uptime_();

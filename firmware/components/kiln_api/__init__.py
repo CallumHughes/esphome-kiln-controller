@@ -40,10 +40,9 @@ kiln_api_ns = cg.esphome_ns.namespace("kiln_api")
 KilnApiHandler = kiln_api_ns.class_("KilnApi", cg.Component)
 
 CONFIG_SCHEMA = cv.All(
-    # 2026.7.0 is the first release where web_server_idf hands application/json
-    # POST bodies to handleBody() (esphome#17433); before that, the schedule
-    # endpoint would never see the request body.
-    cv.require_esphome_version(2026, 7, 0),
+    # The release series CI compiles. web_server_idf hands application/json POST
+    # bodies to handleBody() since 2026.7.0 (esphome#17433).
+    cv.require_esphome_version(2026, 12, 0),
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(KilnApiHandler),
