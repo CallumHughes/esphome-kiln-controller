@@ -4,7 +4,7 @@ import type {
 } from "@esphome-kiln-controller/contract";
 import { CircleAlert, WifiOff } from "lucide-react";
 import type { ComponentProps, ReactNode, RefObject } from "react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { Link } from "react-router";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -26,6 +26,7 @@ import {
 	useResumeFiring,
 	useStartFiring,
 } from "@/lib/firing";
+import { useFocusOnDone } from "@/lib/focus-on-done";
 import { firingIdentity, useKilnState } from "@/lib/kiln-state";
 import { localTimeFormatter } from "@/lib/local-time";
 import { describeRecoveryReason } from "@/lib/recovery";
@@ -112,24 +113,6 @@ function FiringDialog({
 			</AlertDialogContent>
 		</AlertDialog>
 	);
-}
-
-/**
- * Moves focus to `target` when a confirmed action closes the dialog, since the
- * action removes the button focus would return to. The dialog's own close does
- * it: focusing earlier, while the modal is still open, loses to its focus
- * handling. Other closes return focus as usual.
- */
-function useFocusOnDone(target: RefObject<HTMLElement | null>) {
-	const done = useRef<boolean>(false);
-	const finalFocus = useCallback(
-		() => (done.current ? target.current : true),
-		[target]
-	);
-	const markDone = useCallback(() => {
-		done.current = true;
-	}, []);
-	return { finalFocus, markDone };
 }
 
 const stopping = Symbol("idle while stopping");

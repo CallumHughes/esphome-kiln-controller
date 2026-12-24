@@ -1,5 +1,11 @@
 import { CircleAlert, RotateCw, WifiOff } from "lucide-react";
-import type { ChangeEvent, FocusEvent, FormEvent, ReactNode } from "react";
+import type {
+	ChangeEvent,
+	FocusEvent,
+	FormEvent,
+	ReactNode,
+	RefObject,
+} from "react";
 import { useCallback, useId, useState } from "react";
 import {
 	Alert,
@@ -33,6 +39,7 @@ import {
 	FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { useFocusOnDone } from "@/lib/focus-on-done";
 import { advanceOnEnter } from "@/lib/form-focus";
 import type { ScheduleSummary } from "@/lib/schedule-library";
 import {
@@ -350,11 +357,17 @@ function DuplicateForm({
 }
 
 function DeleteDialog({
+	focusOnDeleted,
 	onDeleted,
 	onOpenChange,
 	open,
 	schedule,
-}: DialogProps & { onDeleted?: () => void; schedule: ScheduleSummary }) {
+}: DialogProps & {
+	focusOnDeleted?: RefObject<HTMLElement | null>;
+	onDeleted?: () => void;
+	schedule: ScheduleSummary;
+}) {
+	const { finalFocus, markDone } = useFocusOnDone(focusOnDeleted);
 	const remove = useDeleteSchedule();
 	const { mutate } = remove;
 	const confirm = useCallback(
@@ -363,19 +376,23 @@ function DeleteDialog({
 				{ id: schedule.id, revision: schedule.revision },
 				{
 					onSuccess: () => {
+						markDone();
 						onOpenChange(false);
 						onDeleted?.();
 					},
 				}
 			),
-		[mutate, onDeleted, onOpenChange, schedule.id, schedule.revision]
+		[markDone, mutate, onDeleted, onOpenChange, schedule.id, schedule.revision]
 	);
 	return (
 		<AlertDialog
 			onOpenChange={remove.isPending ? undefined : onOpenChange}
 			open={open}
 		>
-			<AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+			<AlertDialogContent
+				className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+				finalFocus={finalFocus}
+			>
 				<AlertDialogHeader className="min-w-0">
 					<AlertDialogTitle className="wrap-anywhere">
 						Delete “{schedule.name}”?
@@ -409,12 +426,15 @@ export type ScheduleAction = "rename" | "duplicate" | "delete";
 /** The rename, duplicate and delete dialogs for one schedule. */
 export function ScheduleActionDialogs({
 	action,
+	focusOnDeleted,
 	onClose,
 	onDeleted,
 	onDuplicated,
 	schedule: initialSchedule,
 }: {
 	action: ScheduleAction;
+	/** Takes focus after a delete that stays on the page, which removes the button focus returns to. */
+	focusOnDeleted?: RefObject<HTMLElement | null>;
 	onClose: () => void;
 	onDeleted?: () => void;
 	onDuplicated?: (id: string) => void;
@@ -433,7 +453,13 @@ export function ScheduleActionDialogs({
 	);
 	const props = { onOpenChange, open: true, schedule };
 	if (action === "delete") {
-		return <DeleteDialog {...props} onDeleted={onDeleted} />;
+		return (
+			<DeleteDialog
+				{...props}
+				focusOnDeleted={focusOnDeleted}
+				onDeleted={onDeleted}
+			/>
+		);
 	}
 	if (action === "duplicate") {
 		return <DuplicateForm {...props} onDuplicated={onDuplicated} />;
