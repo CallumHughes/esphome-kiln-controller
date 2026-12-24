@@ -15,10 +15,12 @@ firmware/
     firing_store.h / .cpp    FiringStore: the running firing's checkpoint, for recovery after a reset (#55). No ESPHome includes.
     firing_recorder.h / .cpp FiringRecorder: the measured firing and cooling trace behind GET /kiln/firing (#105). No ESPHome includes.
     firing_recovery.h / .cpp check_recovery(): when an interrupted firing may resume. No ESPHome includes.
+    firing_events.h / .cpp   FiringEvents: which events Home Assistant is sent, and when. No ESPHome includes.
+    event.py                 the `event` platform that sends them
     record_codec.h           RecordStorage and the format byte + CRC-32 framing every flash record uses
     record_nvs.h / .cpp      RecordStorage on ESP-IDF NVS, one namespace each for the library, the firing and its trace
   test/                      host tests (CMake + doctest), not part of the firmware
-    unit/                    ScheduleRunner, ScheduleLibrary, FiringStore, check_recovery() and FiringRecorder, one behaviour per case
+    unit/                    ScheduleRunner, ScheduleLibrary, FiringStore, check_recovery(), FiringRecorder and FiringEvents, one behaviour per case
     simulation/              whole firings driven by a thermal model, including power cuts and resumes
     contract/                json_contract.cpp vs packages/contract's fixtures and JSON Schema
     support/                 test-only helpers: KilnApi stand-ins (harness.h for the runner, controller.h for checkpoints, recovery and the trace, recorder_rig.h for the recorder alone), MemoryStorage with flash faults, thermal model
@@ -49,9 +51,13 @@ It targets ESP32 with ESP-IDF only: the HTTP code uses `web_server_idf`'s reques
 - `test/support/controller.h` mirrors what `KilnApi` does with the `FiringStore` and `FiringRecorder`. `apps/simulator/src/kiln.ts` does too. Change all three together.
 - Keep the request/response shapes, limits and `reason` strings in step with `packages/contract` (`src/index.ts` and its fixtures). `test/contract` fails if they drift: it writes every state fixture back through `write_state()`, checks the states of a test firing and of a firing under review against `json-schema/KilnState.json`, and writes every firing fixture back through `write_firing_record()`, and runs every request fixture through `parse_schedule_request()`, `parse_resume_request()` and `ScheduleRunner::validate()`.
 
+## Home Assistant events
+
+Read "Home Assistant events" in `README.md` first. Record an event through `events_` with `control_mutex_` held, after the heater has been told to stop. Only `update()` sends them, and only after it releases `control_mutex_`: HTTP handlers run on another task and must not touch entities, and an `on_event` automation may call `fault_shutdown()`, which takes the mutex. Keep the names in `firing_event_name()` and `event.py` the same; a host test checks them. `test/support/controller.h` mirrors where events are recorded. The simulator doesn't have them.
+
 ## ESPHome constraints
 
-- Needs ESPHome ≥ 2026.7.0. That's the first release where `web_server_idf` passes JSON POST bodies to `handleBody()`.
+- Needs ESPHome ≥ 2026.12.0, the series CI compiles. `web_server_idf` passes JSON POST bodies to `handleBody()` since 2026.7.0.
 - `web_server_idf` only sends 200/204/400/401/404/409/422 on 2026.7. Any other code becomes a 500. Don't send 304. Rejected schedules are 409 (no sensor reading, or a schedule already running), 400 (body not delivered whole) or 422 (invalid schedule), with `{status:"error", reason}`.
 - `GET /kiln/state`, `/kiln/schedules` and `/kiln/firing` responses aren't copied: `send_json()` in `kiln_api_http.cpp` passes `beginResponse()` a pointer to the body, which works because `send()` writes it with `httpd_resp_send()` before it returns. Recheck both on every ESPHome bump. `get_state()` returns ESPHome's `SerializationBuffer`. Converting it to `std::string` copies it.
 - `measure_state_requests: true` defines `KILN_API_MEASURE_STATE`, which compiles in per-minute DEBUG logs of `GET /kiln/state` build and send time and free heap (#104). It also logs each `GET /kiln/firing`, the trace's flash operations per minute, and its boot load time in `dump_config()` (#105). It's for device test builds only and is off by default. Keep its build/send split and the `State:` line if `handle_state_request()` changes, so later runs compare with `docs/device-tests/`.

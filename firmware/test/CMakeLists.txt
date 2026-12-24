@@ -37,6 +37,7 @@ add_executable(kiln_api_tests
   unit/schedule_library_test.cpp
   unit/firing_store_test.cpp
   unit/firing_recovery_test.cpp
+  unit/firing_events_test.cpp
   unit/firing_recorder_test.cpp
   unit/firing_recorder_flash_test.cpp
   simulation/firing_simulation_test.cpp
@@ -47,11 +48,14 @@ add_executable(kiln_api_tests
   ${COMPONENT_DIR}/firing_store.cpp
   ${COMPONENT_DIR}/firing_recovery.cpp
   ${COMPONENT_DIR}/firing_recorder.cpp
+  ${COMPONENT_DIR}/firing_events.cpp
 )
 # tests include "support/..." from here, and component headers by name
 target_include_directories(kiln_api_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${COMPONENT_DIR})
 target_link_libraries(kiln_api_tests PRIVATE doctest::doctest ArduinoJson)
 target_compile_definitions(kiln_api_tests PRIVATE
+  # event.py, whose event types the events test checks
+  KILN_COMPONENT_DIR="${COMPONENT_DIR}"
   # the options esphome/components/json/json_util.h sets before including ArduinoJson
   ARDUINOJSON_ENABLE_STD_STRING=1
   ARDUINOJSON_USE_LONG_LONG=1

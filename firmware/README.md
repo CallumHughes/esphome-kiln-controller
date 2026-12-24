@@ -23,7 +23,7 @@ a workspace. Keep the latest configs there so new workspaces get your changes.
 The example targets an M5Stack AtomS3 (ESP32-S3) with a
 KMeter-ISO thermocouple amplifier on I2C and an SSR on G38: change the pins and
 sensor to match how you connected yours, and autotune the PID gains. The
-component needs ESP-IDF (`esp32: framework: type: esp-idf`) and ESPHome ≥ 2026.7.
+component needs ESP-IDF (`esp32: framework: type: esp-idf`) and ESPHome ≥ 2026.12.
 
 The most important piece is the climate component with the `kiln` id, that is where
 this module interacts with. How you then implement the `sensor` and `heat_output`
@@ -211,6 +211,91 @@ is **50 °C**. This advisory uses the thermocouple reading and climate mode.
 It cannot verify that the ware has cooled throughout or that power is
 isolated. Follow the kiln manufacturer's instructions. The advisory
 never changes heater control.
+
+## Home Assistant events
+
+An optional [event entity](https://www.home-assistant.io/integrations/event/)
+reports what a firing is doing, for automations:
+
+```yaml
+event:
+  - platform: kiln_api
+    name: "Firing"
+```
+
+| Event type | Sent when |
+| --- | --- |
+| `started` | A schedule starts |
+| `resumed` | An interrupted firing is resumed |
+| `hold_started` | A step reaches its target and its hold begins, or begins again after a resume |
+| `completed` | The last step is done and the heater is off |
+| `cancelled` | A running firing is stopped by hand |
+| `fault` | `fault_shutdown()` ended a firing, or switched off HEAT set without one |
+| `ready_to_open` | The kiln has cooled to `ready_temperature` after a firing |
+
+- An event carries only its type. Read the temperature from the kiln's own
+  sensor.
+- `ready_to_open` is sent as the kiln cools past the threshold, within 24 hours
+  of the firing ending, like the UI's
+  [opening status](#last-firing-and-opening-status). Starting or resuming a firing
+  cancels it. It's sent once, but can repeat if the controller restarts within
+  those 24 hours and the kiln then goes above the threshold and cools again. It's
+  an advisory with the same limits.
+- A reset or power cut during a firing sends nothing, and neither does
+  discarding that firing. It [awaits review](#firing-recovery) with the heater
+  off, so check the kiln's page if a firing goes quiet.
+
+Don't rely on events for safety:
+
+- Nothing is stored for later. An event sent while Home Assistant is
+  disconnected is lost, a `fault` included, and isn't sent on reconnect.
+- This is for ESPHome's native API (`api:`). Events over MQTT are untested, and
+  ESPHome's MQTT may keep the last one on the broker.
+  By default it also waits on the network, which can hold up the firing's
+  control loop: set `idf_send_async: true` under `mqtt:`.
+- Don't block in an `on_event:` automation, such as with `delay()` in a lambda.
+  It runs on the main loop, which also controls the firing.
+- `fault` doesn't cover a wrong reading or an SSR that has failed closed. A
+  controller that has lost power can't send anything.
+
+### Example automations
+
+Change the entity id and the notify action to yours. Use the
+[`event.received`](https://www.home-assistant.io/triggers/event.received/)
+trigger: a plain `state` trigger can also run when the entity only comes back
+from `unavailable`.
+
+```yaml
+- alias: "Kiln: fault"
+  triggers:
+    - trigger: event.received
+      target:
+        entity_id: event.kiln_firing
+      options:
+        event_type: fault
+  actions:
+    - action: notify.notify
+      data:
+        title: "Kiln fault"
+        message: "The controller switched the heater off. Check the kiln."
+
+- alias: "Kiln: finished or ready to open"
+  mode: queued  # two events can arrive together
+  triggers:
+    - trigger: event.received
+      target:
+        entity_id: event.kiln_firing
+      options:
+        event_type: [completed, ready_to_open]
+  actions:
+    - action: notify.notify
+      data:
+        title: "Kiln"
+        message: >-
+          {{ 'The firing completed. Wait for it to cool.'
+             if trigger.to_state.attributes.event_type == 'completed'
+             else 'The kiln has cooled to its opening temperature.' }}
+```
 
 ## Losing the thermocouple reading
 

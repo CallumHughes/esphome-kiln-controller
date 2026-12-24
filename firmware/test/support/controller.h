@@ -1,7 +1,7 @@
 #pragma once
 
 // A stand-in for what KilnApi does around the FiringStore and FiringRecorder:
-// checkpoints, firing ends, the review after a reset, resuming and the trace. Keep it in step with
+// checkpoints, firing ends, the review after a reset, resuming, the trace and events. Keep it in step with
 // kiln_api.cpp and kiln_api_http.cpp. apps/simulator/src/kiln.ts does the same.
 
 #include <cmath>
@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "firing_events.h"
 #include "firing_recorder.h"
 #include "firing_recovery.h"
 #include "firing_store.h"
@@ -53,6 +54,12 @@ struct Controller {
   // seconds without a usable reading
   int reading_age = 0;
 
+  FiringEvents events;
+  // KilnApi::set_ready_temperature()'s default
+  float ready_temperature = 50;
+  // the events sent so far
+  std::vector<std::string> sent;
+
   Controller() { boot(); }
 
   uint32_t clock() const { return clock_synced ? now : 0; }
@@ -79,6 +86,9 @@ struct Controller {
       stored = StoredFiring{traced(summary->snapshot), summary->end.ended_at, summary->resumes};
     recorder = std::make_unique<FiringRecorder>(trace_storage);
     recorder->load(stored);
+    events = FiringEvents{};
+    if (!store->interrupted() && summary)
+      events.restored();
   }
 
   // POST /kiln/schedule once the request is valid; false for a 409
@@ -98,6 +108,7 @@ struct Controller {
     if (store->recorded(firing_id))
       checkpoint();
     heat_delay = 3;  // two countdown ticks and the mode change
+    events.started();
     return true;
   }
 
@@ -137,6 +148,7 @@ struct Controller {
     const uint32_t id = firing_id;
     finish_progress(outcome);
     if (id) {
+      events.ended(outcome);
       recorder->end(uptime, fresh_reading());
       store->end(id, outcome, clock(), peak);
     }
@@ -148,7 +160,11 @@ struct Controller {
     if (reading_age >= READING_TIMEOUT && (kiln.runner.running() || heating))
       fault();
     const Event event = control();
+    events.check_ready(!kiln.runner.running() && !store->has_interrupted() && !heating,
+                       summary && summary->recent(clock(), uptime), fresh_reading(), ready_temperature);
     recorder->service(uptime, clock(), fresh_reading());
+    for (const FiringEvent sending : events.take())
+      sent.push_back(firing_event_name(sending));
     return event;
   }
 
@@ -166,6 +182,8 @@ struct Controller {
       return Event::NONE;
     }
     const Event event = kiln.runner.tick(kiln.current_temperature, kiln.target_temperature);
+    if (event == Event::HOLD_STARTED)
+      events.hold_started();
     if (event == Event::FINISHED) {
       kiln.shut_down = true;
       end(FiringOutcome::COMPLETED);
@@ -176,12 +194,16 @@ struct Controller {
     return event;
   }
 
-  // POST /kiln/schedule/cancel: stops a firing and discards one under review
+  // POST /kiln/schedule/cancel: stops a firing and discards one under review.
+  // The heater is off at once here, but on the device at the next update(), so
+  // a fault in between reports `fault` as well as `cancelled` there.
   bool cancel() {
     const uint32_t id = firing_id;
     finish_progress(FiringOutcome::CANCELLED);
-    if (id)
+    if (id) {
+      events.ended(FiringOutcome::CANCELLED);
       recorder->end(uptime, fresh_reading());
+    }
     const auto reviewed = store->interrupted();
     const bool stopped = store->cancel(id, clock(), peak);
     if (!stopped) {
@@ -194,7 +216,12 @@ struct Controller {
   }
 
   // KilnApi::fault_shutdown()
-  void fault() { end(FiringOutcome::FAULT); }
+  void fault() {
+    const bool heater_only = !firing_id && heating;
+    end(FiringOutcome::FAULT);
+    if (heater_only)
+      events.heater_fault();
+  }
 
   // what /kiln/state reports for the firing under review
   std::optional<RecoveryCheck> review() const {
@@ -226,6 +253,7 @@ struct Controller {
     recorder->resume({traced(firing->snapshot), resumes, progress.saved_at}, uptime, clock());
     countdown = CHECKPOINT_INTERVAL;
     heat_delay = 3;
+    events.resumed();
     return nullptr;
   }
 

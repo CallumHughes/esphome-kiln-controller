@@ -56,7 +56,7 @@ pnpm build              # build every package
 pnpm check-types        # type-check every package
 pnpm check              # check formatting and lint with Ultracite (Biome)
 pnpm fix                # apply automatic fixes
-pnpm firmware:compile   # esphome compile firmware/devices/example_kiln_api.yml (needs ESPHome >= 2026.7)
+pnpm firmware:compile   # esphome compile firmware/devices/example_kiln_api.yml (needs ESPHome >= 2026.12)
 ```
 
 Firmware changes are ESPHome C++ and are not covered by Biome or the TypeScript checks.

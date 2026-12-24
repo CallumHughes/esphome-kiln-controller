@@ -77,6 +77,7 @@ void KilnApi::setup() {
     stored = StoredFiring{traced(firing->snapshot), std::nullopt, std::nullopt};
   } else if (summary_) {
     stored = StoredFiring{traced(summary_->snapshot), summary_->end.ended_at, summary_->resumes};
+    events_.restored();
   }
 #ifdef KILN_API_MEASURE_STATE
   const int64_t load_started = esp_timer_get_time();
@@ -145,11 +146,16 @@ void KilnApi::fault_shutdown_(const char *reason) {
     this->pending_mode_change_ = false;
     this->pending_mode_countdown_ = 0;
   }
-  if (this->kiln_->mode != climate::CLIMATE_MODE_OFF) {
+  const bool was_on = this->kiln_->mode != climate::CLIMATE_MODE_OFF;
+  if (was_on) {
     if (!was_running)
       ESP_LOGW(TAG, "Fault: %s. Heater off", reason);
     this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
   }
+  if (was_running)
+    events_.ended(FiringOutcome::FAULT);
+  else if (was_on)
+    events_.heater_fault();
   this->end_firing_(ended);
 }
 
@@ -272,15 +278,17 @@ KilnApi::FiringBody KilnApi::build_firing_body_(uint32_t since, Body &body, size
 }
 
 // Called every second: the control loop, then the recorder, which can't
-// change what the loop did.
+// change what the loop did, then the events, once the mutex is free.
 void KilnApi::update() {
-  std::lock_guard<std::mutex> lock(control_mutex_);
+  std::unique_lock<std::mutex> lock(control_mutex_);
   // A sensor that stops responding may publish nothing at all, not even NaN.
   // The PID then keeps its last reading and output, so the heater would stay on.
   if ((this->runner_.running() || this->kiln_->mode != climate::CLIMATE_MODE_OFF) &&
       reading_.lost(esp_timer_get_time()))
     this->fault_shutdown_("no temperature reading for 30 s");
   this->control_();
+  events_.check_ready(!runner_.running() && !firing_store_.has_interrupted() && kiln_->mode == climate::CLIMATE_MODE_OFF,
+                      summary_ && summary_->recent(now_(), uptime_seconds()), fresh_reading_(), ready_temperature_);
 #ifdef KILN_API_MEASURE_STATE
   const int64_t started = esp_timer_get_time();
   const bool used_flash = recorder_.service(uptime_(), now_(), fresh_reading_());
@@ -288,7 +296,21 @@ void KilnApi::update() {
 #else
   recorder_.service(uptime_(), now_(), fresh_reading_());
 #endif
+#ifdef USE_EVENT
+  const auto batch = events_.take();
+  lock.unlock();
+  this->send_events_(batch);
+#endif
 }
+
+#ifdef USE_EVENT
+void KilnApi::send_events_(const FiringEvents::Batch &batch) {
+  if (firing_event_ == nullptr)
+    return;
+  for (const FiringEvent event : batch)
+    firing_event_->trigger(firing_event_name(event));
+}
+#endif
 
 #ifdef KILN_API_MEASURE_STATE
 void KilnApi::record_trace_service_(int64_t service_us, bool used_flash) {
@@ -352,11 +374,13 @@ void KilnApi::control_() {
     ESP_LOGI(TAG, "Schedule %s finished at %.1f °C, heater off", this->schedule_name.c_str(), current);
     const auto ended = finish_progress_(FiringOutcome::COMPLETED);
     this->set_kiln_mode(climate::CLIMATE_MODE_OFF);
+    events_.ended(FiringOutcome::COMPLETED);
     this->end_firing_(ended);
     return;
   }
 
   if (event == ScheduleRunner::Event::HOLD_STARTED) {
+    events_.hold_started();
     // the tick that starts a hold also counts its first second
     const int hold = this->runner_.remaining_hold() + 1;
     ESP_LOGI(TAG, "Step %d/%d reached %.1f °C, holding for %dh %dm %ds", step + 1, steps, current, hold / 3600,

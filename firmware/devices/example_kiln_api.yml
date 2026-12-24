@@ -192,3 +192,9 @@ kiln_api:
   #   max_temperature_drop: 150
   #   max_temperature_rise: 25
   #   max_resumes: 1
+
+# Tells Home Assistant when a firing starts, holds, ends, faults, or has cooled
+# enough to open. Optional: see "Home Assistant events" in firmware/README.md.
+event:
+  - platform: kiln_api
+    name: "Firing"
