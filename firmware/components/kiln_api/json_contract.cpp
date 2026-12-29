@@ -64,16 +64,10 @@ static void write_opening(JsonObject root, const KilnStateView &state) {
     return;
 
   if (state.last_firing) {
-    const auto &snapshot = state.last_firing->snapshot;
-    const auto &end = state.last_firing->end;
+    const FiringEnd &end = state.last_firing->end;
     JsonObject last = root["last_firing"].to<JsonObject>();
-    last["id"] = snapshot.id;
-    last["schedule"]["name"] = snapshot.name;
-    last["schedule"]["steps_hash"] = steps_hash(snapshot.steps);
-    last["started_at"] = snapshot.started_at;
-    last["start_temperature"] = snapshot.start_temperature;
+    last["id"] = end.id;
     last["ended_at"] = end.ended_at;
-    last["peak_temperature"] = end.peak_temperature;
     last["outcome"] = outcome_name(end.outcome);
   }
 

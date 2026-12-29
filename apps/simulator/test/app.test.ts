@@ -71,21 +71,23 @@ describe("GET /kiln/state", () => {
 		const steps = Array.from({ length: 100 }, () => [100, 900, 10]);
 		const full = JSON.stringify({ name, steps });
 		const compact = JSON.stringify({ name, steps_hash: stepsHash(steps) });
-		const checkPoll = async () => {
+		// `sent` is what the poll has in place of the full schedule
+		const checkPoll = async (sent: string) => {
 			const body = await (await app.request("/kiln/state")).text();
-			expect(body).toContain(compact);
+			expect(body).toContain(sent);
 			expect(body).not.toContain('"steps":');
-			const previous = body.replace(compact, full);
-			expect(previous.length - body.length).toBeGreaterThan(1024);
+			expect(full.length - sent.length).toBeGreaterThan(1024);
 			const record = await app.request("/kiln/firing");
 			expect(await record.text()).toContain(full);
 		};
 		expect(
 			(await post("/kiln/schedule", { name, schedule: steps })).status
 		).toBe(200);
-		await checkPoll();
+		await checkPoll(compact);
 		expect((await post("/kiln/schedule/cancel")).status).toBe(200);
-		await checkPoll();
+		await checkPoll(
+			`"last_firing":{"id":1,"ended_at":${NOW},"outcome":"cancelled"}`
+		);
 	});
 
 	it("ignores If-None-Match, as the firmware can't send 304", async () => {
@@ -363,7 +365,7 @@ describe("GET /kiln/firing", () => {
 			const expectedEnd = outcome === "completed" ? endedAt - 1 : endedAt;
 			const last = { id: 1, ended_at: expectedEnd, outcome };
 			const state = KilnState.parse(kiln.state());
-			expect(state.last_firing).toMatchObject(last);
+			expect(state.last_firing).toEqual(last);
 
 			const res = await app.request("/kiln/firing");
 			const body: object = JSON.parse(await res.text());
@@ -382,7 +384,7 @@ describe("GET /kiln/firing", () => {
 
 			run(10);
 			kiln.powerCut(300);
-			expect(KilnState.parse(kiln.state()).last_firing).toMatchObject(last);
+			expect(KilnState.parse(kiln.state()).last_firing).toEqual(last);
 			expect(details(await get())).toEqual(details(record));
 		}
 	);
@@ -425,7 +427,7 @@ describe("GET /kiln/firing", () => {
 			cooling: null,
 			more: false,
 		});
-		expect(KilnState.parse(kiln.state()).last_firing).toMatchObject({
+		expect(KilnState.parse(kiln.state()).last_firing).toEqual({
 			id: 1,
 			ended_at: NOW + 30,
 			outcome: "cancelled",
@@ -978,10 +980,9 @@ describe("opening status", () => {
 		kiln.tick();
 		expect(kiln.mode).toBe("OFF");
 		const last = (await getState()).last_firing;
-		const end = { id: 1, ended_at: NOW + 4, outcome: "cancelled" };
-		expect(last).toMatchObject(end);
+		expect(last).toEqual({ id: 1, ended_at: NOW + 4, outcome: "cancelled" });
 		const details = {
-			...end,
+			...last,
 			schedule: { name: "Bisque", steps: [[100, 600, 1]] },
 			started_at: NOW,
 			start_temperature: 100,

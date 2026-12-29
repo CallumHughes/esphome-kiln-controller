@@ -233,41 +233,10 @@
 							"minimum": 1,
 							"maximum": 4294967295
 						},
-						"schedule": {
-							"type": "object",
-							"properties": {
-								"name": {
-									"type": "string"
-								},
-								"steps_hash": {
-									"type": "integer",
-									"minimum": 0,
-									"maximum": 4294967295
-								}
-							},
-							"required": [
-								"name",
-								"steps_hash"
-							],
-							"additionalProperties": false
-						},
-						"started_at": {
-							"type": "integer",
-							"minimum": 0,
-							"maximum": 9007199254740991
-						},
-						"start_temperature": {
-							"type": "integer",
-							"minimum": -9007199254740991,
-							"maximum": 9007199254740991
-						},
 						"ended_at": {
 							"type": "integer",
 							"minimum": 0,
 							"maximum": 9007199254740991
-						},
-						"peak_temperature": {
-							"type": "number"
 						},
 						"outcome": {
 							"type": "string",
@@ -280,11 +249,7 @@
 					},
 					"required": [
 						"id",
-						"schedule",
-						"started_at",
-						"start_temperature",
 						"ended_at",
-						"peak_temperature",
 						"outcome"
 					],
 					"additionalProperties": false

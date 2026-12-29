@@ -436,7 +436,6 @@ TEST_CASE("write_state writes every state fixture back as it is") {
   const auto bisque = load(CONTRACT_DIR / "fixtures" / "schedule-request" / "bisque.json");
   const auto running_steps = steps_of(bisque["schedule"]);
   const std::vector<ScheduleStep> idle_steps;
-  const std::vector<ScheduleStep> last_steps = {{600, 100, 1}};
   std::set<std::string> outcomes;
   for (const fs::path &path : fixtures("state")) {
     CAPTURE(path.filename().string());
@@ -450,11 +449,10 @@ TEST_CASE("write_state writes every state fixture back as it is") {
     std::optional<FiringSummary> last;
     JsonObjectConst l = f["last_firing"];
     if (l) {
+      // the details are in GET /kiln/firing: state must not repeat them
       last.emplace();
-      last->snapshot = {l["id"].as<uint32_t>(), l["started_at"].as<uint32_t>(), l["start_temperature"].as<int>(),
-                        l["schedule"]["name"].as<std::string>(), last_steps};
-      last->end = {last->snapshot.id, outcome_of(l["outcome"]), l["ended_at"].as<uint32_t>(),
-                   l["peak_temperature"].as<float>()};
+      last->snapshot = {l["id"].as<uint32_t>(), 1797600000, 20, "Drying", {{600, 100, 1}}};
+      last->end = {last->snapshot.id, outcome_of(l["outcome"]), l["ended_at"].as<uint32_t>(), 100.4f};
       outcomes.insert(l["outcome"].as<std::string>());
     }
     KilnStateView view{
