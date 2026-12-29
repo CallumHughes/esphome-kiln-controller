@@ -32,7 +32,7 @@ function fixture(path: string): unknown {
 
 const NOW = 1_766_000_000;
 const RUNNING_RECORD =
-	/^\{"id":1,"schedule":\{"name":"Drying","steps":\[\[600,100,1\]\]\},"started_at":1766000000,"start_temperature":20,"interval_s":60,"samples":\[20,[\d.]+,[\d.]+\],"cooling":null,"more":false\}$/u;
+	/^\{"id":1,"schedule":\{"name":"Drying","steps":\[\[600,100,1\]\]\},"started_at":1766000000,"start_temperature":20,"outcome":null,"ended_at":null,"peak_temperature":null,"interval_s":60,"samples":\[20,[\d.]+,[\d.]+\],"cooling":null,"more":false\}$/u;
 
 function setup(options: { temperature?: number } = {}) {
 	const kiln = new SimulatedKiln({ now: () => NOW, ...options });
@@ -163,20 +163,35 @@ describe("GET /kiln/firing", () => {
 		return { kiln, app, start, get, run, finish };
 	}
 
+	// Everything but the trace: the same on every page and after a reboot.
+	const details = (record: FiringRecord) => ({
+		id: record.id,
+		schedule: record.schedule,
+		started_at: record.started_at,
+		start_temperature: record.start_temperature,
+		outcome: record.outcome,
+		ended_at: record.ended_at,
+		peak_temperature: record.peak_temperature,
+	});
+	// how a firing ended, all null until it has
+	const NOT_ENDED = { outcome: null, ended_at: null, peak_temperature: null };
+
 	// Exponents let a small request expand when the kiln writes integer steps.
-	async function startLargeSchedule(count: number) {
+	// The name's length then sets the room left to the byte.
+	async function startLargeSchedule(nameLength: number) {
 		const rig = setupFiring();
-		const steps = Array.from({ length: count }, () => "[1e3,1e3,1e4]");
+		const name = "x".repeat(nameLength);
+		const steps = Array.from({ length: 257 }, () => "[1e3,1e3,1e4]");
 		const response = await rig.app.request("/kiln/schedule", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: `{"name":"x","schedule":[${steps.join(",")}]}`,
+			body: `{"name":"${name}","schedule":[${steps.join(",")}]}`,
 		});
 		return { ...rig, startStatus: response.status };
 	}
 
 	it("refuses even a short record without room for 60 samples", async () => {
-		const { app, startStatus } = await startLargeSchedule(263);
+		const { app, startStatus } = await startLargeSchedule(18);
 		expect(startStatus).toBe(200);
 		const response = await app.request("/kiln/firing");
 		expect(response.status).toBe(500);
@@ -184,7 +199,7 @@ describe("GET /kiln/firing", () => {
 	});
 
 	it("pages across firing and cooling at the 60-sample minimum", async () => {
-		const { run, kiln, get, startStatus } = await startLargeSchedule(262);
+		const { run, kiln, get, startStatus } = await startLargeSchedule(17);
 		expect(startStatus).toBe(200);
 		run(59 * 60 - 1);
 		kiln.cancel();
@@ -196,6 +211,8 @@ describe("GET /kiln/firing", () => {
 		const last = await get("?since=60");
 		expect(last.cooling?.samples).toHaveLength(1);
 		expect(last.more).toBe(false);
+		expect(first.outcome).toBe("cancelled");
+		expect(details(last)).toEqual(details(first));
 	});
 
 	it("is a 404 before any firing", async () => {
@@ -262,10 +279,14 @@ describe("GET /kiln/firing", () => {
 		for (const page of pages) {
 			expect(page).toMatchObject({
 				id: last?.id,
+				outcome: "completed",
+				ended_at: last?.ended_at,
+				peak_temperature: pages[0]?.peak_temperature,
 				interval_s: 60,
 				cooling: { started_after_s: elapsed, interval_s: 120 },
 			});
 		}
+		expect(pages[0]?.peak_temperature).toBeGreaterThanOrEqual(900);
 		const samples = pages.flatMap((page) => page.samples);
 		const cooling = pages.flatMap((page) => page.cooling?.samples ?? []);
 		expect(pages).toHaveLength(3);
@@ -307,7 +328,9 @@ describe("GET /kiln/firing", () => {
 		expect(record).toMatchObject({
 			id: last?.id,
 			schedule: { name: DRYING.name, steps: DRYING.schedule },
-			started_at: last?.started_at,
+			started_at: NOW,
+			outcome: "completed",
+			ended_at: last?.ended_at,
 			cooling: {
 				started_after_s: (last?.ended_at ?? 0) - NOW,
 				interval_s: 120,
@@ -319,6 +342,93 @@ describe("GET /kiln/firing", () => {
 		expect(await get(`?since=${samples.length + 2}`)).toMatchObject({
 			samples: [],
 			cooling: { samples: cooling.slice(2) },
+		});
+	});
+
+	it.each<[string, (rig: ReturnType<typeof setupFiring>) => void]>([
+		["completed", ({ finish }) => finish()],
+		["cancelled", ({ kiln }) => kiln.cancel()],
+		["fault", ({ kiln }) => kiln.faultShutdown("test")],
+	])(
+		"says how a %s firing ended, before and after a reboot",
+		async (outcome, end) => {
+			const rig = setupFiring();
+			const { kiln, app, start, run, get } = rig;
+			await start();
+			run(200);
+			expect(await get()).toMatchObject(NOT_ENDED);
+			end(rig);
+			const endedAt = kiln.now();
+			// the tick that completes a firing also moves the clock on
+			const expectedEnd = outcome === "completed" ? endedAt - 1 : endedAt;
+			const last = { id: 1, ended_at: expectedEnd, outcome };
+			const state = KilnState.parse(kiln.state());
+			expect(state.last_firing).toMatchObject(last);
+
+			const res = await app.request("/kiln/firing");
+			const body: object = JSON.parse(await res.text());
+			expect(Object.keys(body)).toEqual(
+				Object.keys(fixture("firing/cooling.json") as object)
+			);
+			const record = FiringRecord.parse(body);
+			expect(record).toMatchObject({
+				...last,
+				schedule: { name: DRYING.name, steps: DRYING.schedule },
+				started_at: NOW,
+				start_temperature: 20,
+			});
+			const highest = Math.max(...record.samples.map(Number));
+			expect(record.peak_temperature).toBeGreaterThanOrEqual(highest);
+
+			run(10);
+			kiln.powerCut(300);
+			expect(KilnState.parse(kiln.state()).last_firing).toMatchObject(last);
+			expect(details(await get())).toEqual(details(record));
+		}
+	);
+
+	it.each([
+		[100, "100"],
+		[100.44, "100.4"],
+		// just under 20.55 as a float, but the float times 10 rounds to 205.5
+		[20.55, "20.6"],
+	])("rounds a peak of %s to %s, as the samples are", async (peak, written) => {
+		const { kiln, app, start } = setupFiring();
+		await start();
+		kiln.currentTemperature = Math.fround(peak);
+		kiln.cancel();
+		const res = await app.request("/kiln/firing");
+		expect(await res.text()).toContain(`"peak_temperature":${written},`);
+	});
+
+	it("serves an ended firing that has lost its trace", async () => {
+		let clock = 0;
+		const { kiln, start, run, get } = setupFiring({ now: () => clock });
+		await start();
+		// Synced too late to say when the firing started, and cut before any of
+		// the trace was written.
+		clock = NOW;
+		run(30);
+		kiln.cancel();
+		kiln.powerCut(60);
+		const record = await get();
+		expect(record).toEqual({
+			id: 1,
+			schedule: { name: DRYING.name, steps: DRYING.schedule },
+			started_at: 0,
+			start_temperature: 20,
+			outcome: "cancelled",
+			ended_at: NOW + 30,
+			peak_temperature: expect.any(Number),
+			interval_s: 60,
+			samples: [],
+			cooling: null,
+			more: false,
+		});
+		expect(KilnState.parse(kiln.state()).last_firing).toMatchObject({
+			id: 1,
+			ended_at: NOW + 30,
+			outcome: "cancelled",
 		});
 	});
 
@@ -342,7 +452,7 @@ describe("GET /kiln/firing", () => {
 		run(200);
 		expect((await get()).cooling?.started_after_s).toBe(200);
 		await start();
-		expect(await get()).toMatchObject({ id: 2, cooling: null });
+		expect(await get()).toMatchObject({ id: 2, ...NOT_ENDED, cooling: null });
 		run(100);
 		kiln.faultShutdown("test");
 		run(1);
@@ -364,13 +474,16 @@ describe("GET /kiln/firing", () => {
 		expect(before.samples).toHaveLength(20);
 		kiln.powerCut(300);
 		run(10);
+		expect(before).toMatchObject(NOT_ENDED);
 		expect(await get()).toEqual({
 			...before,
 			samples: before.samples.slice(0, 15),
 		});
 		expect(kiln.resume(1)).toBeUndefined();
 		run(60);
-		const { samples } = await get();
+		const resumed = await get();
+		expect(resumed).toMatchObject(NOT_ENDED);
+		const { samples } = resumed;
 		expect(samples.slice(0, 15)).toEqual(before.samples.slice(0, 15));
 		expect(samples.slice(15, 26)).toEqual(
 			Array.from({ length: 11 }, () => null)
@@ -393,7 +506,12 @@ describe("GET /kiln/firing", () => {
 		finish();
 		run(121);
 		const record = await get();
-		expect(record.started_at).toBe(0);
+		expect(record).toMatchObject({
+			started_at: 0,
+			outcome: "completed",
+			ended_at: 0,
+			peak_temperature: expect.any(Number),
+		});
 		expect(record.cooling?.samples).toHaveLength(2);
 		kiln.powerCut(0);
 		expect((await app.request("/kiln/firing")).status).toBe(404);
@@ -860,14 +978,18 @@ describe("opening status", () => {
 		kiln.tick();
 		expect(kiln.mode).toBe("OFF");
 		const last = (await getState()).last_firing;
-		expect(last).toMatchObject({
-			outcome: "cancelled",
+		const end = { id: 1, ended_at: NOW + 4, outcome: "cancelled" };
+		expect(last).toMatchObject(end);
+		const details = {
+			...end,
+			schedule: { name: "Bisque", steps: [[100, 600, 1]] },
 			started_at: NOW,
-			ended_at: NOW + 4,
-			schedule: { name: "Bisque", steps_hash: stepsHash([[100, 600, 1]]) },
-		});
+			start_temperature: 100,
+		};
+		expect(kiln.firingRecord(0)).toMatchObject(details);
 		kiln.powerCut(60);
 		expect((await getState()).last_firing).toEqual(last);
+		expect(kiln.firingRecord(0)).toMatchObject(details);
 		expect((await getState()).opening?.phase).toBe("cooling");
 		for (let i = 0; i < 5000; i += 1) {
 			kiln.tick();
@@ -915,8 +1037,15 @@ describe("opening status", () => {
 		kiln.currentTemperature = Number.NaN;
 		kiln.faultShutdown("sensor");
 		expect(kiln.state()).toMatchObject({
-			last_firing: { started_at: 0, ended_at: 0, outcome: "fault" },
+			last_firing: { id: 1, ended_at: 0, outcome: "fault" },
 			opening: { phase: "unknown", valid_for_ms: 0 },
+		});
+		expect(kiln.firingRecord(0)).toMatchObject({
+			id: 1,
+			schedule: { name: "Test", steps: [[100, 600, 0]] },
+			started_at: 0,
+			ended_at: 0,
+			outcome: "fault",
 		});
 		kiln.powerCut(0);
 		expect(kiln.state().last_firing).toBeNull();

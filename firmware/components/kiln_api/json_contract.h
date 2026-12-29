@@ -85,6 +85,8 @@ struct FiringRecordView {
   // unix seconds, 0 when the clock wasn't synced
   int64_t started_at;
   int start_temperature;
+  // how it ended: null while it runs or awaits review
+  const FiringEnd *end;
   FiringTrace trace;
 };
 

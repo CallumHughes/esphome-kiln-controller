@@ -260,13 +260,23 @@ struct Controller {
   // the first page of the trace of firing `id`, the last one started or loaded
   FiringTrace trace(uint32_t id) const { return recorder->trace({id, started_at, checksum}); }
 
-  // the first page of what GET /kiln/firing serves
-  FiringTrace served() const {
+  // The firing GET /kiln/firing serves, chosen as KilnApi::build_firing_body_()
+  // does. `end` is empty while it runs or awaits review.
+  struct ServedFiring {
+    FiringSnapshot snapshot;
+    std::optional<FiringEnd> end;
+  };
+  ServedFiring served_firing() const {
     if (kiln.runner.running())
-      return trace(firing_id);
+      return {{firing_id, started_at, kiln.runner.start_temperature(), name, kiln.runner.steps(), checksum},
+              std::nullopt};
     const auto firing = store->interrupted();
-    return recorder->trace(traced(firing ? firing->snapshot : summary.value().snapshot));
+    const auto [snapshot, end] = stopped_firing(firing ? &*firing : nullptr, summary ? &*summary : nullptr);
+    REQUIRE(snapshot != nullptr);
+    return {*snapshot, end ? std::optional(*end) : std::nullopt};
   }
+  // the first page of its trace
+  FiringTrace served() const { return recorder->trace(traced(served_firing().snapshot)); }
 
   // /kiln/state's id: the firing's while running, else 0
   uint32_t state_id() const { return kiln.runner.running() ? firing_id : 0; }

@@ -45,6 +45,18 @@ static uint32_t steps_hash(const std::vector<ScheduleStep> &steps) {
   return hash;
 }
 
+// `outcome` in /kiln/state and /kiln/firing. A discarded firing has no summary.
+static const char *outcome_name(FiringOutcome outcome) {
+  switch (outcome) {
+    case FiringOutcome::COMPLETED:
+      return "completed";
+    case FiringOutcome::CANCELLED:
+      return "cancelled";
+    default:
+      return "fault";
+  }
+}
+
 static void write_opening(JsonObject root, const KilnStateView &state) {
   root["last_firing"] = nullptr;
   root["opening"] = nullptr;
@@ -62,8 +74,7 @@ static void write_opening(JsonObject root, const KilnStateView &state) {
     last["start_temperature"] = snapshot.start_temperature;
     last["ended_at"] = end.ended_at;
     last["peak_temperature"] = end.peak_temperature;
-    last["outcome"] = end.outcome == FiringOutcome::COMPLETED ? "completed" :
-                      end.outcome == FiringOutcome::CANCELLED ? "cancelled" : "fault";
+    last["outcome"] = outcome_name(end.outcome);
   }
 
   const char *phase = "unknown";
@@ -183,24 +194,27 @@ class JsonText {
   }
 
   // °C to one decimal, whole numbers without it, null for no reading
+  void temperature(int tenths) {
+    if (tenths == NO_READING) {
+      raw("null");
+      return;
+    }
+    const int size = tenths < 0 ? -tenths : tenths;
+    if (tenths < 0)
+      raw("-");
+    number(size / 10);
+    if (size % 10) {
+      const char decimal[] = {'.', char('0' + size % 10)};
+      raw({decimal, 2});
+    }
+  }
+
   void samples(const TraceSamples &samples) {
     raw("[");
     for (size_t i = 0; i < samples.size; ++i) {
       if (i)
         raw(",");
-      const int tenths = samples.data[i];
-      if (tenths == NO_READING) {
-        raw("null");
-        continue;
-      }
-      const int size = tenths < 0 ? -tenths : tenths;
-      if (tenths < 0)
-        raw("-");
-      number(size / 10);
-      if (size % 10) {
-        const char decimal[] = {'.', char('0' + size % 10)};
-        raw({decimal, 2});
-      }
+      temperature(samples.data[i]);
     }
     raw("]");
   }
@@ -233,6 +247,24 @@ void write_schedule(JsonText &json, const FiringRecordView &record) {
   json.raw("]}");
 }
 
+// How the firing ended. The contract has the three null only together.
+void write_end(JsonText &json, const FiringRecordView &record) {
+  if (!record.end) {
+    json.raw(",\"outcome\":null,\"ended_at\":null,\"peak_temperature\":null");
+    return;
+  }
+  const FiringEnd &end = *record.end;
+  json.raw(",\"outcome\":\"");
+  json.raw(outcome_name(end.outcome));
+  json.raw("\",\"ended_at\":");
+  json.number(end.ended_at);
+  json.raw(",\"peak_temperature\":");
+  // The controller never saves a peak that isn't finite, but a flash record
+  // isn't checked for one. The firing did reach its start temperature.
+  json.temperature(
+      to_tenths(std::isfinite(end.peak_temperature) ? end.peak_temperature : float(record.start_temperature)));
+}
+
 // "-3276.7,"
 constexpr size_t LONGEST_SAMPLE = 8;
 
@@ -241,9 +273,10 @@ constexpr size_t LONGEST_SAMPLE = 8;
 size_t firing_record_bound(const FiringRecordView &record) {
   JsonText schedule;
   write_schedule(schedule, record);
-  // The other keys and punctuation, and six numbers of at most 20 characters,
-  // come to under 280.
-  return 280 + schedule.size() + LONGEST_SAMPLE * (record.trace.samples.size + record.trace.cooling.size);
+  // The rest comes to 353 at most: 195 of keys and punctuation, 11 of outcome
+  // ("completed" or "cancelled"), 7 of peak (-3276.7) and seven whole numbers
+  // of up to 20. apps/simulator/src/app.ts copies the 360.
+  return 360 + schedule.size() + LONGEST_SAMPLE * (record.trace.samples.size + record.trace.cooling.size);
 }
 
 bool fit_firing_page(FiringRecordView &record) {
@@ -265,6 +298,7 @@ size_t write_firing_record(const FiringRecordView &record, char *out, size_t cap
   json.number(record.started_at);
   json.raw(",\"start_temperature\":");
   json.number(record.start_temperature);
+  write_end(json, record);
   json.raw(",\"interval_s\":");
   json.number(record.trace.interval);
   json.raw(",\"samples\":");

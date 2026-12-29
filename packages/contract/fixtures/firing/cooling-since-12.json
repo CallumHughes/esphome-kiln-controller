@@ -6,6 +6,9 @@
 	},
 	"started_at": 1797600000,
 	"start_temperature": 20,
+	"outcome": "completed",
+	"ended_at": 1797600545,
+	"peak_temperature": 100.4,
 	"interval_s": 60,
 	"samples": [],
 	"cooling": {

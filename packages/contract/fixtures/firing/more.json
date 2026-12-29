@@ -6,6 +6,9 @@
 	},
 	"started_at": 1797600000,
 	"start_temperature": 20,
+	"outcome": "completed",
+	"ended_at": 1797630002,
+	"peak_temperature": 500.2,
 	"interval_s": 60,
 	"samples": [
 		20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38,

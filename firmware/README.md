@@ -168,7 +168,9 @@ For 24 hours after completion, cancellation or a fault shutdown,
 `GET /kiln/state` includes `last_firing` with the firing id, schedule name
 and hash at start, outcome, start and end times, start temperature and peak reading.
 Starting another firing clears the summary. A firing under review takes
-precedence, and discarding one leaves no summary.
+precedence, and gets no summary of its own if it's discarded.
+[`GET /kiln/firing`](#firing-trace) has the same end details, with the peak to
+0.1 °C.
 
 **Peak temperature** (`peak_temperature`) is the highest measured temperature
 the controller samples at the start, during its one-second control loop or
@@ -337,12 +339,18 @@ one, else `last_firing` for the 24 hours `/kiln/state` reports it:
 
 | Field | |
 | --- | --- |
-| `id`, `started_at`, `start_temperature` | As in `/kiln/state` |
-| `schedule` | Full `{name, steps}` as started, on every page |
+| `id` | The firing's id |
+| `schedule` | Full `{name, steps}` as started |
+| `started_at`, `start_temperature` | When the firing started, 0 if the clock wasn't synced, and the reading then in whole °C |
+| `outcome`, `ended_at`, `peak_temperature` | How and when the firing ended, and its peak in °C to 0.1. All `null` while it runs or awaits review. `ended_at` is 0 if the clock wasn't synced. |
 | `interval_s` | Seconds between `samples`: 60, doubled each time the trace fills |
 | `samples` | °C to 0.1, up to 1,800. `samples[i]` was taken `i × interval_s` after the start. `null` means no fresh reading, or the power was off. |
 | `cooling` | `null` until the firing ends, then `{started_after_s, interval_s, samples}`: seconds from start to end, 120, and up to 720 samples |
 | `more` | Whether samples remain after this page |
+
+Every page has all of these. An ended firing whose trace is lost still has its
+schedule, start and end details. Its samples are then missing or `null`, and
+`cooling` can be `null` too, so use `outcome` to tell whether a firing ended.
 
 `since` leaves out that many samples, counted through `samples` and then
 `cooling.samples`, so a client can fetch only what's new. A reply is one page of
@@ -472,10 +480,11 @@ interrupted firing awaits review, the control loop keeps the climate OFF
 
 `GET /kiln/state` has an `id` field: the running firing's id, or 0 when idle.
 Every firing gets one, even if it couldn't be saved for recovery, and a resumed
-firing keeps the id it had under review. Ids are unique within a boot, and
-across boots while the firing records work. With the records disabled (see
-below), they start from 1 again on each boot. Stopping a firing never needs
-its id: `POST /kiln/schedule/cancel` takes no body.
+firing keeps the id it had under review. Ids are unique only among those newly
+allocated within a boot, and across boots only while the firing records work.
+With the records disabled (see below), they start from 1 again on each boot,
+and a failed cancel can then find an older firing with the same id. Stopping a
+firing never needs its id: `POST /kiln/schedule/cancel` takes no body.
 
 It also has a `recovery` field. It is `null`, or, while no schedule runs, the
 interrupted firing:

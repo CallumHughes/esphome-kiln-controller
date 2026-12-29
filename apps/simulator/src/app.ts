@@ -33,7 +33,7 @@ const errorResponse = (reason: string) =>
 // fixed fields, then allow eight bytes per sample even on the last page.
 function fitFiringPage(record: FiringRecord) {
 	const scheduleBytes = Buffer.byteLength(JSON.stringify(record.schedule));
-	const limit = Math.floor((5760 - 256 - 280 - scheduleBytes) / 8);
+	const limit = Math.floor((5760 - 256 - 360 - scheduleBytes) / 8);
 	if (limit < 60) {
 		return false;
 	}

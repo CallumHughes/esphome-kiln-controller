@@ -14,6 +14,7 @@ import type { RECOVERY_REASONS } from "../src/index.ts";
 import {
 	ERROR_REASONS,
 	ErrorResponse,
+	FIRING_OUTCOMES,
 	FIRING_RECORD_LIMITS,
 	FiringRecord,
 	KilnState,
@@ -321,8 +322,8 @@ describe("FiringRecord", () => {
 	};
 	const running = named("running");
 	const cooling = named("cooling");
-	const accepts = (change: object) =>
-		FiringRecord.safeParse({ ...running, ...change }).success;
+	const accepts = (change: object, base = running) =>
+		FiringRecord.safeParse({ ...base, ...change }).success;
 
 	it.each(all)("%s is a FiringRecord", (_, value) => {
 		validateFixture(FiringRecord, "FiringRecord", value);
@@ -353,20 +354,24 @@ describe("FiringRecord", () => {
 		}
 	});
 	it("only takes 120 s as the cooling's interval", () => {
-		expect(accepts({ cooling: { ...cooling.cooling, interval_s: 240 } })).toBe(
-			false
-		);
+		const withInterval = (interval_s: number) =>
+			accepts({ cooling: { ...cooling.cooling, interval_s } }, cooling);
+		expect(withInterval(120)).toBe(true);
+		expect(withInterval(240)).toBe(false);
 	});
 	it("caps a page's samples, firing and cooling together", () => {
 		const { samples: max } = FIRING_RECORD_LIMITS.page;
 		const page = (firing: number, cool: number) =>
-			accepts({
-				samples: Array.from({ length: firing }, () => 20),
-				cooling: {
-					...cooling.cooling,
-					samples: Array.from({ length: cool }, () => 20),
+			accepts(
+				{
+					samples: Array.from({ length: firing }, () => 20),
+					cooling: {
+						...cooling.cooling,
+						samples: Array.from({ length: cool }, () => 20),
+					},
 				},
-			});
+				cooling
+			);
 		expect(page(max, 0)).toBe(true);
 		expect(page(0, max)).toBe(true);
 		expect(page(max - 10, 10)).toBe(true);
@@ -380,7 +385,51 @@ describe("FiringRecord", () => {
 		expect(more.samples).toHaveLength(FIRING_RECORD_LIMITS.page.samples);
 		expect(more.cooling?.samples).toEqual([]);
 	});
+	it("fixtures have the end fields only once the firing has ended", () => {
+		for (const name of ["running", "running-gap"]) {
+			expect(named(name)).toMatchObject({
+				outcome: null,
+				ended_at: null,
+				peak_temperature: null,
+			});
+		}
+		for (const name of ["cooling", "more"]) {
+			const { started_at, ended_at, cooling: after } = named(name);
+			expect(ended_at).toBe(started_at + (after?.started_after_s ?? 0));
+		}
+	});
+	it("fixtures cover an ended firing with no trace", () => {
+		const record = named("no-trace");
+		expect(record).toMatchObject({ samples: [], cooling: null, more: false });
+		expect(record.outcome).not.toBeNull();
+		expect(record.ended_at).not.toBeNull();
+		expect(record.peak_temperature).not.toBeNull();
+	});
+	it("takes any outcome, and an end time of 0 without a synced clock", () => {
+		for (const outcome of FIRING_OUTCOMES) {
+			expect(accepts({ outcome, ended_at: 0 }, cooling)).toBe(true);
+		}
+		expect(accepts({ outcome: "stopped" }, cooling)).toBe(false);
+		expect(accepts({ ended_at: -1 }, cooling)).toBe(false);
+	});
+	it("has the end fields null together", () => {
+		const ended = named("no-trace");
+		const { outcome, ended_at, peak_temperature } = ended;
+		for (const change of [{ outcome }, { ended_at }, { peak_temperature }]) {
+			expect(accepts(change)).toBe(false);
+		}
+		for (const field of ["outcome", "ended_at", "peak_temperature"]) {
+			expect(accepts({ [field]: null }, ended)).toBe(false);
+		}
+		expect(accepts({ outcome, ended_at, peak_temperature })).toBe(true);
+	});
+	it("has no cooling until the firing has ended", () => {
+		expect(accepts({ cooling: cooling.cooling })).toBe(false);
+	});
 	it("rejects unknown and missing fields", () => {
+		for (const field of ["outcome", "ended_at", "peak_temperature"]) {
+			expect(accepts({ [field]: undefined })).toBe(false);
+		}
 		expect(accepts({ extra: 1 })).toBe(false);
 		expect(accepts({ cooling: undefined })).toBe(false);
 		expect(accepts({ more: undefined })).toBe(false);
