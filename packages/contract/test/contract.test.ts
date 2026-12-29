@@ -95,7 +95,7 @@ describe("state fixtures", () => {
 		"%s identifies the last firing's steps",
 		(_, value) => {
 			expect(KilnState.parse(value).last_firing?.schedule.steps_hash).toBe(
-				stepsHash([[200, 600, 5]])
+				stepsHash([[600, 100, 1]])
 			);
 		}
 	);
@@ -397,6 +397,15 @@ describe("FiringRecord", () => {
 			const { started_at, ended_at, cooling: after } = named(name);
 			expect(ended_at).toBe(started_at + (after?.started_after_s ?? 0));
 		}
+	});
+	it("cooling is the firing state/last-cooling reports", () => {
+		const state = fixtures("state").find(([f]) => f === "last-cooling.json");
+		const { id, ended_at, outcome } = cooling;
+		expect(KilnState.parse(state?.[1]).last_firing).toMatchObject({
+			id,
+			ended_at,
+			outcome,
+		});
 	});
 	it("fixtures cover an ended firing with no trace", () => {
 		const record = named("no-trace");

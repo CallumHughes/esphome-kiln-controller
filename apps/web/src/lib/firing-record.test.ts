@@ -1,6 +1,7 @@
 import {
 	FIRING_RECORD_LIMITS,
 	FiringRecord,
+	KilnState,
 } from "@esphome-kiln-controller/contract";
 import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -12,9 +13,14 @@ import coolingFixture from "../../../../packages/contract/fixtures/firing/coolin
 import tail from "../../../../packages/contract/fixtures/firing/cooling-since-8.json";
 import coolingTail from "../../../../packages/contract/fixtures/firing/cooling-since-12.json";
 import moreFixture from "../../../../packages/contract/fixtures/firing/more.json";
+import noTraceFixture from "../../../../packages/contract/fixtures/firing/no-trace.json";
 import runningFixture from "../../../../packages/contract/fixtures/firing/running.json";
 import gapFixture from "../../../../packages/contract/fixtures/firing/running-gap.json";
 import firingNone from "../../../../packages/contract/fixtures/response/firing-none.json";
+import heating from "../../../../packages/contract/fixtures/state/heating-ramp.json";
+import idle from "../../../../packages/contract/fixtures/state/idle.json";
+import lastCooling from "../../../../packages/contract/fixtures/state/last-cooling.json";
+import interrupted from "../../../../packages/contract/fixtures/state/recovery-eligible-hold.json";
 import { useCancelFiring } from "./firing";
 
 import {
@@ -27,6 +33,8 @@ import {
 	TOP_UP_GAP,
 	useFiringRecord,
 } from "./firing-record";
+import type { EndedFiring } from "./kiln-state";
+import { firingRecordKey, useKilnState } from "./kiln-state";
 
 function summary({
 	id,
@@ -45,12 +53,25 @@ function summary({
 const cooling = FiringRecord.parse(coolingFixture);
 const running = FiringRecord.parse(runningFixture);
 const gap = FiringRecord.parse(gapFixture);
+const noTrace = FiringRecord.parse(noTraceFixture);
+
+/** What /kiln/state says about a firing once it has ended. */
+function lastFiring({ ended_at, id, outcome }: FiringRecord): EndedFiring {
+	return { id, ended_at: ended_at ?? 0, outcome: outcome ?? "completed" };
+}
+
+const notEnded = {
+	outcome: null,
+	ended_at: null,
+	peak_temperature: null,
+	cooling: null,
+} as const;
 
 test("copies the contract's limits", () => {
 	expect(RECORD_LIMITS).toEqual(FIRING_RECORD_LIMITS);
 });
 
-test.each([cooling, tail, coolingTail, running, gap, moreFixture])(
+test.each([cooling, tail, coolingTail, running, gap, moreFixture, noTrace])(
 	"accepts the contract's fixtures",
 	(record) => {
 		expect(isFiringRecord(record)).toBe(true);
@@ -94,6 +115,17 @@ test.each([
 	coolingWith({ interval_s: 60 }),
 	coolingWith({ samples: [{}] }),
 	coolingWith({ samples: new Array(471).fill(20) }),
+	{ ...running, outcome: undefined },
+	{ ...running, outcome: "cancelled" },
+	{ ...running, ended_at: 0 },
+	{ ...running, peak_temperature: 20 },
+	{ ...cooling, ...notEnded, cooling: cooling.cooling },
+	{ ...cooling, outcome: "stopped" },
+	{ ...cooling, ended_at: null },
+	{ ...cooling, ended_at: -1 },
+	{ ...cooling, ended_at: 2 ** 32 },
+	{ ...cooling, peak_temperature: null },
+	{ ...cooling, peak_temperature: "100" },
 	{ ...running, more: undefined },
 	{ ...running, more: 1 },
 ])("refuses a malformed record", (record) => {
@@ -154,8 +186,8 @@ describe("readFiringRecord", () => {
 		readFiringRecord(summary(copy ?? cooling), copy, signal);
 	const early: FiringRecord = {
 		...cooling,
+		...notEnded,
 		samples: cooling.samples.slice(0, 4),
-		cooling: null,
 	};
 
 	it("reads in full without a copy", async () => {
@@ -448,6 +480,84 @@ describe("readFiringRecord", () => {
 			readFiringRecord(summary(cooling), early, signal)
 		).rejects.toThrow("No record of this firing");
 	});
+
+	const readEnded = (copy?: FiringRecord) =>
+		readFiringRecord(lastFiring(cooling), copy, signal);
+
+	it("tops up a running copy for the ended firing it matches", async () => {
+		const kiln = serve(cooling);
+		// All of the reply's, the end fields included.
+		expect(await readEnded(early)).toEqual(cooling);
+		expect(kiln.requests).toEqual([since(3)]);
+	});
+
+	it.each(otherFirings.filter((other) => !("id" in other)))(
+		"reads an ended firing from zero when the copy was another's %j",
+		async (other) => {
+			const kiln = serve(cooling);
+			const copy = { ...early, ...other, samples: [500, 501, 502, 503] };
+			expect(await readEnded(copy)).toEqual(cooling);
+			expect(kiln.requests).toEqual([since(3), since(0)]);
+			// Too short to top up, so there's no tail to tell them apart by. The
+			// copy mustn't fill the kiln's gaps either.
+			kiln.requests.length = 0;
+			kiln.record = { ...cooling, samples: [null, 28.4] };
+			expect(await readEnded({ ...copy, samples: [500] })).toEqual(kiln.record);
+			expect(kiln.requests).toEqual([since(0)]);
+		}
+	);
+
+	it("takes the end from the kiln however much of the trace it lost", async () => {
+		const { outcome, ended_at, peak_temperature } = cooling;
+		const end = { outcome, ended_at, peak_temperature };
+		const kiln = serve({ ...cooling, samples: [], cooling: null });
+		expect(await readEnded(early)).toEqual({ ...early, ...end });
+		const thinned = { ...early, interval_s: 120 };
+		expect(await readEnded(thinned)).toEqual({ ...thinned, ...end });
+		// The same for a copy that has cooling, topped up or read in full.
+		const old = { ...cooling, peak_temperature: 1, cooling: cooling.cooling };
+		expect(await readEnded(old)).toEqual(cooling);
+		kiln.record = { ...cooling, cooling: null };
+		expect(await readEnded(old)).toEqual(cooling);
+		kiln.record = cooling;
+		expect(await readEnded(old)).toEqual(cooling);
+	});
+
+	it.each([
+		["id", { id: 5 }],
+		["end", { ended_at: 1_797_600_546 }],
+		["outcome", { outcome: "cancelled" }],
+		["lack of an end", notEnded],
+	] as const)(
+		"refuses a record with another %s for an ended firing",
+		async (_, other) => {
+			serve({ ...cooling, ...other });
+			await expect(readEnded()).rejects.toThrow("No record of this firing");
+			await expect(readEnded(early)).rejects.toThrow(
+				"No record of this firing"
+			);
+		}
+	);
+
+	it.each(otherFirings.filter((other) => !("id" in other)))(
+		"never joins the pages of two firings that ended alike %j",
+		async (other) => {
+			const kiln = serve(cooling, 4);
+			kiln.before = (request) => {
+				if (request === 2) {
+					kiln.record = { ...cooling, ...other };
+				}
+			};
+			await expect(readEnded()).rejects.toThrow("No record of this firing");
+		}
+	);
+
+	it("reads an ended firing without a trace", async () => {
+		serve(noTrace);
+		expect(
+			await readFiringRecord(lastFiring(noTrace), undefined, signal)
+		).toEqual(noTrace);
+	});
 });
 
 describe("useFiringRecord", () => {
@@ -463,7 +573,10 @@ describe("useFiringRecord", () => {
 		connected?: boolean;
 		endedAt?: number;
 		firing?: FiringRecord;
+		/** No firing to read, as while one awaits review. */
+		none?: boolean;
 		recording?: boolean;
+		unbrokenSince?: number;
 		updatedAt?: number;
 	}
 
@@ -483,12 +596,18 @@ describe("useFiringRecord", () => {
 				recording = false,
 				endedAt,
 				firing = cooling,
+				none = false,
+				unbrokenSince = 0,
 				updatedAt = 0,
 			}: Props) => {
-				const record = useFiringRecord(summary(firing), {
+				const target =
+					endedAt === undefined
+						? summary(firing)
+						: lastFiring({ ...firing, ended_at: endedAt });
+				const record = useFiringRecord(none ? undefined : target, {
 					connected,
 					recording,
-					endedAt,
+					unbrokenSince,
 					updatedAt,
 				});
 				latest.record = record;
@@ -500,6 +619,26 @@ describe("useFiringRecord", () => {
 		return { ...hook, client, latest, points };
 	}
 	const settle = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+	/** Reads this state as every page does, while /kiln/firing stays as it is. */
+	async function readState(client: QueryClient, state: KilnState) {
+		const answer = fetch;
+		vi.stubGlobal("fetch", async () => Response.json(state));
+		const wrapper = ({ children }: { children: ReactNode }) =>
+			createElement(QueryClientProvider, { client }, children);
+		const { unmount } = renderHook(
+			() => useKilnState({ refetchOnMount: "always" }),
+			{ wrapper }
+		);
+		await settle();
+		unmount();
+		vi.stubGlobal("fetch", answer);
+	}
+	const running4 = KilnState.parse({ ...heating, id: cooling.id });
+	const reviewing4 = KilnState.parse({
+		...interrupted,
+		recovery: { ...interrupted.recovery, id: cooling.id },
+	});
 	const end = cooling.started_at + 545;
 
 	it("reads once across readings while nothing is recorded, then after a gap in the readings", async () => {
@@ -524,24 +663,35 @@ describe("useFiringRecord", () => {
 		expect(kiln.requests).toEqual([since(0), since(9)]);
 	});
 
-	it("tops up when the firing ends, keeping its line meanwhile", async () => {
+	it("tops up when the firing ends, showing nothing until the reply", async () => {
 		const kiln = serve({ ...cooling, cooling: null });
-		const { points, rerender } = render();
+		const { latest, points, rerender } = render();
 		await settle();
+		expect(latest.record?.summary?.peak_temperature).toBeNull();
 		kiln.record = cooling;
-		rerender({ endedAt: cooling.started_at + 545 });
-		expect(points()).toBe(10);
+		rerender({ endedAt: end });
+		expect(points()).toBeUndefined();
+		expect(latest.record?.summary).toBeUndefined();
+		expect(latest.record?.steps).toBeUndefined();
+		expect(latest.record?.loading).toBe(true);
 		await settle();
 		expect(points()).toBe(16);
+		expect(latest.record?.summary).toEqual({
+			name: "Drying",
+			peak_temperature: 100.4,
+			start_temperature: 20,
+			started_at: cooling.started_at,
+		});
 		expect(kiln.requests).toEqual([since(0), since(9)]);
 	});
 
 	it("replaces cooling after a resume even at the same end time", async () => {
 		const kiln = serve(coolingWith({ samples: [99] }));
-		const { result, rerender } = render({ endedAt: cooling.started_at + 545 });
+		const { client, result, rerender } = render({ endedAt: end });
 		await settle();
 		expect(result.current?.points.at(-1)?.measured).toBe(99);
 		kiln.record = { ...cooling, cooling: null };
+		await readState(client, running4);
 		rerender({});
 		await settle();
 		kiln.record = coolingWith({ samples: [88] });
@@ -555,8 +705,8 @@ describe("useFiringRecord", () => {
 		const { points, rerender } = render({ endedAt: cooling.started_at + 545 });
 		await settle();
 		expect(points()).toBe(16);
-		kiln.record = coolingWith({ samples: [88] });
-		rerender({ endedAt: cooling.started_at + 550 });
+		kiln.record = { ...coolingWith({ samples: [88] }), ended_at: end + 5 };
+		rerender({ endedAt: end + 5 });
 		await settle();
 		expect(points()).toBe(11);
 		expect(kiln.requests).toEqual([since(0), since(0)]);
@@ -570,7 +720,7 @@ describe("useFiringRecord", () => {
 		// Long past TanStack Query's default garbage collection.
 		await settle(3_600_000);
 		kiln.record = cooling;
-		const second = render({ connected: false, endedAt: end }, first.client);
+		const second = render({ connected: false }, first.client);
 		expect(second.points()).toBe(2);
 		await settle();
 		expect(kiln.requests).toHaveLength(1);
@@ -578,6 +728,10 @@ describe("useFiringRecord", () => {
 		await settle();
 		expect(second.points()).toBe(16);
 		expect(kiln.requests).toEqual([since(0), since(1)]);
+		second.unmount();
+		await settle(3_600_000);
+		const third = render({ connected: false, endedAt: end }, first.client);
+		expect(third.points()).toBe(16);
 	});
 
 	it("reads under StrictMode, which mounts twice", async () => {
@@ -880,6 +1034,7 @@ describe("useFiringRecord", () => {
 		await poll(rerender, props, 0, RECORD_POLL_INTERVAL);
 		expect(kiln.requests).toHaveLength(2);
 		expect(latest.record?.cooling).toBeNull();
+		expect(latest.record?.summary?.peak_temperature).toBeNull();
 		expect(points()).toBe(10);
 
 		// The stop couldn't be saved, so it resumed.
@@ -892,7 +1047,11 @@ describe("useFiringRecord", () => {
 
 		// It ends again, and the read after that has all of the cooling.
 		const again = { started_after_s: 670, samples: [102, 97, 92] };
-		kiln.record = { ...coolingWith(again), samples };
+		kiln.record = {
+			...coolingWith(again),
+			ended_at: cooling.started_at + 670,
+			samples,
+		};
 		rerender({
 			...props,
 			endedAt: cooling.started_at + 670,
@@ -965,7 +1124,7 @@ describe("useFiringRecord", () => {
 		slow.resolve(new Response(null, { status: 503 }));
 		await settle(20_000);
 		expect(read).toHaveBeenCalledTimes(3);
-		expect(points()).toBe(10);
+		expect(points()).toBeUndefined();
 	});
 
 	it("cancels a refresh for a firing action, then reads again", async () => {
@@ -1002,21 +1161,148 @@ describe("useFiringRecord", () => {
 		expect(pages).toHaveLength(2);
 	});
 
-	it("dates the ended record by its last read, not when it was copied", async () => {
-		const kiln = serve({ ...cooling, cooling: null });
+	it("dates the ended record by its own read, not the running firing's", async () => {
+		const kiln = serve({ ...cooling, ...notEnded });
 		const { latest, rerender } = render();
 		await settle();
-		const readAt = latest.record?.readAt;
+		const readAt = latest.record?.readAt ?? 0;
 		await settle(COOLING_STALE);
 		kiln.record = cooling;
-		vi.stubGlobal("fetch", () => new Promise(() => undefined));
 		rerender({ endedAt: end, updatedAt: COOLING_STALE });
+		expect(latest.record?.readAt).toBe(0);
 		await settle();
-		expect(latest.record?.readAt).toBe(readAt);
+		expect(latest.record?.readAt).toBeGreaterThanOrEqual(
+			readAt + COOLING_STALE
+		);
+	});
+
+	it("tops up from the newest timed copy with the id, if it's this firing's", async () => {
+		const kiln = serve({ ...cooling, ...notEnded, samples: [20, 21, 22] });
+		const { client, points, rerender } = render();
+		await settle(1000);
+		// A later firing with the same id, whose copy is the newest.
+		const later = { ...cooling, started_at: cooling.started_at + 9000 };
+		kiln.record = { ...later, ...notEnded };
+		rerender({ firing: later });
+		await settle(1000);
+		expect(client.getQueryCache().getAll()).toHaveLength(2);
+		kiln.requests.length = 0;
+		kiln.record = later;
+		rerender({ firing: later, endedAt: end });
+		await settle();
+		expect(kiln.requests).toEqual([since(9)]);
+		// The kiln now reports the first one's end, which the copy doesn't match.
+		kiln.requests.length = 0;
+		kiln.record = { ...cooling, ended_at: end + 1 };
+		rerender({ endedAt: end + 1 });
+		expect(points()).toBeUndefined();
+		await settle();
+		expect(kiln.requests).toEqual([since(9), since(0)]);
+		expect(points()).toBe(16);
+	});
+
+	const untimedEnd = { ...cooling, started_at: 0, ended_at: 0 };
+
+	it.each([
+		["running", running4, {}],
+		["awaiting review", reviewing4, { none: true }],
+	])(
+		"clears every end of an id once it's %s, but no other id's",
+		async (_, state, between) => {
+			const kiln = serve(cooling);
+			const { client, points, rerender } = render({ endedAt: end });
+			await settle();
+			kiln.record = { ...cooling, ended_at: end + 5 };
+			rerender({ endedAt: end + 5 });
+			await settle();
+			const other = { ...cooling, id: cooling.id + 1 };
+			kiln.record = other;
+			rerender({ endedAt: end, firing: other });
+			await settle();
+			const ends = () =>
+				client
+					.getQueriesData<FiringRecord>({ queryKey: firingRecordKey })
+					.flatMap(([, record]) =>
+						record ? [[record.id, record.ended_at]] : []
+					);
+			expect(ends()).toEqual([
+				[cooling.id, end],
+				[cooling.id, end + 5],
+				[other.id, end],
+			]);
+			await readState(client, state);
+			expect(ends()).toEqual([[other.id, end]]);
+			// The next end has the same identity, but is read again.
+			kiln.record = { ...cooling, ...notEnded };
+			rerender(between);
+			await settle();
+			kiln.record = { ...cooling, samples: [1], cooling: null };
+			rerender({ endedAt: end });
+			expect(points()).toBeUndefined();
+		}
+	);
+
+	it("keeps every end while another firing runs or the kiln is idle", async () => {
+		serve(cooling);
+		const { client, points } = render({ endedAt: end });
+		await settle();
+		await readState(client, KilnState.parse({ ...heating, id: 5 }));
+		await readState(client, KilnState.parse(idle));
+		await readState(client, KilnState.parse(lastCooling));
+		expect(points()).toBe(16);
+		expect(
+			client.getQueryCache().find({
+				queryKey: [...firingRecordKey, "ended", cooling.id, end, "completed"],
+			})
+		).toBeDefined();
+	});
+
+	it("drops an untimed end's record when the readings start a new run", async () => {
+		const kiln = serve(untimedEnd);
+		const props = { endedAt: 0, firing: untimedEnd };
+		const { latest, points, rerender } = render({ ...props, unbrokenSince: 1 });
+		await settle();
+		rerender({ ...props, unbrokenSince: 1, updatedAt: 5000 });
+		await settle();
+		expect(points()).toBe(16);
+		expect(kiln.requests).toHaveLength(1);
+		vi.stubGlobal("fetch", async () =>
+			Response.json(firingNone, { status: 404 })
+		);
+		rerender({ ...props, unbrokenSince: 15_001, updatedAt: 15_001 });
+		expect(points()).toBeUndefined();
+		expect(latest.record?.summary).toBeUndefined();
+		await settle();
+		expect(points()).toBeUndefined();
+		expect(latest.record?.retry).toBeDefined();
+	});
+
+	it("keeps a timed end's record when the readings start a new run", async () => {
+		const kiln = serve(cooling);
+		const { points, rerender } = render({ endedAt: end, unbrokenSince: 1 });
+		await settle();
+		rerender({ endedAt: end, unbrokenSince: 15_001, updatedAt: 15_001 });
+		expect(points()).toBe(16);
+		await settle();
+		expect(kiln.requests).toHaveLength(1);
+	});
+
+	it("offers a retry again after one that fails", async () => {
+		const read = vi.fn(async () => Response.json(firingNone, { status: 404 }));
+		vi.stubGlobal("fetch", read);
+		const { latest } = render({ endedAt: end });
+		expect(latest.record?.loading).toBe(true);
+		await settle();
+		expect(latest.record?.loading).toBe(false);
+		act(() => latest.record?.retry?.());
+		await settle();
+		expect(read).toHaveBeenCalledTimes(2);
+		expect(latest.record?.loading).toBe(false);
+		expect(latest.record?.retry).toBeDefined();
 	});
 
 	it("forgets an untimed firing's record when unmounted", async () => {
-		const untimed = { ...cooling, started_at: 0 };
+		const untimed = untimedEnd;
 		serve(untimed);
 		const first = render({ endedAt: 0, firing: untimed });
 		await settle();

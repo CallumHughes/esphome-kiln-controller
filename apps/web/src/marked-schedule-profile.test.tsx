@@ -1,5 +1,4 @@
 import type { ScheduleStep } from "@esphome-kiln-controller/contract";
-import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import {
 	act,
 	cleanup,
@@ -329,6 +328,7 @@ test("doesn't draw the last firing again on a poll once its record is final", as
 			return Promise.resolve(
 				Response.json({
 					...recordedCooling,
+					outcome: lastReady.last_firing.outcome,
 					cooling: { ...recordedCooling.cooling, samples: [90, 70, 50] },
 				})
 			);
@@ -338,17 +338,6 @@ test("doesn't draw the last firing again on a poll once its record is final", as
 			Response.json({
 				...lastReady,
 				temperature: 40 - polls,
-				last_firing: {
-					...lastReady.last_firing,
-					id: recordedCooling.id,
-					schedule: {
-						name: recordedCooling.schedule.name,
-						steps_hash: stepsHash(
-							recordedCooling.schedule.steps as ScheduleStep[]
-						),
-					},
-					started_at,
-				},
 			})
 		);
 	});

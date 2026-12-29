@@ -11,6 +11,7 @@ import {
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import recordedCooling from "../../../packages/contract/fixtures/firing/cooling.json";
+import recordedNoTrace from "../../../packages/contract/fixtures/firing/no-trace.json";
 import recordedRunning from "../../../packages/contract/fixtures/firing/running.json";
 import recordedGap from "../../../packages/contract/fixtures/firing/running-gap.json";
 import firingNone from "../../../packages/contract/fixtures/response/firing-none.json";
@@ -21,11 +22,14 @@ import unsynced from "../../../packages/contract/fixtures/state/heating-ramp-ntp
 import holding from "../../../packages/contract/fixtures/state/holding.json";
 import idle from "../../../packages/contract/fixtures/state/idle.json";
 import unavailable from "../../../packages/contract/fixtures/state/idle-sensor-not-ready.json";
-import lastCooling from "../../../packages/contract/fixtures/state/last-cooling.json";
-import ready from "../../../packages/contract/fixtures/state/last-ready.json";
-import fault from "../../../packages/contract/fixtures/state/last-unknown.json";
+import coolingState from "../../../packages/contract/fixtures/state/last-cooling.json";
+import readyState from "../../../packages/contract/fixtures/state/last-ready.json";
+import faultState from "../../../packages/contract/fixtures/state/last-unknown.json";
+import interrupted from "../../../packages/contract/fixtures/state/recovery-eligible-hold.json";
 import { LIVE_READING_LIMIT } from "./lib/kiln-state";
+import { localTimeFormatter } from "./lib/local-time";
 import { Status } from "./status";
+import { CommitWatcher, renderApp } from "./test-kiln";
 
 afterEach(() => {
 	cleanup();
@@ -33,10 +37,27 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
+/** The state with only what Status reads of the last firing. */
+function endOnly<T extends Pick<typeof coolingState, "last_firing">>(state: T) {
+	const { ended_at, id, outcome } = state.last_firing;
+	return { ...state, last_firing: { ended_at, id, outcome } };
+}
+
+const lastCooling = endOnly(coolingState);
+const ready = endOnly(readyState);
+const fault = endOnly(faultState);
+
 const noRecord = () => Response.json(firingNone, { status: 404 });
 
 function summary({ name, steps }: typeof recordedRunning.schedule) {
 	return { name, steps_hash: stepsHash(steps) };
+}
+
+/** The cooling fixture's record, of the last firing in this state. */
+function endedRecord({
+	last_firing: { ended_at, outcome },
+}: Pick<typeof lastCooling, "last_firing">) {
+	return { ...recordedCooling, ended_at, outcome };
 }
 
 function planOnly({
@@ -50,7 +71,8 @@ function planOnly({
 function renderStatus(
 	fetchMock: typeof fetch,
 	client = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } }),
-	record: (url: string) => Promise<Response> = planOnly(heating)
+	record: (url: string) => Promise<Response> = planOnly(heating),
+	onCommit: (text: string) => void = () => undefined
 ) {
 	vi.stubGlobal("fetch", ((input, init) => {
 		const url = String(input);
@@ -61,7 +83,9 @@ function renderStatus(
 	render(
 		<QueryClientProvider client={client}>
 			<MemoryRouter>
-				<Status />
+				<CommitWatcher onCommit={onCommit}>
+					<Status />
+				</CommitWatcher>
 			</MemoryRouter>
 		</QueryClientProvider>
 	);
@@ -508,10 +532,12 @@ test("withdraws readiness on sensor faults and lost contact", async () => {
 			.mockResolvedValueOnce(Response.json(ready))
 			.mockResolvedValueOnce(Response.json(fault))
 			.mockResolvedValueOnce(Response.json(ready))
-			.mockResolvedValueOnce(new Response(null, { status: 500 }))
+			.mockResolvedValueOnce(new Response(null, { status: 500 })),
+		undefined,
+		async () => Response.json(endedRecord(ready))
 	);
 	expect(await screen.findByText("Ready to open")).toBeDefined();
-	expect(screen.getByText("601.5 °C")).toBeDefined();
+	expect(await screen.findByText("100.4 °C")).toBeDefined();
 	expect(screen.getByText("Cancelled")).toBeDefined();
 	expect(screen.queryByText("No schedule running")).toBeNull();
 	await act(() => client.refetchQueries());
@@ -650,18 +676,6 @@ function stretches(path = "") {
 		.map((stretch) => stretch.split("L").length);
 }
 
-// /kiln/state for the firing in the cooling record fixture, which ran 545 s.
-const recordedLast = {
-	...lastCooling,
-	last_firing: {
-		...lastCooling.last_firing,
-		id: recordedCooling.id,
-		schedule: summary(recordedCooling.schedule),
-		started_at: recordedCooling.started_at,
-		ended_at: recordedCooling.started_at + 545,
-	},
-};
-
 test("draws the running firing's record and reads it once", async () => {
 	vi.useFakeTimers({ now: (heating.started_at + 310) * 1000 });
 	const record = vi.fn(async () => Response.json(recordedRunning));
@@ -708,10 +722,466 @@ test.each([
 	).toBeDefined();
 });
 
+// Another firing, whose details must never show under the last one.
+const OTHER = {
+	...recordedCooling,
+	schedule: { name: "Glaze", steps: [[111, 1222, 33]] },
+	start_temperature: 27,
+	peak_temperature: 1221.7,
+};
+
+const DETAILS = /Glaze|Drying|1222|1221|100\.4|27\.0/u;
+
+/** What the last firing's card shows, and any firing's details on the page. */
+function lastFiringCard() {
+	const card = screen
+		.getByText("Last firing")
+		.closest<HTMLElement>('[data-slot="card"]');
+	const shown = within(card as HTMLElement);
+	return {
+		details: DETAILS.exec(document.body.textContent ?? "")?.[0],
+		headings: shown.getAllByRole("heading").map((node) => node.textContent),
+		lists: shown.queryAllByRole("list").length,
+		charts: shown.queryAllByRole("slider").length,
+		terms: shown.getAllByRole("term").map((node) => node.textContent),
+	};
+}
+
+const NO_DETAILS = {
+	details: undefined,
+	headings: ["Last firing"],
+	lists: 0,
+	charts: 0,
+	terms: ["Ended"],
+};
+
+const NOT_ENDED = {
+	outcome: null,
+	ended_at: null,
+	peak_temperature: null,
+	cooling: null,
+};
+
+const localEnd = new Date(
+	lastCooling.last_firing.ended_at * 1000
+).toLocaleString();
+
+const OUTCOMES = [
+	[lastCooling, "Completed", "Heater off. Keep the kiln closed."],
+	[ready, "Cancelled", "Heater off. Follow your kiln’s opening instructions."],
+	[
+		fault,
+		"Fault shutdown",
+		"Waiting for a valid reading and confirmation that the heater is off.",
+	],
+] as const;
+
+type LastState = (typeof OUTCOMES)[number][0];
+
+const BAD_REPLIES: [string, (state: LastState) => Promise<Response>][] = [
+	["never answers", () => new Promise(() => undefined)],
+	["answers HTTP 500", async () => new Response(null, { status: 500 })],
+	["can't be reached", () => Promise.reject(new TypeError("offline"))],
+	["has no record", async () => noRecord()],
+	[
+		"sends another id",
+		async (state) => Response.json({ ...OTHER, ...state.last_firing, id: 5 }),
+	],
+	[
+		"sends another end",
+		async (state) =>
+			Response.json({
+				...OTHER,
+				...state.last_firing,
+				ended_at: state.last_firing.ended_at + 1,
+			}),
+	],
+	[
+		"sends another outcome",
+		async (state) =>
+			Response.json({
+				...OTHER,
+				...state.last_firing,
+				outcome:
+					state.last_firing.outcome === "cancelled" ? "fault" : "cancelled",
+			}),
+	],
+	[
+		"sends a firing that hasn't ended",
+		async () => Response.json({ ...OTHER, ...NOT_ENDED }),
+	],
+];
+
+test.each(
+	OUTCOMES.flatMap(([state, badge, advice]) =>
+		BAD_REPLIES.map(
+			([failure, reply]) => [badge, failure, state, advice, reply] as const
+		)
+	)
+)(
+	"shows %s and the opening advice when /kiln/firing %s",
+	async (badge, failure, state, advice, reply) => {
+		vi.useFakeTimers();
+		renderStatus(
+			async () => Response.json(state),
+			undefined,
+			() => reply(state)
+		);
+		const expectState = () => {
+			expect(screen.getByText(badge)).toBeDefined();
+			expect(screen.getByText(advice)).toBeDefined();
+			expect(screen.getByText(localEnd)).toBeDefined();
+			expect(screen.getByText("Connected")).toBeDefined();
+			expect(screen.queryByRole("alert")).toBeNull();
+			expect(lastFiringCard()).toEqual(NO_DETAILS);
+		};
+		await act(() => vi.advanceTimersByTimeAsync(10));
+		expectState();
+		// Past every retry.
+		await act(() => vi.advanceTimersByTimeAsync(30_000));
+		expectState();
+		const waiting = failure === "never answers";
+		expect(
+			screen.getByText(
+				waiting ? "Loading firing details…" : "Firing details unavailable."
+			)
+		).toBeDefined();
+		expect(
+			screen.queryAllByRole("button", { name: "Retry loading details" })
+		).toHaveLength(waiting ? 0 : 1);
+	}
+);
+
+test.each(OUTCOMES)(
+	"retrying after a failure loads the details of %#",
+	async (state, badge) => {
+		vi.useFakeTimers();
+		const read = vi
+			.fn()
+			.mockResolvedValueOnce(noRecord())
+			.mockImplementation(async () => Response.json(endedRecord(state)));
+		renderStatus(async () => Response.json(state), undefined, read);
+		await act(() => vi.advanceTimersByTimeAsync(100));
+		expect(lastFiringCard()).toEqual(NO_DETAILS);
+		fireEvent.click(
+			screen.getByRole("button", { name: "Retry loading details" })
+		);
+		await act(() => vi.advanceTimersByTimeAsync(100));
+		expect(screen.getByText(badge)).toBeDefined();
+		expect(screen.getByRole("heading", { name: "Drying" })).toBeDefined();
+		expect(lastFiringCard().terms.slice(0, 4)).toEqual([
+			"Started",
+			"Ended",
+			"Start temperature",
+			"Peak temperature",
+		]);
+		expect(screen.getByText("20.0 °C")).toBeDefined();
+		expect(screen.getByText("100.4 °C")).toBeDefined();
+		expect(screen.getByRole("list", { name: "Schedule steps" })).toBeDefined();
+		expect(screen.getByRole("slider")).toBeDefined();
+	}
+);
+
+test("shows the details of a firing without a trace, but no measured line", async () => {
+	const { ended_at, id, outcome } = recordedNoTrace;
+	renderStatus(
+		async () =>
+			Response.json({ ...ready, last_firing: { ended_at, id, outcome } }),
+		undefined,
+		async () => Response.json(recordedNoTrace)
+	);
+	expect(await screen.findByRole("heading", { name: "Drying" })).toBeDefined();
+	expect(screen.getByText("21.0 °C")).toBeDefined();
+	expect(screen.getByRole("list", { name: "Schedule steps" })).toBeDefined();
+	expect(screen.queryByText("Measured")).toBeNull();
+	expect(screen.queryByRole("slider")).toBeNull();
+});
+
+test.each([
+	["fails", async () => noRecord()],
+	["is slow", () => new Promise<Response>(() => undefined)],
+])(
+	"drops an untimed firing's details with the first reading after a gap, even if the next read %s",
+	async (_, reply) => {
+		vi.useFakeTimers();
+		const last_firing = { ...lastCooling.last_firing, ended_at: 0 };
+		const kiln = {
+			/** How far the clock jumps before the kiln answers, in ms. */
+			jump: 0,
+			record: async (): Promise<Response> =>
+				Response.json({ ...OTHER, ...last_firing, started_at: 0 }),
+			temperature: 90,
+		};
+		const reads = vi.fn(() => kiln.record());
+		const commits: string[] = [];
+		renderStatus(
+			() => {
+				// As when the browser sleeps with a poll in flight: no timer runs, so
+				// nothing renders between the two readings.
+				vi.setSystemTime(Date.now() + kiln.jump);
+				return Promise.resolve(
+					Response.json({
+						...lastCooling,
+						last_firing,
+						temperature: kiln.temperature,
+					})
+				);
+			},
+			undefined,
+			reads,
+			(text) => commits.push(text)
+		);
+		// Kept, and not read again, while the readings carry on.
+		await act(() => vi.advanceTimersByTimeAsync(60_100));
+		expect(screen.getByRole("heading", { name: "Glaze" })).toBeDefined();
+		expect(reads).toHaveBeenCalledTimes(1);
+
+		// The kiln restarted, fired again and was stopped again while unseen.
+		kiln.jump = LIVE_READING_LIMIT;
+		kiln.record = reply;
+		kiln.temperature = 77;
+		commits.length = 0;
+		await act(() => vi.advanceTimersByTimeAsync(5000));
+		// The gap was never on show: the old reading gives way to the new one.
+		expect(commits.filter((text) => !text.includes("Last firing"))).toEqual([]);
+		const [first] = commits.filter((text) => text.includes("77.0"));
+		expect(first).toContain("Completed");
+		expect(
+			commits.filter((text) => text.includes("77.0") && DETAILS.test(text))
+		).toEqual([]);
+		expect(reads).toHaveBeenCalledTimes(2);
+		expect(lastFiringCard()).toEqual(NO_DETAILS);
+	}
+);
+
+test("never shows the running firing's details as the last firing's", async () => {
+	const { id, start_temperature, started_at } = recordedCooling;
+	vi.useFakeTimers({ now: (started_at + 540) * 1000 });
+	const commits: string[] = [];
+	const kiln: { record: () => Promise<Response>; state: object } = {
+		record: async () =>
+			Response.json({
+				...OTHER,
+				...NOT_ENDED,
+				start_temperature,
+			}),
+		state: {
+			...heating,
+			id,
+			schedule: summary(OTHER.schedule),
+			start_temperature,
+			started_at,
+		},
+	};
+	renderStatus(
+		async () => Response.json(kiln.state),
+		undefined,
+		() => kiln.record(),
+		(text) => commits.push(text)
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByText("Step 1 of 1")).toBeDefined();
+	kiln.state = lastCooling;
+	kiln.record = () => new Promise(() => undefined);
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	const after = commits.filter((text) => text.includes("Last firing"));
+	expect(after).not.toHaveLength(0);
+	expect(after.filter((text) => text.includes("Glaze"))).toEqual([]);
+	expect(screen.getByText("Completed")).toBeDefined();
+	expect(lastFiringCard()).toEqual(NO_DETAILS);
+});
+
+test("forgets an ended firing's details once its id awaits review", async () => {
+	vi.useFakeTimers();
+	const kiln: { record: () => Promise<Response>; state: object } = {
+		record: async () => Response.json({ ...OTHER, ...lastCooling.last_firing }),
+		state: lastCooling,
+	};
+	renderStatus(
+		async () => Response.json(kiln.state),
+		new QueryClient(),
+		() => kiln.record()
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	expect(screen.getByRole("heading", { name: "Glaze" })).toBeDefined();
+	const { id } = lastCooling.last_firing;
+	kiln.state = { ...interrupted, recovery: { ...interrupted.recovery, id } };
+	kiln.record = () => new Promise(() => undefined);
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(screen.getByText("Interrupted firing")).toBeDefined();
+	// Another firing, but the kiln reports the same id, end and outcome.
+	kiln.state = lastCooling;
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(lastFiringCard()).toEqual(NO_DETAILS);
+});
+
+const { id: LAST_ID } = lastCooling.last_firing;
+const UNENDED = [
+	["running", { ...heating, id: LAST_ID }],
+	[
+		"awaiting review",
+		{ ...interrupted, recovery: { ...interrupted.recovery, id: LAST_ID } },
+	],
+] as const;
+
+test.each(
+	UNENDED.flatMap(([phase, state]) => [
+		[
+			phase,
+			"is slow",
+			state,
+			() => new Promise<Response>(() => undefined),
+			"Loading firing details…",
+			0,
+		] as const,
+		[
+			phase,
+			"fails",
+			state,
+			async () => noRecord(),
+			"Firing details unavailable.",
+			1,
+		] as const,
+	])
+)(
+	"returning to Status after its id was seen %s elsewhere shows none of the old details when the read %s",
+	async (_, __, state, reply, text, retries) => {
+		vi.useFakeTimers();
+		const kiln: { record: () => Promise<Response>; state: object } = {
+			record: async () =>
+				Response.json({ ...OTHER, ...lastCooling.last_firing }),
+			state: lastCooling,
+		};
+		vi.stubGlobal("fetch", (url: string) => {
+			if (url.startsWith("/kiln/firing")) {
+				return kiln.record();
+			}
+			return Promise.resolve(
+				Response.json(url === "/kiln/state" ? kiln.state : { schedules: [] })
+			);
+		});
+		const commits: string[] = [];
+		const { client, router } = renderApp("/status", (page) =>
+			commits.push(page)
+		);
+		await act(() => vi.advanceTimersByTimeAsync(100));
+		expect(screen.getByRole("heading", { name: "Glaze" })).toBeDefined();
+		await act(() => router.navigate("/"));
+		expect(screen.queryByText("Last firing")).toBeNull();
+		// Only the app shell polls now.
+		kiln.state = state;
+		await act(() => vi.advanceTimersByTimeAsync(5000));
+		kiln.state = lastCooling;
+		const reads = vi.fn(reply);
+		kiln.record = reads;
+		await act(() => vi.advanceTimersByTimeAsync(5000));
+		expect(reads).not.toHaveBeenCalled();
+		commits.length = 0;
+		await act(() => router.navigate("/status"));
+		const shown = commits.filter((page) => page.includes("Last firing"));
+		expect(shown[0]).toContain("Loading firing details…");
+		await act(() => vi.advanceTimersByTimeAsync(30_000));
+		expect(reads).toHaveBeenCalledTimes(1);
+		expect(screen.getByText(text)).toBeDefined();
+		expect(
+			screen.queryAllByRole("button", { name: "Retry loading details" })
+		).toHaveLength(retries);
+		expect(commits.filter((page) => page.includes("Glaze"))).toEqual([]);
+		expect(lastFiringCard()).toEqual(NO_DETAILS);
+		expect(screen.getByText("Completed")).toBeDefined();
+		client.clear();
+	}
+);
+
+test.each(UNENDED)(
+	"a read cut off by its id %s can't bring its answer back or block the next",
+	async (_, state) => {
+		vi.useFakeTimers();
+		const old = Promise.withResolvers<Response>();
+		const next = Promise.withResolvers<Response>();
+		const kiln: { record: () => Promise<Response>; state: object } = {
+			record: () => old.promise,
+			state: lastCooling,
+		};
+		const reads = vi.fn(() => kiln.record());
+		renderStatus(
+			async () => Response.json(kiln.state),
+			new QueryClient(),
+			reads
+		);
+		await act(() => vi.advanceTimersByTimeAsync(100));
+		expect(reads).toHaveBeenCalledTimes(1);
+		kiln.state = state;
+		kiln.record = async () => noRecord();
+		await act(() => vi.advanceTimersByTimeAsync(5000));
+		old.resolve(Response.json({ ...OTHER, ...lastCooling.last_firing }));
+		await act(() => vi.advanceTimersByTimeAsync(100));
+		kiln.state = lastCooling;
+		kiln.record = () => next.promise;
+		reads.mockClear();
+		await act(() => vi.advanceTimersByTimeAsync(5000));
+		expect(lastFiringCard()).toEqual(NO_DETAILS);
+		expect(reads).toHaveBeenCalledTimes(1);
+		next.resolve(Response.json(recordedCooling));
+		await act(() => vi.advanceTimersByTimeAsync(100));
+		expect(screen.getByRole("heading", { name: "Drying" })).toBeDefined();
+		expect(screen.queryByText("Glaze")).toBeNull();
+	}
+);
+
+test("keeps live readings from before the last firing's details arrived", async () => {
+	const { ended_at } = lastCooling.last_firing;
+	vi.useFakeTimers({ now: (ended_at + 700) * 1000 });
+	const pending = Promise.withResolvers<Response>();
+	const kiln = { state: { ...lastCooling, temperature: 80 } as object };
+	renderStatus(
+		async () => Response.json(kiln.state),
+		undefined,
+		() => pending.promise
+	);
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	// The sensor stops, so nothing after the first reading adds to the line.
+	kiln.state = {
+		...lastCooling,
+		temperature: null,
+		opening: { ...lastCooling.opening, phase: "unknown", valid_for_ms: 0 },
+	};
+	await act(() => vi.advanceTimersByTimeAsync(5000));
+	expect(lastFiringCard()).toEqual(NO_DETAILS);
+	pending.resolve(Response.json(recordedCooling));
+	await act(() => vi.advanceTimersByTimeAsync(100));
+	// 700 s after the end is 1245 s after the start.
+	const at = localTimeFormatter(recordedCooling.started_at, 1265).full(1245);
+	expect(measuredReading()).toBe(`Cooling · ${at} · 80 °C`);
+});
+
+test.each([
+	["start", { started_at: 0 }],
+	["end", { ended_at: 0 }],
+])(
+	"draws no live line without the time of the last firing's %s",
+	async (_, untimed) => {
+		vi.useFakeTimers({ now: (recordedCooling.started_at + 1300) * 1000 });
+		const record = { ...recordedCooling, ...untimed };
+		const { ended_at } = record;
+		renderStatus(
+			async () =>
+				Response.json({
+					...lastCooling,
+					last_firing: { ...lastCooling.last_firing, ended_at },
+				}),
+			undefined,
+			async () => Response.json(record)
+		);
+		await act(() => vi.advanceTimersByTimeAsync(5100));
+		expect(measuredReading()).toMatch(LAST_SAMPLE);
+	}
+);
+
 test("draws the last firing's plan, record and cooling, then live readings", async () => {
 	const { started_at } = recordedCooling;
 	vi.useFakeTimers({ now: (started_at + 1200) * 1000 });
-	let state = { ...recordedLast, temperature: 81.4 };
+	let state = { ...lastCooling, temperature: 81.4 };
 	const record = vi.fn(async () => Response.json(recordedCooling));
 	renderStatus(async () => Response.json(state), undefined, record);
 	await act(() => vi.advanceTimersByTimeAsync(100));
@@ -726,13 +1196,13 @@ test("draws the last firing's plan, record and cooling, then live readings", asy
 
 test("times the last firing's chart from its start without a synced clock", async () => {
 	const untimed = {
-		...recordedLast,
-		last_firing: { ...recordedLast.last_firing, started_at: 0, ended_at: 0 },
+		...lastCooling,
+		last_firing: { ...lastCooling.last_firing, ended_at: 0 },
 	};
 	renderStatus(
 		async () => Response.json(untimed),
 		undefined,
-		async () => Response.json({ ...recordedCooling, started_at: 0 })
+		async () => Response.json({ ...endedRecord(untimed), started_at: 0 })
 	);
 	expect(await screen.findByText("Elapsed time")).toBeDefined();
 	expect(measuredReading()).toMatch(LAST_SAMPLE);
@@ -740,36 +1210,22 @@ test("times the last firing's chart from its start without a synced clock", asyn
 });
 
 test.each([
-	["no record", {}, async () => noRecord()],
-	[
-		"another firing's record",
-		{},
-		async () => Response.json({ ...recordedCooling, started_at: 1 }),
-	],
+	["no record", async () => noRecord()],
 	[
 		"a plan out of range",
-		{},
 		async () =>
 			Response.json({
 				...recordedCooling,
 				schedule: { name: "Drying", steps: [[0, 100, 1]] },
 			}),
 	],
-])("leaves the last firing's card alone with %s", async (_, odd, record) => {
+])("leaves the last firing's card alone with %s", async (_, record) => {
 	vi.useFakeTimers();
-	renderStatus(
-		async () =>
-			Response.json({
-				...recordedLast,
-				last_firing: { ...recordedLast.last_firing, ...odd },
-			}),
-		undefined,
-		record
-	);
+	renderStatus(async () => Response.json(lastCooling), undefined, record);
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	expect(screen.getByText("Last firing")).toBeDefined();
 	expect(screen.queryByRole("list", { name: "Schedule steps" })).toBeNull();
-	expect(screen.getByText("Schedule steps unavailable.")).toBeDefined();
+	expect(screen.getByText("Firing details unavailable.")).toBeDefined();
 	expect(screen.queryByRole("slider")).toBeNull();
 	expect(screen.queryByText("Measured")).toBeNull();
 });
@@ -798,7 +1254,7 @@ test("tops the record up when the firing ends", async () => {
 		}
 	);
 	await act(() => vi.advanceTimersByTimeAsync(100));
-	kiln.state = recordedLast;
+	kiln.state = lastCooling;
 	kiln.record = { ...recordedCooling, samples: [100] };
 	await act(() => vi.advanceTimersByTimeAsync(5000));
 	await act(() => vi.advanceTimersByTimeAsync(100));
@@ -826,7 +1282,7 @@ test("draws the cooling on from the firing, broken at its gap", async () => {
 	renderStatus(
 		async () =>
 			Response.json({
-				...recordedLast,
+				...lastCooling,
 				temperature: null,
 				opening: { ...lastCooling.opening, phase: "unknown", valid_for_ms: 0 },
 			}),
@@ -868,7 +1324,7 @@ test.each([
 		renderStatus(
 			async () =>
 				Response.json({
-					...recordedLast,
+					...lastCooling,
 					temperature: null,
 					opening: {
 						...lastCooling.opening,
@@ -897,7 +1353,7 @@ test("draws live cooling readings in the cooling colour", async () => {
 	vi.useFakeTimers({ now: (started_at + 600) * 1000 });
 	const record = { ...recordedCooling, cooling: null };
 	renderStatus(
-		async () => Response.json({ ...recordedLast, temperature: 98 }),
+		async () => Response.json({ ...lastCooling, temperature: 98 }),
 		undefined,
 		// The kiln's record of the end hasn't arrived.
 		async () => Response.json(record)
@@ -911,18 +1367,18 @@ test("draws live cooling readings in the cooling colour", async () => {
 test("ends the cooling line at the first reading ready to open", async () => {
 	const { started_at } = recordedCooling;
 	vi.useFakeTimers({ now: (started_at + 1200) * 1000 });
-	const kiln = { state: { ...recordedLast, temperature: 50.1 } };
+	const kiln = { state: { ...lastCooling, temperature: 50.1 } };
 	renderStatus(
 		async () => Response.json(kiln.state),
 		undefined,
 		async () => Response.json(recordedCooling)
 	);
 	await act(() => vi.advanceTimersByTimeAsync(100));
-	const opening = { ...recordedLast.opening, phase: "ready" };
-	kiln.state = { ...recordedLast, opening, temperature: 49.9 };
+	const opening = { ...lastCooling.opening, phase: "ready" };
+	kiln.state = { ...lastCooling, opening, temperature: 49.9 };
 	await act(() => vi.advanceTimersByTimeAsync(5000));
 	expect(measuredReading()).toContain("49.9 °C");
-	kiln.state = { ...recordedLast, opening, temperature: 30 };
+	kiln.state = { ...lastCooling, opening, temperature: 30 };
 	await act(() => vi.advanceTimersByTimeAsync(300_000));
 	expect(measuredReading()).toContain("49.9 °C");
 });
@@ -933,8 +1389,8 @@ test("adds nothing to a cooling the kiln recorded to the end", async () => {
 	renderStatus(
 		async () =>
 			Response.json({
-				...recordedLast,
-				opening: { ...recordedLast.opening, phase: "ready" },
+				...lastCooling,
+				opening: { ...lastCooling.opening, phase: "ready" },
 				temperature: 20,
 			}),
 		undefined,
@@ -968,45 +1424,6 @@ test("drops the live line when a new firing reuses the id", async () => {
 	await act(() => vi.advanceTimersByTimeAsync(5000));
 	expect(screen.getByRole("slider")).toBeDefined();
 	expect(screen.queryByText("Measured")).toBeNull();
-});
-
-test("reads again when an untimed last firing is replaced by one with its id", async () => {
-	const untimed = (name: string, sample: number) => {
-		const firing = {
-			id: 1,
-			schedule: { ...recordedCooling.schedule, name },
-			started_at: 0,
-		};
-		return {
-			record: {
-				...recordedCooling,
-				...firing,
-				cooling: { ...recordedCooling.cooling, samples: [sample] },
-			},
-			state: {
-				...recordedLast,
-				last_firing: {
-					...recordedLast.last_firing,
-					...firing,
-					schedule: summary(firing.schedule),
-					ended_at: 0,
-				},
-			},
-		};
-	};
-	vi.useFakeTimers();
-	const kiln = { now: untimed("First", 99) };
-	renderStatus(
-		async () => Response.json(kiln.now.state),
-		undefined,
-		async () => Response.json(kiln.now.record)
-	);
-	await act(() => vi.advanceTimersByTimeAsync(100));
-	expect(measuredReading()).toContain("99 °C");
-	kiln.now = untimed("Second", 60);
-	await act(() => vi.advanceTimersByTimeAsync(5100));
-	expect(screen.getByText("Second")).toBeDefined();
-	expect(measuredReading()).toContain("60 °C");
 });
 
 test("retries a missing plan without polling the record or losing Stop", async () => {
@@ -1118,7 +1535,7 @@ test("shows an untimed firing's steps and plan without its recorded line", async
 	expect(screen.queryByText("Measured")).toBeNull();
 });
 
-test("an untimed firing's end keeps its steps but draws only the record read after it", async () => {
+test("an untimed firing's end shows only the record read after it", async () => {
 	vi.useFakeTimers();
 	const { id, schedule, start_temperature } = recordedCooling;
 	const ended = Promise.withResolvers<Response>();
@@ -1140,15 +1557,16 @@ test("an untimed firing's end keeps its steps but draws only the record read aft
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	expect(screen.getByRole("slider")).toBeDefined();
 	kiln.state = {
-		...recordedLast,
-		last_firing: { ...recordedLast.last_firing, started_at: 0, ended_at: 0 },
+		...lastCooling,
+		last_firing: { ...lastCooling.last_firing, ended_at: 0 },
 	};
 	await act(() => vi.advanceTimersByTimeAsync(5000));
 	expect(screen.getByText("Last firing")).toBeDefined();
 	expect(record).toHaveBeenCalledTimes(2);
-	expect(screen.getByRole("list", { name: "Schedule steps" })).toBeDefined();
-	expect(screen.queryByRole("slider")).toBeNull();
-	ended.resolve(Response.json({ ...recordedCooling, started_at: 0 }));
+	expect(lastFiringCard()).toEqual(NO_DETAILS);
+	ended.resolve(
+		Response.json({ ...recordedCooling, started_at: 0, ended_at: 0 })
+	);
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	expect(measuredReading()).toMatch(LAST_SAMPLE);
 	expect(record.mock.calls).toEqual([
@@ -1161,8 +1579,8 @@ test("ends the cooling line at the threshold when the record arrives later", asy
 	const { started_at } = recordedCooling;
 	vi.useFakeTimers({ now: (started_at + 1200) * 1000 });
 	const pending = Promise.withResolvers<Response>();
-	const opening = { ...recordedLast.opening, phase: "ready" };
-	const kiln = { state: { ...recordedLast, opening, temperature: 49.9 } };
+	const opening = { ...lastCooling.opening, phase: "ready" };
+	const kiln = { state: { ...lastCooling, opening, temperature: 49.9 } };
 	renderStatus(
 		async () => Response.json(kiln.state),
 		undefined,
@@ -1172,7 +1590,7 @@ test("ends the cooling line at the threshold when the record arrives later", asy
 	kiln.state = { ...kiln.state, temperature: 49.8 };
 	await act(() => vi.advanceTimersByTimeAsync(5000));
 	expect(screen.getByText("49.8")).toBeDefined();
-	expect(screen.getByText("Loading schedule steps…")).toBeDefined();
+	expect(screen.getByText("Loading firing details…")).toBeDefined();
 	pending.resolve(Response.json(recordedCooling));
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	expect(measuredReading()).toContain("49.9 °C");
@@ -1181,16 +1599,16 @@ test("ends the cooling line at the threshold when the record arrives later", asy
 test("starts the cooling line again when the same firing ends again", async () => {
 	const { started_at } = recordedCooling;
 	vi.useFakeTimers({ now: (started_at + 1200) * 1000 });
-	const opening = { ...recordedLast.opening, phase: "ready" };
-	const kiln = { state: { ...recordedLast, opening, temperature: 49.9 } };
+	const opening = { ...lastCooling.opening, phase: "ready" };
+	const kiln = { state: { ...lastCooling, opening, temperature: 49.9 } };
 	renderStatus(
 		async () => Response.json(kiln.state),
 		undefined,
-		async () => Response.json(recordedCooling)
+		async () => Response.json(endedRecord(kiln.state))
 	);
 	await act(() => vi.advanceTimersByTimeAsync(100));
 	expect(measuredReading()).toContain("49.9 °C");
-	const { last_firing } = recordedLast;
+	const { last_firing } = lastCooling;
 	kiln.state = {
 		...kiln.state,
 		last_firing: { ...last_firing, ended_at: last_firing.ended_at + 60 },
@@ -1201,14 +1619,15 @@ test("starts the cooling line again when the same firing ends again", async () =
 });
 
 test.each([
-	["a running firing", "loads", heating, recordedRunning],
-	["a running firing", "fails", heating, undefined],
-	["the last firing", "loads", recordedLast, recordedCooling],
-	["the last firing", "fails", recordedLast, undefined],
+	["the steps of a running firing", "loads", heating, recordedRunning],
+	["the steps of a running firing", "fails", heating, undefined],
+	["the details of the last firing", "loads", lastCooling, recordedCooling],
+	["the details of the last firing", "fails", lastCooling, undefined],
 ])(
-	"retrying the steps of %s focuses the page heading when it %s",
+	"retrying %s focuses the page heading when it %s",
 	async (_, __, state, record) => {
 		vi.useFakeTimers();
+		const missing = state === heating ? "steps" : "details";
 		const answer = Promise.withResolvers<Response>();
 		const read = vi
 			.fn()
@@ -1216,12 +1635,20 @@ test.each([
 			.mockReturnValueOnce(answer.promise);
 		renderStatus(async () => Response.json(state), undefined, read);
 		await act(() => vi.advanceTimersByTimeAsync(100));
-		const retry = screen.getByRole("button", { name: "Retry loading steps" });
+		const retry = screen.getByRole("button", {
+			name: `Retry loading ${missing}`,
+		});
 		retry.focus();
 		fireEvent.click(retry);
 		const heading = screen.getByRole("heading", { name: "Status" });
 		await act(() => vi.advanceTimersByTimeAsync(100));
-		expect(screen.getByText("Loading schedule steps…")).toBeDefined();
+		expect(
+			screen.getByText(
+				state === heating
+					? "Loading schedule steps…"
+					: "Loading firing details…"
+			)
+		).toBeDefined();
 		expect(document.activeElement).toBe(heading);
 		answer.resolve(record ? Response.json(record) : noRecord());
 		await act(() => vi.advanceTimersByTimeAsync(100));
@@ -1229,7 +1656,7 @@ test.each([
 		expect(
 			record
 				? screen.getByRole("list", { name: "Schedule steps" })
-				: screen.getByRole("button", { name: "Retry loading steps" })
+				: screen.getByRole("button", { name: `Retry loading ${missing}` })
 		).toBeDefined();
 		expect(document.activeElement).toBe(heading);
 	}
@@ -1246,11 +1673,11 @@ const cooled = (count: number, rate = 90) =>
 function coolingKiln(
 	samples: (number | null)[],
 	{
-		state = { ...recordedLast, temperature: 560 } as object,
+		state = { ...lastCooling, temperature: 560 } as object,
 		startedAt = recordedCooling.started_at,
 	} = {}
 ) {
-	const { ended_at } = recordedLast.last_firing;
+	const { ended_at } = lastCooling.last_firing;
 	vi.useFakeTimers({ now: (ended_at + 1200) * 1000 });
 	const kiln = {
 		down: false as boolean,
@@ -1259,6 +1686,8 @@ function coolingKiln(
 		samples: samples as (number | null)[] | undefined,
 		state,
 	};
+	/** How the firing it last reported ended. */
+	let last: object = lastCooling.last_firing;
 	renderStatus(
 		() =>
 			kiln.down
@@ -1273,9 +1702,11 @@ function coolingKiln(
 			// Always the whole record's shape, with the samples from `since` on.
 			const since = Number(url.split("=")[1]);
 			const { length } = recordedCooling.samples;
+			last = (kiln.state as typeof lastCooling).last_firing ?? last;
 			return Promise.resolve(
 				Response.json({
 					...recordedCooling,
+					...last,
 					started_at: startedAt,
 					samples: recordedCooling.samples.slice(since),
 					cooling: {
@@ -1294,8 +1725,8 @@ const pass = (ms = 100) => act(() => vi.advanceTimersByTimeAsync(ms));
 test.each(["completed", "cancelled"])(
 	"shows the cooling rate after a firing that was %s",
 	async (outcome) => {
-		const last_firing = { ...recordedLast.last_firing, outcome };
-		coolingKiln(cooled(8), { state: { ...recordedLast, last_firing } });
+		const last_firing = { ...lastCooling.last_firing, outcome };
+		coolingKiln(cooled(8), { state: { ...lastCooling, last_firing } });
 		await pass();
 		const rate = screen.getByText("Cooling at 90 °C/h");
 		expect(rate.closest('[data-slot="card"]')?.textContent).toContain(
@@ -1328,8 +1759,8 @@ test("refreshes the rate every 2 minutes while cooling, then stops", async () =>
 	expect(kiln.reads).toEqual(["/kiln/firing?since=0", "/kiln/firing?since=14"]);
 	expect(screen.getByText("Cooling at 90 °C/h")).toBeDefined();
 	kiln.state = {
-		...recordedLast,
-		opening: { ...recordedLast.opening, phase: "ready" },
+		...lastCooling,
+		opening: { ...lastCooling.opening, phase: "ready" },
 		temperature: 49,
 	};
 	await pass(300_000);
@@ -1349,7 +1780,7 @@ test("a slow refresh holds up neither the readings nor the rate", async () => {
 		}
 		return answer(url, init);
 	});
-	kiln.state = { ...recordedLast, temperature: 551 };
+	kiln.state = { ...lastCooling, temperature: 551 };
 	await pass(130_000);
 	expect(slow).toHaveLength(1);
 	expect(screen.getByText("551.0")).toBeDefined();
@@ -1385,9 +1816,9 @@ test("hides the rate on a sensor fault", async () => {
 	const kiln = coolingKiln(cooled(8));
 	await pass();
 	kiln.state = {
-		...recordedLast,
+		...lastCooling,
 		temperature: null,
-		opening: { ...recordedLast.opening, phase: "unknown", valid_for_ms: 0 },
+		opening: { ...lastCooling.opening, phase: "unknown", valid_for_ms: 0 },
 	};
 	await pass(5000);
 	expect(screen.getByText("Sensor not ready")).toBeDefined();
@@ -1401,10 +1832,10 @@ test("a new firing hides the rate, and its cooling starts without one", async ()
 	await pass(5000);
 	expect(screen.queryByText(RATE)).toBeNull();
 	// The same firing resumed and ended again: only the end differs.
-	const { last_firing } = recordedLast;
+	const { last_firing } = lastCooling;
 	kiln.samples = [550];
 	kiln.state = {
-		...recordedLast,
+		...lastCooling,
 		last_firing: { ...last_firing, ended_at: last_firing.ended_at + 1300 },
 	};
 	await pass(5000);
@@ -1412,14 +1843,10 @@ test("a new firing hides the rate, and its cooling starts without one", async ()
 });
 
 test("doesn't give a rate without the firing's start time", async () => {
-	const last_firing = {
-		...recordedLast.last_firing,
-		started_at: 0,
-		ended_at: 0,
-	};
+	const last_firing = { ...lastCooling.last_firing, ended_at: 0 };
 	const kiln = coolingKiln(cooled(8), {
 		startedAt: 0,
-		state: { ...recordedLast, last_firing },
+		state: { ...lastCooling, last_firing },
 	});
 	await pass(300_000);
 	expect(screen.getByText(UNAVAILABLE)).toBeDefined();
@@ -1429,7 +1856,7 @@ test("doesn't give a rate without the firing's start time", async () => {
 
 test("a hot kiln without a last firing shows no rate", async () => {
 	coolingKiln(cooled(8), {
-		state: { ...idle, opening: recordedLast.opening, temperature: 300 },
+		state: { ...idle, opening: lastCooling.opening, temperature: 300 },
 	});
 	await pass();
 	expect(screen.getByText("300.0")).toBeDefined();
@@ -1555,7 +1982,7 @@ test("Stop cancels a slow poll during a firing without waiting for it", async ()
 
 // The kiln's last sample is at the opening threshold, where it stops for good.
 const FINISHED = [55, 54, 53, 52, 51, 50];
-const rebounded = { ...recordedLast, temperature: 51 };
+const rebounded = { ...lastCooling, temperature: 51 };
 
 const status = () => ({
 	coolingLines: measuredPaths("cooling").map(stretches),
@@ -1584,14 +2011,14 @@ test("a finished record gives no rate or live line once the kiln warms again", a
 test("withdraws the rate when the kiln warms again while on the page", async () => {
 	layOutChart();
 	const kiln = coolingKiln(FINISHED.slice(0, -1), {
-		state: { ...recordedLast, temperature: 50.6 },
+		state: { ...lastCooling, temperature: 50.6 },
 	});
 	await pass();
 	expect(screen.getByText("Cooling at 30 °C/h")).toBeDefined();
 	kiln.samples = FINISHED;
 	kiln.state = {
-		...recordedLast,
-		opening: { ...recordedLast.opening, phase: "ready" },
+		...lastCooling,
+		opening: { ...lastCooling.opening, phase: "ready" },
 		temperature: 49.9,
 	};
 	await pass(60_000);
@@ -1633,7 +2060,7 @@ test("estimates when the kiln will be cool enough to open", async () => {
 	// Not read out on every update.
 	expect(estimate.closest("[aria-live], [role=status]")).toBeNull();
 	// It comes from the record, so readings in between don't move it.
-	kiln.state = { ...recordedLast, temperature: 400 };
+	kiln.state = { ...lastCooling, temperature: 400 };
 	await pass(60_000);
 	expect(screen.getByText("400.0")).toBeDefined();
 	expect(estimatedAt()).toBe(at.toISOString());
@@ -1669,8 +2096,8 @@ test("shows the advisory threshold whenever there's no estimate", async () => {
 	await pass(125_000);
 	expect(lines()).toEqual([0, 1]);
 	kiln.state = {
-		...recordedLast,
-		opening: { ...recordedLast.opening, phase: "ready" },
+		...lastCooling,
+		opening: { ...lastCooling.opening, phase: "ready" },
 		temperature: 49,
 	};
 	await pass(5000);
@@ -1686,8 +2113,8 @@ test.each<[string, (kiln: CoolingKiln) => void, number]>([
 		"the kiln is ready to open",
 		(kiln) => {
 			kiln.state = {
-				...recordedLast,
-				opening: { ...recordedLast.opening, phase: "ready" },
+				...lastCooling,
+				opening: { ...lastCooling.opening, phase: "ready" },
 				temperature: 49,
 			};
 		},
@@ -1711,8 +2138,8 @@ test.each<[string, (kiln: CoolingKiln) => void, number]>([
 		"the sensor fails",
 		(kiln) => {
 			kiln.state = {
-				...recordedLast,
-				opening: { ...recordedLast.opening, phase: "unknown", valid_for_ms: 0 },
+				...lastCooling,
+				opening: { ...lastCooling.opening, phase: "unknown", valid_for_ms: 0 },
 				temperature: null,
 			};
 		},
@@ -1738,15 +2165,15 @@ test("only the kiln's reading decides when it's ready to open", async () => {
 	// The record says it's still 60 °C, and minutes away.
 	const kiln = coolingKiln([81, 78, 75, 72, 69, 66, 63, 60], {
 		state: {
-			...recordedLast,
-			opening: { ...recordedLast.opening, phase: "ready" },
+			...lastCooling,
+			opening: { ...lastCooling.opening, phase: "ready" },
 			temperature: 49,
 		},
 	});
 	await pass();
 	expect(screen.getByText("Ready to open")).toBeDefined();
 	expect(screen.queryByText(ESTIMATE)).toBeNull();
-	kiln.state = { ...recordedLast, temperature: 560 };
+	kiln.state = { ...lastCooling, temperature: 560 };
 	await pass(5000);
 	const at = Date.parse(estimatedAt() ?? "");
 	// Past the estimated time, and still too hot.
@@ -1773,8 +2200,8 @@ test("doesn't estimate without the firing's start time", async () => {
 	coolingKiln(cooled(8), {
 		startedAt: 0,
 		state: {
-			...recordedLast,
-			last_firing: { ...recordedLast.last_firing, started_at: 0, ended_at: 0 },
+			...lastCooling,
+			last_firing: { ...lastCooling.last_firing, ended_at: 0 },
 		},
 	});
 	await pass();

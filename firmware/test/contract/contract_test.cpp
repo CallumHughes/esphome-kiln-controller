@@ -436,7 +436,7 @@ TEST_CASE("write_state writes every state fixture back as it is") {
   const auto bisque = load(CONTRACT_DIR / "fixtures" / "schedule-request" / "bisque.json");
   const auto running_steps = steps_of(bisque["schedule"]);
   const std::vector<ScheduleStep> idle_steps;
-  const std::vector<ScheduleStep> last_steps = {{200, 600, 5}};
+  const std::vector<ScheduleStep> last_steps = {{600, 100, 1}};
   std::set<std::string> outcomes;
   for (const fs::path &path : fixtures("state")) {
     CAPTURE(path.filename().string());

@@ -14,8 +14,7 @@ one-line summary and link here.
 `AGENTS.md` asks for a short test firing before release whenever scheduling,
 ramp, hold or cancel behaviour changes. No release has been tagged yet. The
 [2026-12-21 glaze firing](2026-12-21-glaze-firing.md) completed a whole schedule on
-`129c10a`, which covers the ramps, holds, completion and last-firing summary.
-This is still owed:
+`129c10a`, which covers the ramps, holds and completion. This is still owed:
 
 - **Recovery with the heater disconnected**
   ([#55](https://github.com/CallumHughes/esphome-kiln-controller/issues/55)),
@@ -43,6 +42,11 @@ This is still owed:
     [2026-12-21 glaze firing](2026-12-21-glaze-firing.md) the estimate for 60 °C was
     good from about 200 °C down, but opening the kiln at 60 °C
     spoiled the comparison for 50 °C. Record the room temperature too.
+
+- **Last firing's details**
+  ([#126](https://github.com/CallumHughes/esphome-kiln-controller/issues/126)):
+  after a short firing, check that Last firing shows its name, start details,
+  peak, steps and chart. Reboot and check them again.
 
 - **Log tidy-up**: read the device log of a short firing with a hold. It should
   have one line each for the start, the hold, each step but the last, and the

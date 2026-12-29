@@ -385,6 +385,11 @@ available during a firing. It shows “Schedule steps unavailable.” When
 connected, it offers “Retry loading steps”. The chart and step list stay
 hidden until the schedule loads.
 
+After a firing, Status takes the outcome, end time and opening advice from
+`/kiln/state`, so a 500 doesn't affect them. Details it has already loaded stay.
+Without any, it shows “Firing details unavailable.” in place of the name, start,
+peak and steps. When connected, it offers “Retry loading details”.
+
 The body is one allocation, refused if it would leave under 32 KB of heap free.
 
 ### Sampling
