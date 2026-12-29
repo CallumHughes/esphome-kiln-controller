@@ -4,7 +4,7 @@ import type {
 } from "@esphome-kiln-controller/contract";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { Reading } from "./kiln-state";
-import { kilnStateKey } from "./kiln-state";
+import { firingRecordKey, kilnStateKey } from "./kiln-state";
 
 // Firing controls: POST /kiln/schedule, /kiln/schedule/cancel and
 // /kiln/recovery/resume. Kept apart from schedule-library.ts, which only
@@ -95,9 +95,6 @@ export function resumeFiring(id: number) {
 }
 
 export const firingMutationKey = ["kiln", "firing"] as const;
-
-/** The start of every key in firing-record.ts. */
-export const firingRecordKey = ["kiln", "firing-record"] as const;
 
 export type FiringAction = "start" | "stop" | "resume" | "discard";
 

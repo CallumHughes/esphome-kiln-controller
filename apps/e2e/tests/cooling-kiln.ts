@@ -1,4 +1,3 @@
-import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import recorded from "../../../packages/contract/fixtures/firing/cooling.json" with {
 	type: "json",
 };
@@ -9,25 +8,16 @@ import cooling from "../../../packages/contract/fixtures/state/last-cooling.json
 /**
  * Answers for `/kiln/state` and `/kiln/firing` from a kiln cooling at 90 °C/h.
  * The simulator runs in real time here, so its own rate would take 8 minutes.
+ * Both fixtures describe the same firing.
  */
 export const coolingAt90 = {
-	state: {
-		...cooling,
-		last_firing: {
-			...cooling.last_firing,
-			id: recorded.id,
-			schedule: {
-				name: recorded.schedule.name,
-				steps_hash: stepsHash(recorded.schedule.steps),
-			},
-			started_at: recorded.started_at,
-		},
-	},
+	state: { ...cooling, temperature: 82 },
 	record: {
 		...recorded,
 		cooling: {
 			...recorded.cooling,
-			samples: [536, 533, 530, 527, 524, 521, 518, 515],
+			// From the firing's end, just below its peak, down to the reading.
+			samples: [100, 97, 94, 91, 88, 85, 82],
 		},
 	},
 };

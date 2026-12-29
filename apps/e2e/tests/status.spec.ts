@@ -1,4 +1,4 @@
-import { ERROR_REASONS } from "@esphome-kiln-controller/contract";
+import { ERROR_REASONS, KilnState } from "@esphome-kiln-controller/contract";
 import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import type { Page } from "@playwright/test";
 import recordedCooling from "../../../packages/contract/fixtures/firing/cooling.json" with {
@@ -338,17 +338,8 @@ test("shows the last firing while cooling and updates at the threshold", async (
 	let reading = cooling;
 	await page.route("**/kiln/firing?*", (route) =>
 		route.fulfill({
-			json: {
-				...recordedRunning,
-				id: cooling.last_firing.id,
-				started_at: cooling.last_firing.started_at,
-				start_temperature: cooling.last_firing.start_temperature,
-				schedule: {
-					name: cooling.last_firing.schedule.name,
-					steps: [[200, 600, 5]],
-				},
-				samples: [],
-			},
+			// The kiln lost the firing's samples, but still has its details.
+			json: { ...recordedCooling, samples: [], cooling: null },
 		})
 	);
 	await page.route("**/kiln/state", (route) =>
@@ -359,11 +350,11 @@ test("shows the last firing while cooling and updates at the threshold", async (
 	await expect(
 		page.getByText("Heater off. Keep the kiln closed.")
 	).toBeVisible();
-	// The record has no cooling samples, so there's no estimate.
+	// Once the record has arrived: it has no cooling samples, so no estimate.
+	await expect(page.getByRole("heading", { name: "Drying" })).toBeVisible();
 	const advisory = page.getByText(ADVISORY, { exact: true });
 	await expect(advisory).toBeVisible();
 	await expect(page.getByText(COOL_ESTIMATE)).toHaveCount(0);
-	await expect(page.getByRole("heading", { name: "Bisque" })).toBeVisible();
 	reading = {
 		...cooling,
 		temperature: 50,
@@ -376,6 +367,7 @@ test("shows the last firing while cooling and updates at the threshold", async (
 	await expect(advisory).toBeVisible();
 });
 
+const READY_ADVICE = "Heater off. Follow your kiln’s opening instructions.";
 const CLEARS = "Leaving or reloading this page clears the measured line.";
 const COOLING_RATE = /^Cooling (?:at|rate)/u;
 const LAST_COOLING_SAMPLE = /^Cooling · .* · 83\.2 °C$/u;
@@ -507,7 +499,6 @@ test.describe("the kiln's recorded firing", () => {
 	});
 
 	it("draws the last firing's cooling", async ({ page }) => {
-		const { id, schedule, started_at } = recordedCooling;
 		await page.route("**/kiln/state", (route) =>
 			route.fulfill({
 				json: {
@@ -515,15 +506,6 @@ test.describe("the kiln's recorded firing", () => {
 					// Without a reading the line ends at the last recorded sample.
 					temperature: null,
 					opening: { ...cooling.opening, phase: "unknown", valid_for_ms: 0 },
-					last_firing: {
-						...cooling.last_firing,
-						id,
-						schedule: {
-							name: schedule.name,
-							steps_hash: stepsHash(schedule.steps),
-						},
-						started_at,
-					},
 				},
 			})
 		);
@@ -599,5 +581,86 @@ test.describe("a firing recorded by the simulator", () => {
 			page.getByRole("slider", { name: "Schedule endpoints" })
 		).toBeVisible();
 		await expect(measured(page)).toBeVisible();
+	});
+
+	it("shows how a stopped firing ended without its details, then loads them", async ({
+		page,
+		polls,
+		request,
+		statusPage,
+	}) => {
+		const started = await request.post("/kiln/schedule", { data: bisque });
+		expect(started.ok()).toBe(true);
+		await statusPage.goto();
+		const name = page.getByRole("heading", { name: bisque.name });
+		const steps = page
+			.getByRole("list", { name: "Schedule steps" })
+			.getByRole("listitem");
+		await expect(name).toBeVisible();
+		await expect(steps).toHaveCount(bisque.schedule.length);
+
+		// Reads after the stop wait here, then fail.
+		const held = Promise.withResolvers<void>();
+		await page.route("**/kiln/firing?*", async (route) => {
+			await held.promise;
+			await route.fulfill({ status: 500 });
+		});
+		const pending = page.waitForRequest("**/kiln/firing?*");
+		await page.getByRole("button", { name: "Stop firing" }).click();
+		const stopped = page.waitForResponse("**/kiln/schedule/cancel");
+		await page
+			.getByRole("alertdialog")
+			.getByRole("button", { name: "Stop firing" })
+			.click();
+		expect((await stopped).ok()).toBe(true);
+		const { last_firing } = KilnState.parse(
+			await (await request.get("/kiln/state")).json()
+		);
+		const endedAt = last_firing?.ended_at ?? 0;
+		expect(endedAt).toBeGreaterThan(0);
+		const ended = await page.evaluate(
+			(seconds) => new Date(seconds * 1000).toLocaleString(),
+			endedAt
+		);
+		const expectEnd = async () => {
+			await expect(
+				page.getByRole("heading", { name: "Last firing" })
+			).toBeVisible();
+			await expect(page.getByText("Cancelled", { exact: true })).toBeVisible();
+			await expect(page.getByText(ended, { exact: true })).toBeVisible();
+			await expect(
+				page.getByRole("heading", { name: "Ready to open" })
+			).toBeVisible();
+			await expect(page.getByText(READY_ADVICE)).toBeVisible();
+		};
+
+		await polls.until((expectSoon) =>
+			expectSoon(
+				page.getByRole("heading", { name: "Ready to open" })
+			).toBeVisible()
+		);
+		await pending;
+		await expectEnd();
+		// Still waiting for the record after all of those.
+		await expect(page.getByText("Loading firing details…")).toBeVisible();
+
+		held.resolve();
+		// Status retries a failed read twice before it gives up.
+		await polls.until((expectSoon) =>
+			expectSoon(page.getByText("Firing details unavailable.")).toBeVisible()
+		);
+		await expectEnd();
+		const peak = page.getByText("Peak temperature", { exact: true });
+		await expect(name).toHaveCount(0);
+		await expect(peak).toHaveCount(0);
+		await expect(steps).toHaveCount(0);
+
+		await page.unroute("**/kiln/firing?*");
+		await page.getByRole("button", { name: "Retry loading details" }).click();
+		await expect(name).toBeVisible();
+		await expect(peak).toBeVisible();
+		await expect(steps).toHaveCount(bisque.schedule.length);
+		await expect(page.getByRole("heading", { name: "Status" })).toBeFocused();
+		await expect(page.getByText("Firing details unavailable.")).toHaveCount(0);
 	});
 });

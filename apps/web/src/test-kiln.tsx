@@ -10,6 +10,8 @@ import {
 import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { Profiler, useCallback } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import type { Mock } from "vitest";
 import { vi } from "vitest";
@@ -252,14 +254,38 @@ export function fakeKiln(
 	return kiln;
 }
 
-export function renderApp(path = "/") {
+/** Calls `onCommit` with the page's text as each commit inside it lands. */
+export function CommitWatcher({
+	children,
+	onCommit,
+}: {
+	children: ReactNode;
+	onCommit: (text: string) => void;
+}) {
+	const handleRender = useCallback(
+		() => onCommit(document.body.textContent ?? ""),
+		[onCommit]
+	);
+	return (
+		<Profiler id="commits" onRender={handleRender}>
+			{children}
+		</Profiler>
+	);
+}
+
+export function renderApp(
+	path = "/",
+	onCommit: (text: string) => void = () => undefined
+) {
 	const client = new QueryClient({
 		defaultOptions: { queries: { gcTime: Number.POSITIVE_INFINITY } },
 	});
 	const router = createMemoryRouter(routes, { initialEntries: [path] });
 	render(
 		<QueryClientProvider client={client}>
-			<RouterProvider router={router} />
+			<CommitWatcher onCommit={onCommit}>
+				<RouterProvider router={router} />
+			</CommitWatcher>
 		</QueryClientProvider>
 	);
 	return { client, router };

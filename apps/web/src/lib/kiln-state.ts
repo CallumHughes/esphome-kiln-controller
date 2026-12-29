@@ -1,19 +1,34 @@
-import type { KilnState } from "@esphome-kiln-controller/contract";
+import type {
+	FiringOutcome,
+	KilnState,
+	LastFiring,
+} from "@esphome-kiln-controller/contract";
+import type { QueryClient } from "@tanstack/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 import { STEP_LIMITS } from "./schedule-library";
 
 export interface Reading {
 	openingExpiresAt: number;
+	/** When it arrived. The query's dataUpdatedAt also moves on a cache write. */
+	readAt: number;
 	/** The temperature is still useful, but the recovery has been resumed. */
 	resumed?: boolean;
 	state: KilnState;
+	/**
+	 * The `readAt` of the first reading in this unbroken run: no two in a row
+	 * are more than LIVE_READING_LIMIT apart.
+	 */
+	unbrokenSince: number;
 }
 
 export type RecordedFiring = Pick<
 	KilnState,
 	"id" | "schedule" | "start_temperature" | "started_at"
 >;
+
+/** What identifies the last firing. Its details come from its record. */
+export type EndedFiring = Pick<LastFiring, "ended_at" | "id" | "outcome">;
 
 // An id can repeat after a failed save, and a clock that never synced
 // reports zero. Include every fixed field in the cache and confirmation keys.
@@ -30,6 +45,21 @@ export function chartIdentity({
 		schedule.name,
 		schedule.steps_hash,
 	]);
+}
+
+/**
+ * Which ended firing a reading reports. A record is its only if the first three
+ * match. Without a synced clock at the end, a firing after a reboot could match
+ * on those too, so an untimed one is only the same within one unbroken run of
+ * readings.
+ */
+export function endedIdentity(
+	{ ended_at, id, outcome }: EndedFiring,
+	unbrokenSince: number
+) {
+	return ended_at === 0
+		? ([id, ended_at, outcome, unbrokenSince] as const)
+		: ([id, ended_at, outcome] as const);
 }
 
 export function firingIdentity(state: KilnState) {
@@ -115,18 +145,16 @@ function isSummary(value: unknown) {
 	);
 }
 
+export function isOutcome(value: unknown): value is FiringOutcome {
+	return value === "completed" || value === "cancelled" || value === "fault";
+}
+
 function isLastFiring(value: unknown) {
 	return (
 		isObject(value) &&
 		Number.isSafeInteger(value.id) &&
-		isSummary(value.schedule) &&
-		isNumber(value.started_at) &&
 		isNumber(value.ended_at) &&
-		isNumber(value.start_temperature) &&
-		isNumber(value.peak_temperature) &&
-		(value.outcome === "completed" ||
-			value.outcome === "cancelled" ||
-			value.outcome === "fault")
+		isOutcome(value.outcome)
 	);
 }
 
@@ -178,7 +206,31 @@ function isKilnState(value: unknown): value is KilnState {
 	);
 }
 
-async function readState(signal: AbortSignal): Promise<Reading> {
+/** The start of every key in firing-record.ts. */
+export const firingRecordKey = ["kiln", "firing-record"] as const;
+
+/** The start of the key of everything read after any end of this firing id. */
+export const endedRecordKey = (id: number) =>
+	[...firingRecordKey, "ended", id] as const;
+
+/**
+ * If saving Stop failed, the same firing can resume and end again, and after a
+ * failed read at boot the kiln can find an older firing with the same id. So
+ * once an id runs or awaits review, what was read after its earlier ends no
+ * longer applies, even if its next one matches.
+ */
+function forgetEnds(client: QueryClient, { id, recovery, running }: KilnState) {
+	const unended = running ? id : recovery?.id;
+	if (unended !== undefined) {
+		client.removeQueries({ queryKey: endedRecordKey(unended) });
+	}
+}
+
+/** Forgets what the state rules out before anything can render with it. */
+async function readState(
+	client: QueryClient,
+	signal: AbortSignal
+): Promise<Pick<Reading, "openingExpiresAt" | "state">> {
 	// Count the whole round trip against the advisory. A slow response must
 	// never extend the life of a sensor publication.
 	const requestedAt = Date.now();
@@ -193,6 +245,15 @@ async function readState(signal: AbortSignal): Promise<Reading> {
 	if (!isKilnState(state)) {
 		throw new Error("Kiln sent an incomplete state");
 	}
+	// A cancelled read isn't published, so it mustn't clear anything either.
+	signal.throwIfAborted();
+	// The timeout may not count time the browser spent suspended. A reply from
+	// before it isn't live, and the kiln may have restarted since. Either way,
+	// in case the browser's clock was set back.
+	if (Math.abs(Date.now() - requestedAt) > LIVE_READING_LIMIT) {
+		throw new Error("Kiln's state arrived too late");
+	}
+	forgetEnds(client, state);
 	return {
 		state,
 		openingExpiresAt: requestedAt + (state.opening?.valid_for_ms ?? 0),
@@ -214,6 +275,16 @@ export const kilnStateKey = ["kiln", "state"] as const;
  */
 export const LIVE_READING_LIMIT = 2 * POLL_INTERVAL;
 
+/** Dates a reading that has just arrived, and joins it to the run before it. */
+function dateReading(previous: Reading | undefined) {
+	const readAt = Date.now();
+	const unbroken =
+		previous !== undefined &&
+		// Either way, in case the browser's clock was set back.
+		Math.abs(readAt - previous.readAt) <= LIVE_READING_LIMIT;
+	return { readAt, unbrokenSince: unbroken ? previous.unbrokenSince : readAt };
+}
+
 /**
  * Polls `/kiln/state`. Every caller polls, and calls share one request.
  * Pass `refetchOnMount: "always"` to read the kiln on mount even when the
@@ -226,7 +297,13 @@ export function useKilnState({
 } = {}) {
 	return useQuery({
 		queryKey: kilnStateKey,
-		queryFn: ({ signal }) => readState(signal),
+		queryFn: async ({ client, signal }): Promise<Reading> => {
+			const reading = await readState(client, signal);
+			return {
+				...reading,
+				...dateReading(client.getQueryData<Reading>(kilnStateKey)),
+			};
+		},
 		retry: false,
 		refetchInterval: POLL_INTERVAL,
 		refetchOnMount,
@@ -249,7 +326,8 @@ export function usePageReading() {
 	const page = useId();
 	const { data } = useQuery({
 		queryKey: ["page-reading", page],
-		queryFn: async ({ signal }) => (await readState(signal)).state,
+		queryFn: async ({ client, signal }) =>
+			(await readState(client, signal)).state,
 		staleTime: "static",
 		retry: false,
 		networkMode: "always",

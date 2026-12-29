@@ -1,6 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { ScheduleStep } from "@esphome-kiln-controller/contract";
-import { SavedSchedule } from "@esphome-kiln-controller/contract";
+import {
+	ERROR_REASONS,
+	SavedSchedule,
+} from "@esphome-kiln-controller/contract";
 import type { APIRequestContext, Page } from "@playwright/test";
 import { coolingAt90 } from "./cooling-kiln";
 import { expect, test as it, scheduleLibrary, test } from "./fixtures";
@@ -294,6 +297,24 @@ for (const colorScheme of ["light", "dark"] as const) {
 			).toBeVisible();
 			await expectAccessible(page, isMobile);
 			await openMarkerDetails(page);
+			await expectAccessible(page, isMobile);
+		});
+
+		it("last firing without its details", async ({ isMobile, page }) => {
+			await page.route("**/kiln/state", (route) =>
+				route.fulfill({ json: coolingAt90.state })
+			);
+			await page.route("**/kiln/firing?*", (route) =>
+				route.fulfill({
+					status: 404,
+					json: { status: "error", reason: ERROR_REASONS.firingNone },
+				})
+			);
+			await page.goto("/#/status");
+			await expect(page.getByText("Firing details unavailable.")).toBeVisible();
+			await expect(
+				page.getByRole("button", { name: "Retry loading details" })
+			).toBeVisible();
 			await expectAccessible(page, isMobile);
 		});
 

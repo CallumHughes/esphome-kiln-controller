@@ -6,6 +6,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import recordedCooling from "../../../packages/contract/fixtures/firing/cooling.json";
 import recorded from "../../../packages/contract/fixtures/firing/running.json";
 import firingNone from "../../../packages/contract/fixtures/response/firing-none.json";
 import heating from "../../../packages/contract/fixtures/state/heating-ramp.json";
@@ -119,15 +120,8 @@ test("the next firing's chart is drawn again", async () => {
 
 test("a last firing's chart that can't be drawn leaves its card", async () => {
 	chart.broken = true;
-	const { last_firing } = lastCooling;
-	await openStatus(lastCooling, {
-		...recorded,
-		id: last_firing.id,
-		schedule: { name: last_firing.schedule.name, steps: [[200, 600, 5]] },
-		started_at: last_firing.started_at,
-		start_temperature: last_firing.start_temperature,
-	});
+	await openStatus(lastCooling, recordedCooling);
 	expect(screen.getByText(FAILED)).toBeDefined();
-	expect(screen.getByText("601.5 °C")).toBeDefined();
+	expect(screen.getByText("100.4 °C")).toBeDefined();
 	expect(screen.getByText("Cooling")).toBeDefined();
 });
