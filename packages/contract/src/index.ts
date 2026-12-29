@@ -217,15 +217,14 @@ export type FiringOutcome = (typeof FIRING_OUTCOMES)[number];
 
 const firingOutcome = z.enum(FIRING_OUTCOMES);
 
-// Summary and end record of a firing stopped less than 24 hours ago.
-// A zero timestamp means the clock had not synced.
+// Which firing stopped less than 24 hours ago, and how. GET /kiln/firing has
+// its details: they're this firing's when all three fields match. If `ended_at`
+// is 0, that also relies on the client dropping old copies (decision 2 in
+// packages/contract/AGENTS.md).
 export const LastFiring = z.strictObject({
 	id: z.int().min(1).max(4_294_967_295),
-	schedule: scheduleSummary,
-	started_at: z.int().nonnegative(),
-	start_temperature: z.int(),
+	// unix seconds; 0 when NTP wasn't synced
 	ended_at: z.int().nonnegative(),
-	peak_temperature: z.number(),
 	outcome: firingOutcome,
 });
 export type LastFiring = z.infer<typeof LastFiring>;

@@ -27,9 +27,6 @@ export type RecordedFiring = Pick<
 	"id" | "schedule" | "start_temperature" | "started_at"
 >;
 
-/** What identifies the last firing. Its details come from its record. */
-export type EndedFiring = Pick<LastFiring, "ended_at" | "id" | "outcome">;
-
 // An id can repeat after a failed save, and a clock that never synced
 // reports zero. Include every fixed field in the cache and confirmation keys.
 export function chartIdentity({
@@ -54,7 +51,7 @@ export function chartIdentity({
  * readings.
  */
 export function endedIdentity(
-	{ ended_at, id, outcome }: EndedFiring,
+	{ ended_at, id, outcome }: LastFiring,
 	unbrokenSince: number
 ) {
 	return ended_at === 0

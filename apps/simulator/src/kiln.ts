@@ -213,19 +213,8 @@ export class SimulatedKiln {
 		if (!summary) {
 			return null;
 		}
-		const { snapshot, endedAt, peakTemperature, outcome } = summary;
-		return {
-			id: snapshot.id,
-			schedule: {
-				name: snapshot.name,
-				steps_hash: stepsHash(snapshot.steps),
-			},
-			started_at: snapshot.startedAt,
-			start_temperature: snapshot.startTemperature,
-			ended_at: endedAt,
-			peak_temperature: float32ForJson(peakTemperature),
-			outcome,
-		};
+		const { snapshot, endedAt, outcome } = summary;
+		return { id: snapshot.id, ended_at: endedAt, outcome };
 	}
 
 	// The firing GET /kiln/firing serves: the running one, else the interrupted

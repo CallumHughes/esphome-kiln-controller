@@ -150,8 +150,8 @@ are in [`docs/device-tests`](../docs/device-tests/README.md).
 
 ## Schedules in state responses
 
-`GET /kiln/state` returns `{name, steps_hash}` for both `schedule` and
-`last_firing.schedule`. Fetch `GET /kiln/firing` for the full steps.
+`GET /kiln/state` returns `{name, steps_hash}` for the running `schedule`.
+Fetch `GET /kiln/firing` for the full steps.
 `recovery.schedule` still includes the full steps for review.
 Replacing `steps` with `steps_hash` is a breaking change. Update the UI and
 firmware together.
@@ -160,21 +160,25 @@ An empty schedule has hash 0. Otherwise start at 2166136261 and, for each
 ramp, target and hold in order, XOR the hash with the whole integer and
 multiply by 16777619, keeping the low 32 bits. The result is unsigned.
 Different schedules can share a hash, so use the firing metadata too when
-matching a trace to a state response.
+matching a running firing's trace to a state response. An ended firing is
+matched on its `last_firing` fields instead (below).
 
 ## Last firing and opening status
 
 For 24 hours after completion, cancellation or a fault shutdown,
-`GET /kiln/state` includes `last_firing` with the firing id, schedule name
-and hash at start, outcome, start and end times, start temperature and peak reading.
+`GET /kiln/state` includes `last_firing`: the firing's `id`, `ended_at` and
+`outcome` (`completed`, `cancelled` or `fault`). Its schedule, start details and
+peak are in [`GET /kiln/firing`](#firing-trace), along with those three.
 Starting another firing clears the summary. A firing under review takes
 precedence, and gets no summary of its own if it's discarded.
-[`GET /kiln/firing`](#firing-trace) has the same end details, with the peak to
-0.1 °C.
 
-**Peak temperature** (`peak_temperature`) is the highest measured temperature
-the controller samples at the start, during its one-second control loop or
-when the firing ends. It can differ from the schedule's highest target and
+The two replies describe the same firing when all three fields match. If
+`ended_at` is 0, a client must also drop old copies: see decision 2 in
+[`packages/contract/AGENTS.md`](../packages/contract/AGENTS.md).
+
+**Peak temperature** (`peak_temperature` in `/kiln/firing`) is the highest
+measured temperature the controller samples at the start, during its one-second
+control loop or when the firing ends. It can differ from the schedule's highest target and
 can miss brief peaks between samples. The measured temperature through the
 firing and its cooling is in the [firing trace](#firing-trace).
 

@@ -1,10 +1,13 @@
-import type { FiringRecord } from "@esphome-kiln-controller/contract";
+import type {
+	FiringRecord,
+	LastFiring,
+} from "@esphome-kiln-controller/contract";
 import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import type { QueryClient } from "@tanstack/react-query";
 import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { firingMutationKey } from "./firing";
-import type { EndedFiring, RecordedFiring } from "./kiln-state";
+import type { RecordedFiring } from "./kiln-state";
 import {
 	chartIdentity,
 	endedIdentity,
@@ -30,7 +33,7 @@ export const RECORD_LIMITS = {
 } as const;
 
 /** A firing to read, as /kiln/state reports it: running, or ended. */
-export type RecordTarget = RecordedFiring | EndedFiring;
+export type RecordTarget = RecordedFiring | LastFiring;
 
 function recordIdentity(record: FiringRecord) {
 	const { name, steps } = record.schedule;

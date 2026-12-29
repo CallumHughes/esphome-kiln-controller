@@ -91,14 +91,17 @@ describe("state fixtures", () => {
 			stepsHash(state.running ? bisque.schedule : [])
 		);
 	});
-	it.each(all.filter(([name]) => name.startsWith("last-")))(
-		"%s identifies the last firing's steps",
-		(_, value) => {
-			expect(KilnState.parse(value).last_firing?.schedule.steps_hash).toBe(
-				stepsHash([[600, 100, 1]])
-			);
+	it("covers every outcome of the same last firing", () => {
+		const last = all
+			.filter(([name]) => name.startsWith("last-"))
+			.map(([, value]) => KilnState.parse(value).last_firing);
+		expect(last.map((firing) => firing?.outcome).sort()).toEqual(
+			[...FIRING_OUTCOMES].sort()
+		);
+		for (const firing of last) {
+			expect(firing).toEqual({ ...last[0], outcome: firing?.outcome });
 		}
-	);
+	});
 });
 
 describe("schedule request fixtures", () => {
@@ -204,7 +207,7 @@ describe("KilnState", () => {
 			expect(jsonSchema.KilnState?.(state)).toBe(true);
 		}
 	});
-	it("requires only a name and uint32 hash in both summaries", () => {
+	it("requires only a name and uint32 hash in the schedule", () => {
 		const ready = KilnState.parse(
 			fixtures("state").find(([name]) => name === "last-ready.json")?.[1]
 		);
@@ -217,13 +220,41 @@ describe("KilnState", () => {
 			{ name: "", steps_hash: 1.5 },
 			{ name: "", steps_hash: 4_294_967_296 },
 		]) {
-			for (const state of [
-				{ ...ready, schedule },
-				{ ...ready, last_firing: { ...ready.last_firing, schedule } },
-			]) {
-				expect(KilnState.safeParse(state).success).toBe(false);
-				expect(jsonSchema.KilnState?.(state)).toBe(false);
-			}
+			const state = { ...ready, schedule };
+			expect(KilnState.safeParse(state).success).toBe(false);
+			expect(jsonSchema.KilnState?.(state)).toBe(false);
+		}
+	});
+	it("requires only an id, end time and outcome of the last firing", () => {
+		const ready = KilnState.parse(
+			fixtures("state").find(([name]) => name === "last-ready.json")?.[1]
+		);
+		const accepts = (change: object) => {
+			const state = {
+				...ready,
+				last_firing: { ...ready.last_firing, ...change },
+			};
+			const { success } = KilnState.safeParse(state);
+			expect(jsonSchema.KilnState?.(state)).toBe(success);
+			return success;
+		};
+		// 0: the clock wasn't synced
+		expect(accepts({ ended_at: 0 })).toBe(true);
+		for (const change of [
+			// in GET /kiln/firing instead
+			{ schedule: { name: "Drying", steps_hash: 0 } },
+			{ started_at: 1_797_600_000 },
+			{ start_temperature: 20 },
+			{ peak_temperature: 100.4 },
+			{ id: 0 },
+			{ id: undefined },
+			{ ended_at: null },
+			{ ended_at: undefined },
+			{ outcome: null },
+			{ outcome: "stopped" },
+			{ outcome: undefined },
+		]) {
+			expect(accepts(change), JSON.stringify(change)).toBe(false);
 		}
 	});
 	it("rejects unknown fields", () => {
@@ -401,7 +432,7 @@ describe("FiringRecord", () => {
 	it("cooling is the firing state/last-cooling reports", () => {
 		const state = fixtures("state").find(([f]) => f === "last-cooling.json");
 		const { id, ended_at, outcome } = cooling;
-		expect(KilnState.parse(state?.[1]).last_firing).toMatchObject({
+		expect(KilnState.parse(state?.[1]).last_firing).toEqual({
 			id,
 			ended_at,
 			outcome,

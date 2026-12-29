@@ -1,3 +1,4 @@
+import type { LastFiring } from "@esphome-kiln-controller/contract";
 import {
 	FIRING_RECORD_LIMITS,
 	FiringRecord,
@@ -33,7 +34,6 @@ import {
 	TOP_UP_GAP,
 	useFiringRecord,
 } from "./firing-record";
-import type { EndedFiring } from "./kiln-state";
 import { firingRecordKey, useKilnState } from "./kiln-state";
 
 function summary({
@@ -56,7 +56,7 @@ const gap = FiringRecord.parse(gapFixture);
 const noTrace = FiringRecord.parse(noTraceFixture);
 
 /** What /kiln/state says about a firing once it has ended. */
-function lastFiring({ ended_at, id, outcome }: FiringRecord): EndedFiring {
+function lastFiring({ ended_at, id, outcome }: FiringRecord): LastFiring {
 	return { id, ended_at: ended_at ?? 0, outcome: outcome ?? "completed" };
 }
 

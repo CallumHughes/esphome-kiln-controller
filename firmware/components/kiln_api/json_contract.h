@@ -52,8 +52,9 @@ struct RecoveryView {
   ResetReason reset_reason;
 };
 
-// Inputs to GET /kiln/state. write_state() hashes the running and last
-// firing's steps and keeps the recovery schedule in full.
+// Inputs to GET /kiln/state. write_state() hashes the running firing's steps,
+// keeps the recovery schedule in full and sends only the last firing's id, end
+// time and outcome.
 struct KilnStateView {
   // the firing's id while running, 0 when idle. A resumed firing keeps the
   // id its recovery had.

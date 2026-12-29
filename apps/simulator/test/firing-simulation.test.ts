@@ -432,7 +432,6 @@ describe("the firing peak includes resume and the mode countdown", () => {
 		kiln.update();
 		kiln.currentTemperature = 505;
 		kiln.cancel();
-		expect(kiln.state().last_firing?.peak_temperature).toBe(expected);
 		expect(kiln.firingRecord(0)?.peak_temperature).toBe(expected);
 	});
 });

@@ -22,9 +22,9 @@ import unsynced from "../../../packages/contract/fixtures/state/heating-ramp-ntp
 import holding from "../../../packages/contract/fixtures/state/holding.json";
 import idle from "../../../packages/contract/fixtures/state/idle.json";
 import unavailable from "../../../packages/contract/fixtures/state/idle-sensor-not-ready.json";
-import coolingState from "../../../packages/contract/fixtures/state/last-cooling.json";
-import readyState from "../../../packages/contract/fixtures/state/last-ready.json";
-import faultState from "../../../packages/contract/fixtures/state/last-unknown.json";
+import lastCooling from "../../../packages/contract/fixtures/state/last-cooling.json";
+import ready from "../../../packages/contract/fixtures/state/last-ready.json";
+import fault from "../../../packages/contract/fixtures/state/last-unknown.json";
 import interrupted from "../../../packages/contract/fixtures/state/recovery-eligible-hold.json";
 import { LIVE_READING_LIMIT } from "./lib/kiln-state";
 import { localTimeFormatter } from "./lib/local-time";
@@ -36,16 +36,6 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	vi.useRealTimers();
 });
-
-/** The state with only what Status reads of the last firing. */
-function endOnly<T extends Pick<typeof coolingState, "last_firing">>(state: T) {
-	const { ended_at, id, outcome } = state.last_firing;
-	return { ...state, last_firing: { ended_at, id, outcome } };
-}
-
-const lastCooling = endOnly(coolingState);
-const ready = endOnly(readyState);
-const fault = endOnly(faultState);
 
 const noRecord = () => Response.json(firingNone, { status: 404 });
 
