@@ -10,7 +10,7 @@ import type {
 } from "@esphome-kiln-controller/contract";
 import { stepsHash } from "@esphome-kiln-controller/contract/steps-hash";
 import type { TraceFlash } from "./firing-recorder";
-import { FiringRecorder } from "./firing-recorder";
+import { FiringRecorder, fromTenths, toTenths } from "./firing-recorder";
 import type { RecoveryLimits } from "./firing-recovery";
 import { checkRecovery, DEFAULT_RECOVERY_LIMITS } from "./firing-recovery";
 import type { FiringOutcome, FiringSnapshot } from "./firing-store";
@@ -229,30 +229,33 @@ export class SimulatedKiln {
 	}
 
 	// The firing GET /kiln/firing serves: the running one, else the interrupted
-	// one, else the last while /kiln/state reports it.
-	#recordedFiring(): FiringSnapshot | null {
+	// one, else the last while /kiln/state reports it. Only the last has an end.
+	#recordedFiring() {
 		if (this.runner.running) {
-			return {
+			const snapshot: FiringSnapshot = {
 				id: this.#firingId,
 				name: this.scheduleName,
 				steps: [...this.runner.steps],
 				startedAt: this.startedAt,
 				startTemperature: this.runner.startTemperature,
 			};
+			return { snapshot, end: null };
 		}
-		return (
-			this.store.interrupted?.snapshot ??
-			this.#recentSummary()?.snapshot ??
-			null
-		);
+		const { interrupted } = this.store;
+		if (interrupted) {
+			return { snapshot: interrupted.snapshot, end: null };
+		}
+		const last = this.#recentSummary();
+		return last && { snapshot: last.snapshot, end: last };
 	}
 
 	// GET /kiln/firing, or null when no firing is recorded
 	firingRecord(since: number): FiringRecord | null {
-		const firing = this.#recordedFiring();
-		if (!firing) {
+		const recorded = this.#recordedFiring();
+		if (!recorded) {
 			return null;
 		}
+		const { snapshot: firing, end } = recorded;
 		const { interval, samples, cooling, more } = this.#recorder.trace(
 			traced(firing),
 			since
@@ -265,6 +268,10 @@ export class SimulatedKiln {
 			},
 			started_at: firing.startedAt,
 			start_temperature: firing.startTemperature,
+			outcome: end?.outcome ?? null,
+			ended_at: end?.endedAt ?? null,
+			// rounded as the samples are
+			peak_temperature: end && fromTenths(toTenths(end.peakTemperature)),
 			interval_s: interval,
 			samples,
 			cooling: cooling && {

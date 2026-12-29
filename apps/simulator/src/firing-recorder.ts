@@ -123,7 +123,7 @@ export function toTenths(temperature: number): number {
 	return Math.max(-MAX_TENTHS, Math.min(MAX_TENTHS, rounded)) + 0;
 }
 
-const fromTenths = (tenths: number) =>
+export const fromTenths = (tenths: number) =>
 	tenths === NO_READING ? null : tenths / 10;
 
 const newSection = (name: SectionName): Section => ({

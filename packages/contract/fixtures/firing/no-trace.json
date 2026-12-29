@@ -1,0 +1,16 @@
+{
+	"id": 6,
+	"schedule": {
+		"name": "Drying",
+		"steps": [[600, 100, 1]]
+	},
+	"started_at": 1797600000,
+	"start_temperature": 20,
+	"outcome": "cancelled",
+	"ended_at": 1797600030,
+	"peak_temperature": 21,
+	"interval_s": 60,
+	"samples": [],
+	"cooling": null,
+	"more": false
+}

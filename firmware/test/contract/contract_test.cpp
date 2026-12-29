@@ -418,12 +418,26 @@ TEST_CASE("the schema check catches what it should") {
   CHECK_FALSE(broken_recovery([](JsonVariant r) { r["checkpoint"] = nullptr; }));
 }
 
+namespace {
+
+FiringOutcome outcome_of(JsonVariantConst name) {
+  if (name == "completed")
+    return FiringOutcome::COMPLETED;
+  if (name == "cancelled")
+    return FiringOutcome::CANCELLED;
+  REQUIRE(name == "fault");
+  return FiringOutcome::FAULT;
+}
+
+}  // namespace
+
 TEST_CASE("write_state writes every state fixture back as it is") {
   // Supply the actual schedules independently of the hashes in the state fixtures.
   const auto bisque = load(CONTRACT_DIR / "fixtures" / "schedule-request" / "bisque.json");
   const auto running_steps = steps_of(bisque["schedule"]);
   const std::vector<ScheduleStep> idle_steps;
   const std::vector<ScheduleStep> last_steps = {{200, 600, 5}};
+  std::set<std::string> outcomes;
   for (const fs::path &path : fixtures("state")) {
     CAPTURE(path.filename().string());
     JsonDocument fixture = load(path);
@@ -439,9 +453,9 @@ TEST_CASE("write_state writes every state fixture back as it is") {
       last.emplace();
       last->snapshot = {l["id"].as<uint32_t>(), l["started_at"].as<uint32_t>(), l["start_temperature"].as<int>(),
                         l["schedule"]["name"].as<std::string>(), last_steps};
-      auto outcome = l["outcome"] == "completed" ? FiringOutcome::COMPLETED :
-                     l["outcome"] == "cancelled" ? FiringOutcome::CANCELLED : FiringOutcome::FAULT;
-      last->end = {last->snapshot.id, outcome, l["ended_at"].as<uint32_t>(), l["peak_temperature"].as<float>()};
+      last->end = {last->snapshot.id, outcome_of(l["outcome"]), l["ended_at"].as<uint32_t>(),
+                   l["peak_temperature"].as<float>()};
+      outcomes.insert(l["outcome"].as<std::string>());
     }
     KilnStateView view{
         f["id"].as<uint32_t>(),
@@ -465,6 +479,7 @@ TEST_CASE("write_state writes every state fixture back as it is") {
     std::vector<std::string> errors = schema_errors("KilnState", out.as<JsonVariantConst>());
     CHECK_MESSAGE(errors.empty(), "KilnState.json:" << join(errors));
   }
+  CHECK(outcomes == std::set<std::string>{"cancelled", "completed", "fault"});
 }
 
 TEST_CASE("opening needs the heater off and a valid reading, even with a recent firing") {
@@ -777,6 +792,8 @@ struct FixtureTrace {
   std::string name;
   std::vector<ScheduleStep> steps;
   std::vector<int16_t> samples, cooling;
+  // empty while the firing runs
+  std::optional<FiringEnd> end;
   JsonDocument doc;
 
   static std::vector<int16_t> tenths(JsonArrayConst values) {
@@ -791,6 +808,9 @@ struct FixtureTrace {
     steps = steps_of(doc["schedule"]["steps"]);
     samples = tenths(doc["samples"]);
     cooling = tenths(doc["cooling"]["samples"]);
+    if (!doc["outcome"].isNull())
+      end = FiringEnd{doc["id"].as<uint32_t>(), outcome_of(doc["outcome"]), doc["ended_at"].as<uint32_t>(),
+                      doc["peak_temperature"].as<float>()};
   }
 
   FiringRecordView view() const {
@@ -804,7 +824,7 @@ struct FixtureTrace {
       trace.cooling = {cooling.data(), cooling.size()};
     }
     return {doc["id"].as<uint32_t>(),        name, steps, doc["started_at"].as<int64_t>(),
-            doc["start_temperature"].as<int>(), trace};
+            doc["start_temperature"].as<int>(), end ? &*end : nullptr, trace};
   }
 };
 
@@ -878,6 +898,9 @@ struct LongestTrace {
   }
 };
 
+// the longest a firing's end can be
+const FiringEnd LONGEST_END{UINT32_MAX, FiringOutcome::COMPLETED, UINT32_MAX, -1e9f};
+
 // Read every page as a client would, checking `more` and each body's size.
 // Returns the samples in the first page, or 0 if it's refused.
 size_t read_pages(const std::string &name, const std::vector<ScheduleStep> &steps) {
@@ -886,7 +909,7 @@ size_t read_pages(const std::string &name, const std::vector<ScheduleStep> &step
   size_t since = 0, first = 0, pages = 0;
   bool more = true;
   while (more) {
-    FiringRecordView record{UINT32_MAX, name, steps, UINT32_MAX, 1400, longest.page(since)};
+    FiringRecordView record{UINT32_MAX, name, steps, UINT32_MAX, 1400, &LONGEST_END, longest.page(since)};
     if (!fit_firing_page(record)) {
       REQUIRE(since == 0);
       return 0;
@@ -913,7 +936,7 @@ size_t read_pages(const std::string &name, const std::vector<ScheduleStep> &step
   CHECK(since == total);
   CHECK(pages <= 42);
   // and past the end there's nothing, and no more
-  FiringRecordView end{1, name, steps, 0, 20, longest.page(total)};
+  FiringRecordView end{1, name, steps, 0, 20, &LONGEST_END, longest.page(total)};
   CHECK(fit_firing_page(end));
   CHECK(end.trace.samples.size + end.trace.cooling.size == 0);
   CHECK_FALSE(end.trace.more);
@@ -948,7 +971,7 @@ TEST_CASE("a page fits the budget, and every page leads to the next") {
     // line breaks sent raw, which the parser accepts, double when escaped
     CHECK(read_pages(std::string(4050, '\n'), {longest_step}) == 0);
     CHECK(read_pages(std::string(1000, '\x01'), {longest_step}) == 0);
-    // 33 a page, from a request of 3,860 bytes: each step is sent as 1e3,1e3,1e4
+    // 23 a page, from a request of 3,860 bytes: each step is sent as 1e3,1e3,1e4
     CHECK(read_pages("", std::vector<ScheduleStep>(274, {1000, 1000, 10000})) == 0);
     // the longest name that fits gets 60 samples a page, one more is refused
     const LongestTrace longest;
@@ -956,7 +979,7 @@ TEST_CASE("a page fits the budget, and every page leads to the next") {
     std::string name(4000, 'n');
     size_t last = 0;
     while (true) {
-      FiringRecordView record{UINT32_MAX, name, steps, UINT32_MAX, 1400, longest.page(0)};
+      FiringRecordView record{UINT32_MAX, name, steps, UINT32_MAX, 1400, &LONGEST_END, longest.page(0)};
       if (!fit_firing_page(record))
         break;
       last = record.trace.samples.size;
@@ -965,7 +988,7 @@ TEST_CASE("a page fits the budget, and every page leads to the next") {
     CHECK(last == TRACE_PAGE_MIN_SAMPLES);
     CHECK(read_pages(name, steps) == 0);
     // even with nothing left to send, so a client finds out at once
-    FiringRecordView none{UINT32_MAX, name, steps, UINT32_MAX, 1400, {}};
+    FiringRecordView none{UINT32_MAX, name, steps, UINT32_MAX, 1400, &LONGEST_END, {}};
     CHECK_FALSE(fit_firing_page(none));
     name.pop_back();
     CHECK(read_pages(name, steps) == TRACE_PAGE_MIN_SAMPLES);
@@ -979,7 +1002,7 @@ TEST_CASE("negative samples keep their sign") {
   const std::vector<int16_t> samples = {-1, -10, -105, 0, 5, NO_READING};
   FiringTrace trace;
   trace.samples = {samples.data(), samples.size()};
-  CHECK(firing_body({1, name, steps, 0, -10, trace}).find("\"samples\":[-0.1,-1,-10.5,0,0.5,null]") !=
+  CHECK(firing_body({1, name, steps, 0, -10, nullptr, trace}).find("\"samples\":[-0.1,-1,-10.5,0,0.5,null]") !=
         std::string::npos);
 }
 
@@ -993,9 +1016,13 @@ TEST_CASE("the firing record's bound holds at every value's longest") {
   trace.cooling_started_after = UINT32_MAX;
   trace.cooling_interval = UINT32_MAX;
   trace.cooling = {cooling.data(), cooling.size()};
-  const FiringRecordView record{UINT32_MAX, name, steps, INT64_MIN, INT32_MIN, trace};
+  const FiringRecordView record{UINT32_MAX, name, steps, INT64_MIN, INT32_MIN, &LONGEST_END, trace};
   const std::string body = firing_body(record);
-  CHECK(parse(body, "longest record")["schedule"]["name"].as<std::string>() == name);
+  JsonDocument sent = parse(body, "longest record");
+  CHECK(sent["schedule"]["name"].as<std::string>() == name);
+  CHECK(sent["outcome"] == "completed");
+  CHECK(sent["ended_at"].as<uint32_t>() == UINT32_MAX);
+  CHECK(sent["peak_temperature"].as<double>() == doctest::Approx(-3276.7));
 
   // a buffer that's too small is refused, never overrun
   for (size_t capacity : {size_t(0), size_t(1), size_t(100), body.size() - 1}) {
@@ -1009,45 +1036,176 @@ TEST_CASE("the firing record's bound holds at every value's longest") {
   // an empty record still fits its bound
   const std::string no_name;
   const std::vector<ScheduleStep> no_steps;
-  CHECK(firing_body({UINT32_MAX, no_name, no_steps, INT64_MIN, INT32_MIN, {}}).size() > 0);
+  CHECK(firing_body({UINT32_MAX, no_name, no_steps, INT64_MIN, INT32_MIN, &LONGEST_END, {}}).size() > 0);
 }
 
 TEST_CASE("a firing's name is escaped in its record") {
   const std::string name = std::string("a\"b\\c\n\x1f/") + '\0' + "caf\xc3\xa9";
   const std::vector<ScheduleStep> steps = {{100, 600, 0}};
-  const std::string body = firing_body({1, name, steps, 0, 20, {}});
+  const std::string body = firing_body({1, name, steps, 0, 20, nullptr, {}});
   CHECK(body.find("a\\\"b\\\\c\\n\\u001f/\\u0000caf\xc3\xa9") != std::string::npos);
   CHECK(parse(body, "escaped name")["schedule"]["name"].as<std::string>() == name);
+}
+
+namespace {
+
+// Whether outcome, ended_at and peak_temperature are what `end` says, or all
+// null without one, and the record is valid.
+void check_end(const std::string &body, const FiringEnd *end, const char *outcome = nullptr) {
+  CAPTURE(body);
+  JsonDocument sent = parse(body, "record");
+  std::vector<std::string> errors = schema_errors("FiringRecord", sent.as<JsonVariantConst>());
+  CHECK_MESSAGE(errors.empty(), "FiringRecord.json:" << join(errors));
+  if (!end) {
+    CHECK(sent["outcome"].isNull());
+    CHECK(sent["ended_at"].isNull());
+    CHECK(sent["peak_temperature"].isNull());
+    CHECK(sent["cooling"].isNull());
+    return;
+  }
+  CHECK(sent["outcome"] == outcome);
+  CHECK(sent["ended_at"].as<uint32_t>() == end->ended_at);
+  CHECK(sent["peak_temperature"].as<double>() == doctest::Approx(to_tenths(end->peak_temperature) / 10.0));
+}
+
+// what GET /kiln/firing sends
+std::string served_body(const test::Controller &c) {
+  const auto [snapshot, end] = c.served_firing();
+  return firing_body({snapshot.id, snapshot.name, snapshot.steps, snapshot.started_at, snapshot.start_temperature,
+                      end ? &*end : nullptr, c.served()});
+}
+
+}  // namespace
+
+TEST_CASE("an ended firing with no trace still has its summary") {
+  const std::string name = "lost";
+  const std::vector<ScheduleStep> steps = {{100, 600, 0}};
+  const std::pair<FiringOutcome, const char *> outcomes[] = {
+      {FiringOutcome::COMPLETED, "completed"},
+      {FiringOutcome::CANCELLED, "cancelled"},
+      {FiringOutcome::FAULT, "fault"},
+  };
+  for (const auto &entry : outcomes) {
+    const FiringOutcome outcome = entry.first;
+    const char *text = entry.second;
+    CAPTURE(text);
+    // 0: the clock wasn't synced
+    for (uint32_t ended_at : {0u, 1797600545u}) {
+      const FiringEnd end{1, outcome, ended_at, 100.44f};
+      const std::string body = firing_body({1, name, steps, 0, 20, &end, {}});
+      check_end(body, &end, text);
+      CHECK(body.find("\"peak_temperature\":100.4,\"interval_s\":60,\"samples\":[],\"cooling\":null") !=
+            std::string::npos);
+    }
+  }
+}
+
+TEST_CASE("the peak is written like a sample, and is never null once the firing has ended") {
+  const std::string name = "peak";
+  const std::vector<ScheduleStep> steps = {{100, 600, 0}};
+  const std::pair<float, const char *> peaks[] = {
+      {21.0f, "21"}, {20.96f, "21"}, {100.4f, "100.4"}, {-0.5f, "-0.5"}, {0.0f, "0"},
+      // not a temperature, so the start temperature stands in
+      {NAN, "19"}, {INFINITY, "19"}, {-INFINITY, "19"},
+  };
+  for (const auto &entry : peaks) {
+    const float peak = entry.first;
+    const char *text = entry.second;
+    CAPTURE(text);
+    const FiringEnd end{1, FiringOutcome::FAULT, 1797600545, peak};
+    const std::string body = firing_body({1, name, steps, 0, 19, &end, {}});
+    CHECK(body.find(std::string("\"peak_temperature\":") + text + ",") != std::string::npos);
+    CHECK(schema_errors("FiringRecord", parse(body, "peak").as<JsonVariantConst>()).empty());
+  }
 }
 
 TEST_CASE("the record of a whole firing matches the FiringRecord schema") {
   test::Controller c;
   test::ThermalModel model;
+  auto served = [&]() { return served_body(c); };
   REQUIRE(c.start({{600, 200, 5}}, "test"));
-  auto check = [&](const char *when) {
-    CAPTURE(when);
-    const auto &snapshot = c.summary ? c.summary->snapshot : FiringSnapshot{c.firing_id, c.started_at, 20, c.name,
-                                                                             c.kiln.runner.steps()};
-    JsonDocument sent = parse(firing_body({snapshot.id, snapshot.name, snapshot.steps, snapshot.started_at,
-                                           snapshot.start_temperature, c.trace(snapshot.id)}),
-                              when);
-    std::vector<std::string> errors = schema_errors("FiringRecord", sent.as<JsonVariantConst>());
-    CHECK_MESSAGE(errors.empty(), "FiringRecord.json:" << join(errors));
-    CHECK(sent["cooling"].isNull() == !c.summary);
-  };
-  check("just started");
+  check_end(served(), nullptr);
+  for (int t = 0; t < 600; t++)
+    c.tick(model);
+  check_end(served(), nullptr);
+
+  c.power_cut(60, model);
+  REQUIRE(c.store->interrupted());
+  check_end(served(), nullptr);
+  REQUIRE(c.resume(c.interrupted_id()) == nullptr);
+  check_end(served(), nullptr);
+
   while (!c.kiln.shut_down) {
+    REQUIRE(c.uptime < 7200);
     if (c.uptime == 900)
       c.kiln.current_temperature = NAN;
     if (c.uptime == 901)
       c.kiln.current_temperature = 160;
     c.tick(model);
   }
-  check("just ended");
+  REQUIRE(c.summary);
+  const FiringEnd end = c.summary->end;
+  CHECK(end.peak_temperature > 190);
+  auto check_ended = [&](const char *when) {
+    CAPTURE(when);
+    const std::string body = served();
+    check_end(body, &end, "completed");
+    CHECK_FALSE(parse(body, when)["cooling"].isNull());
+  };
+  check_ended("just ended");
   for (int t = 0; t < 4 * 3600; t++)
     c.tick(model);
-  check("cooled");
-  CHECK(c.trace(c.summary->snapshot.id).cooling.size > 10);
+  check_ended("cooled");
+  CHECK(c.served().cooling.size > 10);
+  c.boot();
+  REQUIRE(c.summary);
+  check_ended("after a reboot");
+
+  // the trace's flash is lost, but not the firing's records
+  c.trace_storage = {};
+  c.boot();
+  REQUIRE(c.summary);
+  CHECK(std::none_of(c.served().samples.data, c.served().samples.data + c.served().samples.size,
+                     [](int16_t tenths) { return tenths != NO_READING; }));
+  check_end(served(), &end, "completed");
+}
+
+// A's records can't be read at boot, so B runs with the same id. Stopping B
+// finds A, whose discard fails, so A awaits review while B has a summary.
+TEST_CASE("a firing found by a failed stop is never sent with another's end") {
+  test::Controller c;
+  test::ThermalModel model;
+  REQUIRE(c.start({{600, 200, 5}}, "A"));
+  const uint32_t id = c.firing_id;
+  for (int t = 0; t < 100; t++)
+    c.tick(model);
+  c.storage.fault = MemoryStorage::Fault::READ_ERROR;
+  c.boot(false);
+  REQUIRE(c.start({{500, 900, 720}}, "B"));
+  REQUIRE(c.firing_id == id);
+  for (int t = 0; t < 70; t++)
+    c.tick(model);
+  c.storage.fault = MemoryStorage::Fault::NONE;
+  c.storage.fail_write_key = FIRING_END_KEY;
+  c.storage.fail_erase_key = FIRING_PROGRESS_KEY;
+  CHECK_FALSE(c.cancel());
+  REQUIRE(c.interrupted_id() == id);
+  REQUIRE(c.summary);
+  REQUIRE(c.summary->snapshot.name == "B");
+  const FiringEnd end = c.summary->end;
+
+  std::string body = served_body(c);
+  CHECK(parse(body, "A")["schedule"]["name"] == "A");
+  check_end(body, nullptr);
+
+  // the retry discards A, and B's summary shows again
+  c.storage.fail_write_key = c.storage.fail_erase_key = SIZE_MAX;
+  c.tick(model);
+  REQUIRE(c.cancel());
+  REQUIRE(c.interrupted_id() == 0);
+  body = served_body(c);
+  CHECK(parse(body, "B")["schedule"]["name"] == "B");
+  check_end(body, &end, "cancelled");
 }
 
 TEST_CASE("since is read as decimal digits only") {

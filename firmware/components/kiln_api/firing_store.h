@@ -97,6 +97,22 @@ struct InterruptedFiring {
   std::optional<FiringProgress> progress;
 };
 
+// What GET /kiln/firing describes while nothing runs: the interrupted firing
+// awaiting review, which has no end yet, else the last one. A failed stop can
+// leave one of each with the same id, so never take one's end for the other.
+struct StoppedFiring {
+  // null when there's neither
+  const FiringSnapshot *snapshot = nullptr;
+  const FiringEnd *end = nullptr;
+};
+inline StoppedFiring stopped_firing(const InterruptedFiring *interrupted, const FiringSummary *last) {
+  if (interrupted)
+    return {&interrupted->snapshot, nullptr};
+  if (last)
+    return {&last->snapshot, &last->end};
+  return {};
+}
+
 // Record keys. The snapshot alternates by firing id, the progress by
 // sequence, so an interrupted write always leaves the other copy.
 constexpr size_t FIRING_SNAPSHOT_KEY = 0;  // and 1

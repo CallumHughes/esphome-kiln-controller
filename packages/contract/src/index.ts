@@ -211,6 +211,12 @@ export const ResumeRequest = z.object(
 );
 export type ResumeRequest = z.infer<typeof ResumeRequest>;
 
+// How a firing ended.
+export const FIRING_OUTCOMES = ["completed", "cancelled", "fault"] as const;
+export type FiringOutcome = (typeof FIRING_OUTCOMES)[number];
+
+const firingOutcome = z.enum(FIRING_OUTCOMES);
+
 // Summary and end record of a firing stopped less than 24 hours ago.
 // A zero timestamp means the clock had not synced.
 export const LastFiring = z.strictObject({
@@ -220,7 +226,7 @@ export const LastFiring = z.strictObject({
 	start_temperature: z.int(),
 	ended_at: z.int().nonnegative(),
 	peak_temperature: z.number(),
-	outcome: z.enum(["completed", "cancelled", "fault"]),
+	outcome: firingOutcome,
 });
 export type LastFiring = z.infer<typeof LastFiring>;
 
@@ -241,9 +247,11 @@ const recordedSamples = z
 	.array(z.number().nullable())
 	.max(FIRING_RECORD_LIMITS.page.samples);
 
-// Response of GET /kiln/firing?since=<index>: the measured temperature of the
-// running firing, else the interrupted one awaiting review, else the last
-// firing while /kiln/state still reports it. `since` counts through `samples`
+// Response of GET /kiln/firing?since=<index>: the details and measured
+// temperature of the running firing, else the interrupted one awaiting review,
+// else the last firing while /kiln/state still reports it. Everything but the
+// samples is on every page. An ended firing whose trace is lost still has its
+// details, with `samples` empty or all nulls. `since` counts through `samples`
 // and then `cooling.samples`, and the reply leaves out that many: past the end
 // both are empty. The reply doesn't repeat `since`.
 //
@@ -251,15 +259,22 @@ const recordedSamples = z
 // while `more` is true, so a whole record (2,520 samples) takes at most 42
 // replies. If a long schedule leaves no room for 60, the device answers 500.
 // While `more` is true, ask again with `since` plus the number of samples
-// received. An
-// `interval_s` other than the client's copy, or the previous page's, means the
-// samples were thinned: start again from 0.
+// received. An `interval_s` other than the client's copy, or the previous
+// page's, means the samples were thinned: start again from 0.
 export const FiringRecord = z
 	.strictObject({
-		id: LastFiring.shape.id,
+		id: z.int().min(1).max(4_294_967_295),
+		// copied when the firing started; library edits don't change it
 		schedule: firingSchedule,
-		started_at: LastFiring.shape.started_at,
-		start_temperature: LastFiring.shape.start_temperature,
+		// unix seconds; 0 when NTP wasn't synced
+		started_at: z.int().nonnegative(),
+		start_temperature: z.int(),
+		// These three are null while firing or awaiting review.
+		outcome: firingOutcome.nullable(),
+		// unix seconds; 0 when NTP wasn't synced
+		ended_at: z.int().nonnegative().nullable(),
+		// highest °C measured, to 0.1 like the samples
+		peak_temperature: z.number().nullable(),
 		// 60 × 2^n seconds
 		interval_s: z
 			.int()
@@ -271,7 +286,7 @@ export const FiringRecord = z
 			),
 		// sample i is from i × interval_s after the start
 		samples: recordedSamples,
-		// null while firing or awaiting review, or if when it ended is unknown.
+		// null while firing or awaiting review, or if how long it ran is unknown.
 		// Otherwise on every page, its samples empty until the firing's are done.
 		cooling: z
 			.strictObject({
@@ -297,7 +312,16 @@ export const FiringRecord = z
 			error:
 				"a page must hold at most 480 samples, firing and cooling together",
 		}
-	);
+	)
+	.refine(
+		({ outcome, ended_at, peak_temperature }) =>
+			(outcome === null) === (ended_at === null) &&
+			(outcome === null) === (peak_temperature === null),
+		{ error: "outcome, ended_at and peak_temperature must be null together" }
+	)
+	.refine(({ outcome, cooling }) => outcome !== null || cooling === null, {
+		error: "cooling must be null until the firing has ended",
+	});
 export type FiringRecord = z.infer<typeof FiringRecord>;
 
 // Response of GET /kiln/state, as built by write_state() in json_contract.cpp.
@@ -305,9 +329,10 @@ export type FiringRecord = z.infer<typeof FiringRecord>;
 export const KilnState = z
 	.strictObject({
 		// the firing's id while running, 0 when idle. The firmware numbers every
-		// firing, whether or not it could be saved for recovery. Unique within a
-		// boot, and across boots while the controller's firing records work. A
-		// resumed firing keeps the id its recovery had.
+		// firing, whether or not it could be saved for recovery. New ids
+		// are unique within a boot, and across boots while the controller's firing
+		// records work. A resumed firing keeps the id its recovery had, which a
+		// newer firing may have used after a failed read at boot.
 		id: z.int().min(0).max(4_294_967_295),
 		// true while a schedule is loaded
 		running: z.boolean(),
@@ -330,6 +355,7 @@ export const KilnState = z
 		schedule: scheduleSummary,
 		// an interrupted firing awaiting review, or null
 		recovery: Recovery.nullable(),
+		// null while firing or awaiting review, and 24 hours after the end
 		last_firing: LastFiring.nullable(),
 		// Independent of summary expiry. Null during firing and recovery.
 		opening: z
